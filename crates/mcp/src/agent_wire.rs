@@ -178,6 +178,13 @@ pub const NO_TRADE: &str = "no trade is open; replay_open_trade opens one";
 pub const TRADE_OPEN: &str = "a trade is already open; replay_close_trade closes it first";
 const HIDDEN: &str = "the replay refused this request; the details are hidden in an \
                       anonymized session, and replay_status shows where the session is";
+/// The refusal of an index level outside [`MIN_LEVEL`] ..= [`MAX_LEVEL`]. It is the same
+/// whatever the session's reference price, so refusals cannot be used to search for it.
+pub const LEVEL_RANGE: &str = "a level must be between 0.0001 and 100000.0000";
+/// Lowest index level an agent may give, in index units: 0.0001.
+const MIN_LEVEL: i64 = 1;
+/// Highest index level an agent may give, in index units: 100000.0000.
+const MAX_LEVEL: i64 = 1_000_000_000;
 const NEWER_FAILED: &str = "newer bars could not be loaded; the next replay_step tries again";
 
 /// Engine messages that name no time, price or pair, so they reach an anonymized agent
@@ -314,10 +321,18 @@ impl View {
     }
 
     /// The ticks of a price the agent gave: an index rounded as `round`, or ticks at the
-    /// pair's scale (`scale` was checked).
+    /// pair's scale (`scale` was checked). An index outside [`MIN_LEVEL`] ..= [`MAX_LEVEL`]
+    /// is refused before it is converted, and a conversion that still fails gets the same
+    /// refusal, so no answer depends on the reference price.
     pub fn ticks(&self, what: &str, p: &PriceInput, round: Round) -> Result<i64, String> {
         match (self.anon, p) {
-            (Some(a), PriceInput::Index(s)) => a.ticks(parse_index(what, s)?, round),
+            (Some(a), PriceInput::Index(s)) => {
+                let units = parse_index(what, s)?;
+                if !(MIN_LEVEL..=MAX_LEVEL).contains(&units) {
+                    return Err(LEVEL_RANGE.into());
+                }
+                a.ticks(units, round).map_err(|_| LEVEL_RANGE.to_owned())
+            }
             (Some(_), PriceInput::Ticks(_)) => Err(format!(
                 "{what} must be an index value as a string, like \"98.5000\", in an anonymized session"
             )),

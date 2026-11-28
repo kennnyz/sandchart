@@ -885,6 +885,80 @@ async fn engine_error_is_anonymized() {
     );
 }
 
+/// `candles` with every price divided by `d`, so the session's reference is another price.
+fn divided(candles: Vec<Candle>, d: i64) -> Vec<Candle> {
+    candles
+        .into_iter()
+        .map(|c| Candle {
+            open: c.open / d,
+            high: c.high / d,
+            low: c.low / d,
+            close: c.close / d,
+            ..c
+        })
+        .collect()
+}
+
+/// A level outside 0.0001 ..= 100000.0000 gets one fixed refusal, so the refusals cannot
+/// be used to search for the reference price (and with it the pair and the date).
+#[tokio::test]
+async fn an_out_of_range_index_gets_one_answer_whatever_the_price() {
+    let ladder = [
+        "0",
+        "0.0000",
+        "100000.0001",
+        "100001",
+        "123456789.5",
+        "999999999999",
+    ];
+    let mut runs = Vec::new();
+    // References 61443.01 and about 0.50.
+    for d in [1, 122_886] {
+        let h = harness(divided(history(40), d), now_after(40)).await;
+        let begun = h.begin(true).await;
+        assert_eq!(begun["state"]["close"], "100.0000");
+        let mut answers = Vec::new();
+        let mut calls = Vec::new();
+        for l in ladder {
+            let (stop, take) = (json!({ "stop": l }), json!({ "take": l }));
+            calls.push((
+                "replay_open_trade",
+                json!({ "side": "buy", "stop": l, "take": "110" }),
+            ));
+            calls.push((
+                "replay_open_trade",
+                json!({ "side": "buy", "stop": "90", "take": l }),
+            ));
+            calls.push(("replay_edit_trade", stop));
+            calls.push(("replay_edit_trade", take));
+        }
+        for (name, args) in &calls {
+            answers.push(h.raw(name, args.clone()).await);
+        }
+        let opened = json!({ "side": "buy", "stop": "90", "take": "110" });
+        let (failed, _) = h.raw("replay_open_trade", opened).await;
+        answers.push((failed, String::new()));
+        for (name, args) in &calls {
+            answers.push(h.raw(name, args.clone()).await);
+        }
+        runs.push(answers);
+    }
+    assert_eq!(runs[0], runs[1]);
+    let range = "a level must be between 0.0001 and 100000.0000";
+    let n = 4 * ladder.len();
+    assert_eq!(runs[0][n], (false, String::new()), "the trade opened");
+    for (i, a) in runs[0].iter().enumerate().filter(|(i, _)| *i != n) {
+        // Without a trade an edit has nothing to edit, whatever the level.
+        let plain_edit = i < n && i % 4 >= 2;
+        let want = if plain_edit {
+            "no trade is open; replay_open_trade opens one"
+        } else {
+            range
+        };
+        assert_eq!(*a, (true, want.to_owned()), "answer {i}");
+    }
+}
+
 /// Last bar the catch-up run of the leak script reaches.
 const LAST: usize = 150;
 
