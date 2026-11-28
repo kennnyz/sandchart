@@ -123,15 +123,17 @@ impl Anon {
         n
     }
 
-    /// The open time of bar `number`, the inverse of [`Anon::bar_number`]; `None` when it is
-    /// out of the time range (or, on a calendar-month base, more than
+    /// The open time of bar `number`, the inverse of [`Anon::bar_number`]; `None` when that
+    /// time is outside ±(2^53 - 1) (or, on a calendar-month base, more than
     /// [`MAX_MONTH_BARS`] months away from the start).
     pub fn bar_open(&self, number: i64) -> Option<i64> {
+        let safe = |t: i64| t.unsigned_abs() <= JS_SAFE_MAX.unsigned_abs();
         if let Some(ms) = self.base.fixed_ms() {
             return number
                 .checked_sub(1)?
                 .checked_mul(ms)
-                .and_then(|d| self.start.checked_add(d));
+                .and_then(|d| self.start.checked_add(d))
+                .filter(|&t| safe(t));
         }
         if number.unsigned_abs() > MAX_MONTH_BARS {
             return None;
@@ -144,7 +146,7 @@ impl Anon {
         for _ in 1..number {
             cur = self.base.bucket_end(cur);
         }
-        Some(cur)
+        Some(cur).filter(|&t| safe(t))
     }
 
     /// A volume in hundredths of the mean volume, rounded half away from zero: what the

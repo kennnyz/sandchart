@@ -11,7 +11,7 @@ use sandchart_core::alert::Level;
 use sandchart_core::marks::{Shape, ViewDrawing, ViewIndicator};
 use sandchart_core::position::Side;
 use sandchart_core::replay::{ExitReason, Trade};
-use sandchart_core::{Timeframe, format_scaled};
+use sandchart_core::{JS_SAFE_MAX, Timeframe, format_scaled};
 use sandchart_engine::{Candidate, Computed, EngineError, ReplayState, Stopped};
 use sandchart_indicators::{MarkerShape, Meta, SeriesData};
 use schemars::JsonSchema;
@@ -240,6 +240,9 @@ pub struct IndicatorOnInput {
 /// The one refusal of a bar that is not revealed: the same in every session, so it says
 /// nothing about the times or the prices of the pair.
 pub const BAR_REFUSED: &str = "a bar must be one of the revealed bars";
+/// Most bars away from the start an anonymized bar number may be: far past any session, and
+/// small enough that its time stays inside ±(2^53 - 1) whatever the start.
+const MAX_BAR_NUMBER: u64 = 1_000_000;
 
 pub const SHORTS_REFUSED: &str =
     "this session takes longs only; replay_begin with allowShort to allow shorts";
@@ -461,10 +464,17 @@ impl View {
     /// The open time of the bar the agent named: by number when anonymized (as the labels
     /// count them), else its open time as given. Whether it is a revealed bar is the
     /// engine's check.
+    ///
+    /// A bar number beyond [`MAX_BAR_NUMBER`] and a time outside ±(2^53 - 1) are refused here
+    /// with [`BAR_REFUSED`]: a bound that does not depend on the session's start, so where the
+    /// refusal changes cannot date the session.
     pub fn bar_open(&self, bar: i64) -> Result<i64, String> {
+        let refused = || BAR_REFUSED.to_owned();
         match self.anon {
+            None if bar.unsigned_abs() > JS_SAFE_MAX.unsigned_abs() => Err(refused()),
             None => Ok(bar),
-            Some(a) => a.bar_open(bar).ok_or_else(|| BAR_REFUSED.to_owned()),
+            Some(_) if bar.unsigned_abs() > MAX_BAR_NUMBER => Err(refused()),
+            Some(a) => a.bar_open(bar).ok_or_else(refused),
         }
     }
 
