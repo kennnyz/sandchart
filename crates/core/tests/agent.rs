@@ -40,6 +40,22 @@ struct LabelCase {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BarNumberCase {
+    base: String,
+    start: i64,
+    open_time: i64,
+    bar: i64,
+}
+
+#[derive(Deserialize)]
+struct BarOpenOutCase {
+    base: String,
+    start: i64,
+    bar: i64,
+}
+
+#[derive(Deserialize)]
 struct VolumeCase {
     mean: i64,
     v: i64,
@@ -93,6 +109,8 @@ struct Fixture {
     ticks_out_of_range: Vec<RangeCase>,
     labels: Vec<LabelCase>,
     volume: Vec<VolumeCase>,
+    bar_numbers: Vec<BarNumberCase>,
+    bar_opens_out_of_range: Vec<BarOpenOutCase>,
 }
 
 fn fixture() -> Fixture {
@@ -158,6 +176,33 @@ fn label_matches_fixture() {
         let base = Timeframe::from_code(&c.base).unwrap();
         let a = Anon::new(100, c.start, base, 1).unwrap();
         assert_eq!(a.label(c.open_time), c.label, "base {}", c.base);
+    }
+}
+
+#[test]
+fn bar_numbers_and_their_open_times_match_fixture() {
+    for c in fixture().bar_numbers {
+        let base = Timeframe::from_code(&c.base).unwrap();
+        let a = Anon::new(100, c.start, base, 1).unwrap();
+        assert_eq!(
+            a.bar_number(c.open_time),
+            c.bar,
+            "base {} at {}",
+            c.base,
+            c.open_time
+        );
+        assert_eq!(
+            a.bar_open(c.bar),
+            Some(c.open_time),
+            "base {} bar {}",
+            c.base,
+            c.bar
+        );
+    }
+    for c in fixture().bar_opens_out_of_range {
+        let base = Timeframe::from_code(&c.base).unwrap();
+        let a = Anon::new(100, c.start, base, 1).unwrap();
+        assert_eq!(a.bar_open(c.bar), None, "base {} bar {}", c.base, c.bar);
     }
 }
 

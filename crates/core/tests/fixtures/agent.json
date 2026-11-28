@@ -25,6 +25,25 @@
     {"refTicks": 1000000000000, "index": 10000000000},
     {"refTicks": 1000000000000, "index": -10000000000}
   ],
+  "barNumbers": [
+    {"base": "4h", "start": 1795392000000, "openTime": 1795392000000, "bar": 1},
+    {"base": "4h", "start": 1795392000000, "openTime": 1795464000000, "bar": 6},
+    {"base": "4h", "start": 1795392000000, "openTime": 1795996800000, "bar": 43},
+    {"base": "4h", "start": 1795392000000, "openTime": 1795377600000, "bar": 0},
+    {"base": "4h", "start": 1795392000000, "openTime": 1795363200000, "bar": -1},
+    {"base": "1h", "start": 1795611600000, "openTime": 1795651200000, "bar": 12},
+    {"base": "1w", "start": 1795392000000, "openTime": 1796601600000, "bar": 3},
+    {"base": "1M", "start": 1793491200000, "openTime": 1793491200000, "bar": 1},
+    {"base": "1M", "start": 1793491200000, "openTime": 1798761600000, "bar": 3},
+    {"base": "1M", "start": 1793491200000, "openTime": 1790812800000, "bar": 0},
+    {"base": "1M", "start": 1793491200000, "openTime": 1788220800000, "bar": -1}
+  ],
+  "barOpensOutOfRange": [
+    {"base": "4h", "start": 1795392000000, "bar": -9223372036854775808},
+    {"base": "4h", "start": 1795392000000, "bar": 9223372036854775807},
+    {"base": "1M", "start": 1793491200000, "bar": 100001},
+    {"base": "1M", "start": 1793491200000, "bar": -100001}
+  ],
   "labels": [
     {"base": "4h", "start": 1795392000000, "openTime": 1795392000000, "label": "bar 1, Mon 00:00 UTC"},
     {"base": "4h", "start": 1795392000000, "openTime": 1795464000000, "label": "bar 6, Mon 20:00 UTC"},

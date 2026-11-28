@@ -14,6 +14,8 @@ pub const INDEX_SCALE: u32 = 4;
 const INDEX_REF: i128 = 100 * 10_000;
 
 const DAY_MS: i64 = 86_400_000;
+/// Most months [`Anon::bar_open`] walks from the start on a calendar-month base.
+pub const MAX_MONTH_BARS: u64 = 100_000;
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 /// How [`Anon::ticks`] rounds an index that falls between two ticks.
@@ -99,7 +101,9 @@ impl Anon {
         )
     }
 
-    fn bar_number(&self, open_time: i64) -> i64 {
+    /// The number of the bar opening at `open_time`, as [`Anon::label`] shows it: bar 0 is
+    /// the base candle that closed at `start`, bar 1 the one opening then.
+    pub fn bar_number(&self, open_time: i64) -> i64 {
         if let Some(ms) = self.base.fixed_ms() {
             return (open_time - self.start).div_euclid(ms) + 1;
         }
@@ -117,6 +121,30 @@ impl Anon {
             }
         }
         n
+    }
+
+    /// The open time of bar `number`, the inverse of [`Anon::bar_number`]; `None` when it is
+    /// out of the time range (or, on a calendar-month base, more than
+    /// [`MAX_MONTH_BARS`] months away from the start).
+    pub fn bar_open(&self, number: i64) -> Option<i64> {
+        if let Some(ms) = self.base.fixed_ms() {
+            return number
+                .checked_sub(1)?
+                .checked_mul(ms)
+                .and_then(|d| self.start.checked_add(d));
+        }
+        if number.unsigned_abs() > MAX_MONTH_BARS {
+            return None;
+        }
+        // Calendar months differ in length: walk the month buckets.
+        let mut cur = self.start;
+        for _ in number..1 {
+            cur = self.base.bucket_start(cur - 1);
+        }
+        for _ in 1..number {
+            cur = self.base.bucket_end(cur);
+        }
+        Some(cur)
     }
 
     /// A volume in hundredths of the mean volume, rounded half away from zero: what the
