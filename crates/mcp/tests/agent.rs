@@ -622,9 +622,8 @@ async fn save_writes_a_file_run_replay_reads_with_equal_stats() {
     let saved = h
         .call("replay_save", json!({ "path": path.to_str().unwrap() }))
         .await;
-    let bytes = std::fs::metadata(&path).unwrap().len();
-    assert_eq!(saved["bytes"], bytes);
-    assert_eq!(saved["path"], path.to_str().unwrap());
+    // The file's size hints at the price magnitude: an anonymized answer leaves it out.
+    assert_eq!(saved, json!({ "path": path.to_str().unwrap() }));
     // Saving does not end the session.
     h.call("replay_step", json!({})).await;
     let ended = h.call("replay_end", json!({})).await;
@@ -653,6 +652,14 @@ async fn save_writes_a_file_run_replay_reads_with_equal_stats() {
     assert_eq!(got["stats"], ended["stats"]);
     assert_eq!(got["stats"]["count"], 1);
     assert_eq!(got["trades"].as_array().unwrap().len(), 1);
+
+    // A plain session's answer has the size.
+    h.begin(false).await;
+    let plain = h.dir.path().join("plain.replay");
+    let saved = h
+        .call("replay_save", json!({ "path": plain.to_str().unwrap() }))
+        .await;
+    assert_eq!(saved["bytes"], std::fs::metadata(&plain).unwrap().len());
 }
 
 #[tokio::test]
@@ -760,6 +767,8 @@ async fn anonymized_answers_hide_symbol_times_and_prices() {
         { "module": "builtin.setups", "params": { "ema": 5, "lookback": 3 } },
         { "module": "builtin.macd" }
     ]);
+    let saved = h.dir.path().join("anon.replay");
+    let saved = saved.to_str().unwrap();
     let calls = [
         (
             "replay_status",
@@ -797,12 +806,14 @@ async fn anonymized_answers_hide_symbol_times_and_prices() {
             json!({ "lastBars": 20, "indicators": indicators }),
         ),
         ("replay_step", json!({})),
+        ("replay_save", json!({ "path": saved })),
         ("replay_end", json!({})),
     ];
     for (name, args) in calls {
         answers.push(h.raw(name, args).await.1);
     }
-    assert_eq!(answers.len(), 20);
+    assert_eq!(answers.len(), 21);
+    assert_eq!(answers[19], json!({ "path": saved }).to_string());
     for a in &answers {
         assert_hidden(a, &candles);
     }

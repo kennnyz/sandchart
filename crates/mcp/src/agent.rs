@@ -670,13 +670,19 @@ impl ReplayAgent {
         }))
     }
 
-    async fn save(&self, p: SaveInput) -> Answer {
+    /// Writes the session's file. An anonymized answer leaves out its size, which hints
+    /// at the magnitude of the real prices.
+    async fn save(&self, s: &Session, p: SaveInput) -> Answer {
         let bytes = self.engine.replay_export()?;
         let (path, n) = (p.path.clone(), bytes.len());
         tokio::task::spawn_blocking(move || write_replay(&path, &bytes))
             .await
             .map_err(crate::err)??;
-        Ok(json!({ "path": p.path, "bytes": n }))
+        let mut out = json!({ "path": p.path });
+        if s.view.anon.is_none() {
+            out["bytes"] = n.into();
+        }
+        Ok(out)
     }
 
     async fn end(&self, slot: &mut Option<Session>) -> Answer {
@@ -774,7 +780,7 @@ impl ReplayAgent {
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     async fn replay_save(&self, Parameters(p): Parameters<SaveInput>) -> ToolResult {
-        with_session!(self, |_s| self.save(p))
+        with_session!(self, |s| self.save(s, p))
     }
 
     #[tool(
