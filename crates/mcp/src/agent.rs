@@ -19,12 +19,15 @@ use sandchart_core::agent::{Anon, MAX_SUMMARY_BARS, bar_summary};
 use sandchart_core::position::Side;
 use sandchart_core::replay::{Command, ExitReason};
 use sandchart_core::{Instrument, Timeframe};
-use sandchart_engine::{Engine, EngineError, MAX_STEP_UNTIL, REPLAY_CONTEXT, ReplayState, Until};
+use sandchart_engine::{
+    Engine, EngineError, MAX_STEP_UNTIL, PAGE, REPLAY_CONTEXT, ReplayState, Until,
+};
 use serde_json::{Value, json};
 
 use crate::agent_wire::{
     BeginInput, EditInput, NO_TRADE, OpenInput, SHORTS_REFUSED, SaveInput, SideInput, StatusInput,
-    StepInput, UntilInput, View, check_levels, engine_message, rounding, stopped_name,
+    StepInput, UntilInput, View, aligned, check_levels, engine_message, rounding, step_failed,
+    stopped_name,
 };
 use crate::{
     Sandchart, ToolResult, capped, check_scale, indicator_params, ok, timeframe, write_replay,
@@ -205,8 +208,9 @@ impl ReplayAgent {
         Err(match f.warning {
             Some(w) => format!("the bars back to the start could not be loaded: {w}"),
             None => format!(
-                "a replay stores at most {MAX_BEGIN_PAGES}000 {} bars from its start to now; \
-                 the earliest start that fits is {oldest}",
+                "a replay stores at most {} {} bars from its start to now; the earliest \
+                 start that fits is {oldest}",
+                MAX_BEGIN_PAGES * usize::from(PAGE),
                 base.code()
             ),
         }
@@ -309,22 +313,23 @@ impl ReplayAgent {
             .replay_state(s.view.base, u32::MAX, u32::MAX)?
             .cut;
         let outcome = self.engine.replay_step_until(until, max).await;
+        // Published even after a failure: the cut may have moved before it.
         let published = self.publish(s).await;
-        let o = match outcome {
+        let failed = match (outcome, published) {
+            (Ok(o), Ok(())) => Ok(o),
+            (Err(e), _) | (Ok(_), Err(Fail::Engine(e))) => Err(e),
+            (Ok(_), Err(Fail::Said(m))) => return Err(m.into()),
+        };
+        let o = match failed {
             Ok(o) => o,
             Err(e) => {
-                let mut m = engine_message(&e, s.view.anon.is_some());
                 let now = self
                     .engine
                     .replay_state(s.view.base, u32::MAX, u32::MAX)?
                     .cut;
-                if now != before {
-                    m.push_str("; the session moved, and replay_status shows where it is");
-                }
-                return Err(m.into());
+                return Err(step_failed(&e, s.view.anon.is_some(), now != before).into());
             }
         };
-        published?;
         let (st, close) = self.snapshot(s, 0)?;
         Ok(json!({
             "stopped": stopped_name(o.stopped),
@@ -451,11 +456,9 @@ impl ReplayAgent {
         for (meta, params) in resolved {
             let (at, computed) = self
                 .engine
-                .replay_indicator(&meta.id, params, times.len())
+                .replay_indicator(&meta.id, params, times.len(), s.view.anon)
                 .await?;
-            if at != times {
-                return Err(format!("{} did not run over the revealed bars", meta.id).into());
-            }
+            aligned(&meta.id, &at, &times)?;
             indicators.push(s.view.indicator(&meta, &times, computed));
         }
         let levels: Vec<Value> = self
@@ -561,8 +564,9 @@ impl ReplayAgent {
 
     #[tool(
         description = "The session's state, the last revealed bars (lastBars, at most 200), \
-                       up to 5 indicators computed over the revealed bars, and the levels of \
-                       the pair's horizontal and trend lines at the cut.",
+                       up to 5 indicators computed over the revealed bars (on index prices \
+                       when anonymized, so the last digits can differ from the chart), and \
+                       the levels of the pair's lines at the cut.",
         annotations(read_only_hint = true)
     )]
     async fn replay_status(&self, Parameters(p): Parameters<StatusInput>) -> ToolResult {

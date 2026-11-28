@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use sandchart_core::agent::{Anon, INDEX_SCALE};
 use sandchart_core::{Candle, Instrument, InstrumentId, Timeframe};
 use sandchart_indicators::{
     Bar, Meta, Module, ParamKind, ParamValue, REPAINT_BARS, REPAINT_PREFIXES, Runtime, SeriesData,
@@ -908,7 +909,7 @@ impl Engine {
         let (loaded, resolved) = self.resolve_strict(module_id, &params).await?;
 
         let bars = match self.shared.replay_bars(id, tf)? {
-            Some(r) => revealed_bars(r).await?,
+            Some(r) => revealed_bars(r, None).await?,
             None => {
                 let (store, key) = (Arc::clone(&self.shared.store), id.clone());
                 let inst = spawn_blocking(move || Ok(lock(&store).instrument(&key)?))
@@ -923,15 +924,19 @@ impl Engine {
 
     /// Like [`Engine::compute_indicator`] over the open replay's revealed base candles only,
     /// also once it has caught up with real time: an agent session never reads the cache,
-    /// which may hold candles after the cut.
+    /// which may hold candles after the cut. With `anon`, the module sees the candles of an
+    /// anonymized session (ADR 0009, decision 8): prices in index units at
+    /// [`INDEX_SCALE`] decimals and volumes in hundredths of the mean volume, so every value
+    /// it returns is in those terms. Bar times stay real.
     pub async fn replay_indicator(
         &self,
         module_id: &str,
         params: Vec<(String, ParamValue)>,
         last_n: usize,
+        anon: Option<Anon>,
     ) -> Result<(Vec<i64>, Computed), EngineError> {
         let (loaded, resolved) = self.resolve_strict(module_id, &params).await?;
-        let bars = revealed_bars(self.shared.session_bars()?).await?;
+        let bars = revealed_bars(self.shared.session_bars()?, anon).await?;
         compute_last(&loaded, resolved, bars, last_n).await
     }
 
@@ -944,13 +949,42 @@ impl Engine {
 }
 
 /// The newest [`MAX_INDICATOR_BARS`] revealed bars of a replay snapshot, off the async threads.
-async fn revealed_bars(r: ReplayBars) -> Result<Arc<Vec<Bar>>, EngineError> {
+/// With `anon`, the candles are given as [`anonymized`] ones.
+async fn revealed_bars(r: ReplayBars, anon: Option<Anon>) -> Result<Arc<Vec<Bar>>, EngineError> {
     spawn_blocking(move || {
         let candles = r.revealed()?;
         let newest = &candles[candles.len().saturating_sub(MAX_INDICATOR_BARS)..];
-        Ok(Arc::new(to_bars(newest, &r.instrument)))
+        Ok(Arc::new(match anon {
+            Some(a) => anonymized(newest, &r.instrument, &a),
+            None => to_bars(newest, &r.instrument),
+        }))
     })
     .await
+}
+
+/// Bars of an anonymized session: OHLC in index units at [`INDEX_SCALE`] decimals (the
+/// reference price is 100), volume in hundredths of the mean volume, rounded half up as the
+/// agent's bar summary shows it.
+fn anonymized(candles: &[Candle], inst: &Instrument, a: &Anon) -> Vec<Bar> {
+    let mean = i128::from(a.mean_volume);
+    let shown: Vec<Candle> = candles
+        .iter()
+        .map(|c| Candle {
+            open_time: c.open_time,
+            open: a.index(c.open),
+            high: a.index(c.high),
+            low: a.index(c.low),
+            close: a.index(c.close),
+            volume: i64::try_from((i128::from(c.volume) * 200 + mean) / (2 * mean))
+                .unwrap_or(i64::MAX),
+        })
+        .collect();
+    let scaled = Instrument {
+        price_scale: INDEX_SCALE as u8,
+        qty_scale: 2,
+        ..inst.clone()
+    };
+    to_bars(&shown, &scaled)
 }
 
 /// Computes `loaded` over `bars` and keeps the last `last_n`, with their open times.

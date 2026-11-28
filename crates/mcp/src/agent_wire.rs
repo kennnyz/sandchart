@@ -12,7 +12,7 @@ use sandchart_core::position::Side;
 use sandchart_core::replay::{ExitReason, Trade};
 use sandchart_core::{Timeframe, format_scaled};
 use sandchart_engine::{Computed, EngineError, ReplayState, Stopped};
-use sandchart_indicators::{MarkerShape, Meta, Pane, SeriesData};
+use sandchart_indicators::{MarkerShape, Meta, SeriesData};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -189,6 +189,25 @@ const SAFE_PREFIXES: [&str; 5] = [
 /// What the agent reads for an engine error. The simulation's trade rules become plain
 /// advice; in an anonymized session anything else that may carry a time, a price or the
 /// pair is replaced by a notice.
+/// A failed step for the agent: the engine's error worded for the session, and whether
+/// the cut moved before it failed (bars were revealed, or the step stood but could not be
+/// published).
+pub fn step_failed(e: &EngineError, anon: bool, moved: bool) -> String {
+    let m = engine_message(e, anon);
+    match moved {
+        true => format!("{m}; the session moved, and replay_status shows where it is"),
+        false => m,
+    }
+}
+
+/// An indicator's kept bars must be the bars of the status answer.
+pub fn aligned(module: &str, at: &[i64], times: &[i64]) -> Result<(), String> {
+    match at == times {
+        true => Ok(()),
+        false => Err(format!("{module} did not run over the revealed bars")),
+    }
+}
+
 pub fn engine_message(e: &EngineError, anon: bool) -> String {
     let msg = e.to_string();
     let rule = msg
@@ -357,13 +376,16 @@ impl View {
         }
     }
 
-    /// A drawing's level at `t`, with its kind; `None` off the line.
-    pub fn level(&self, id: &str, level: &Level, t: i64) -> Option<Value> {
-        let p = level.at(t)?;
+    /// A drawing's level at the cut, with its kind; `None` off the line, and for a trend
+    /// line with an anchor at or after the cut (on a bar not revealed yet): it was drawn
+    /// knowing later bars.
+    pub fn level(&self, id: &str, level: &Level, cut: i64) -> Option<Value> {
         let kind = match level {
             Level::Flat { .. } => "hline",
+            Level::Line { a, b, .. } if a.t.max(b.t) >= cut => return None,
             Level::Line { .. } => "trend",
         };
+        let p = level.at(cut)?;
         let mut m = Map::new();
         m.insert("id".into(), id.into());
         m.insert("kind".into(), kind.into());
@@ -371,37 +393,18 @@ impl View {
         Some(Value::Object(m))
     }
 
-    /// A value of a price-pane series as an index string; other values pass as numbers.
-    fn series_value(&self, v: f64, on_price: bool) -> Value {
-        if !v.is_finite() {
-            return Value::Null;
-        }
-        match self.anon {
-            Some(a) if on_price => {
-                let ticks = v * 10f64.powi(i32::from(self.price_scale));
-                let units = (ticks * 1e6 / a.ref_ticks as f64).round();
-                format_scaled(units as i64, INDEX_SCALE as u8).into()
-            }
-            _ => json!(v),
-        }
-    }
-
-    /// One indicator's output over the bars of `times`: values per bar, oldest first, and
-    /// markers by bar. In an anonymized session, values of series on the price pane are
-    /// index strings and marker texts that hold a digit are left out.
+    /// One indicator's output over the bars of `times`: values per bar, oldest first (as
+    /// the module returned them; in an anonymized session it ran on index prices), and
+    /// markers by bar. In an anonymized session marker texts that hold a digit are left out.
     pub fn indicator(&self, meta: &Meta, times: &[i64], computed: Computed) -> Value {
         let series: Vec<Value> = computed
             .series
             .into_iter()
             .map(|s| {
-                let on_price = meta
-                    .series
-                    .iter()
-                    .any(|spec| spec.id == s.id && spec.pane == Pane::Price);
                 match s.data {
                     SeriesData::Values(v) => json!({
                         "id": s.id,
-                        "values": v.into_iter().map(|x| self.series_value(x, on_price)).collect::<Vec<_>>(),
+                        "values": v.into_iter().map(|x| x.is_finite().then_some(x)).collect::<Vec<_>>(),
                     }),
                     SeriesData::Markers(marks) => json!({
                         "id": s.id,
@@ -491,6 +494,27 @@ mod tests {
         for bad in ["", "98.", ".5", "98.50001", "-1", "1e3", "9 8", "98,5"] {
             assert!(parse_index("stop", bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_failed_step_says_whether_the_session_moved() {
+        let e = EngineError::Indicator("bad period at 61443.01".into());
+        let moved = "; the session moved, and replay_status shows where it is";
+        assert_eq!(step_failed(&e, false, false), "bad period at 61443.01");
+        assert_eq!(
+            step_failed(&e, false, true),
+            format!("bad period at 61443.01{moved}")
+        );
+        assert_eq!(step_failed(&e, true, true), format!("{HIDDEN}{moved}"));
+    }
+
+    #[test]
+    fn indicator_bars_must_be_the_answers_bars() {
+        assert_eq!(aligned("builtin.sma", &[1, 2], &[1, 2]), Ok(()));
+        assert_eq!(
+            aligned("builtin.sma", &[2, 3], &[1, 2]),
+            Err("builtin.sma did not run over the revealed bars".into())
+        );
     }
 
     #[test]

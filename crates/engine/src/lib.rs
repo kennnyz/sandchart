@@ -37,7 +37,7 @@ pub use replay::{MAX_STEP_UNTIL, REPLAY_CONTEXT, ReplayState, StepOutcome, Stopp
 pub use sandchart_store::AgentSessionRow;
 
 /// Candles per provider request and per chart page.
-pub(crate) const PAGE: u16 = 1000;
+pub const PAGE: u16 = 1000;
 
 /// Binance `ticker/24hr` accepts at most this many symbols per call.
 const QUOTES_CHUNK: usize = 100;
