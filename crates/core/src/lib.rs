@@ -7,6 +7,7 @@ pub mod aggregate;
 pub mod alert;
 pub mod decimal;
 pub mod drawing;
+pub mod marks;
 pub mod model;
 pub mod position;
 pub mod replay;

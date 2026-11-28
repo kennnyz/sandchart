@@ -606,7 +606,7 @@
     {
       "name": "a newer version is refused",
       "file": {
-        "version": 3,
+        "version": 4,
         "instrument": {"source": "binance", "symbol": "BTCUSDT", "base": "BTC", "quote": "USDT", "priceScale": 2, "qtyScale": 5},
         "timeframe": "1h",
         "start": 1,
@@ -621,7 +621,7 @@
           [18000000, 118, 119, 110, 115, 7]
         ]
       },
-      "error": "replay file version 3 is not supported (this app reads versions 1 and 2)"
+      "error": "replay file version 4 is not supported"
     },
     {
       "name": "a file without a version is not a replay file",
@@ -1203,5 +1203,108 @@
         ]
       }
     ]
+  },
+  "marks": {
+    "about": "Version 3 files (session marks, see crates/core/tests/fixtures/marks.json for the mark rules), read by crates/core/tests/replay.rs only: the UI mock does not read marks yet. The candles are those of `files` case 2, so the sha256 is the one Python's hashlib gave there (checked again by hand with struct.pack('<6q', ...)). `v2Text` is the exact text a version 2 file is saved as, written out by hand from the layout of to_json; `v3.text` the same for a version 3 file. Text arrays are lines, each ending in a newline.",
+    "v2Case": "the same session as a version 2 file gives the same trades",
+    "v2Text": [
+      "{",
+      "  \"version\": 2,",
+      "  \"instrument\": {\"source\":\"binance\",\"symbol\":\"BTCUSDT\",\"base\":\"BTC\",\"quote\":\"USDT\",\"priceScale\":2,\"qtyScale\":5},",
+      "  \"base\": \"1h\",",
+      "  \"start\": 10800000,",
+      "  \"cut\": 21600000,",
+      "  \"sha256\": \"8ca11926730f129ee9f592feb2e69afd9dff9cb912d06b947bbfb020c9ed5aa9\",",
+      "  \"commands\": [",
+      "    {\"kind\":\"open\",\"time\":10800000,\"side\":\"long\",\"stop\":90,\"take\":120}",
+      "  ],",
+      "  \"candles\": [",
+      "    [3600000, 100, 101, 99, 100, 7],",
+      "    [7200000, 100, 102, 98, 100, 7],",
+      "    [10800000, 100, 105, 95, 100, 7],",
+      "    [14400000, 100, 121, 99, 118, 7],",
+      "    [18000000, 118, 119, 110, 115, 7]",
+      "  ]",
+      "}"
+    ],
+    "v3": {
+      "file": {
+        "version": 3,
+        "instrument": {"source": "binance", "symbol": "BTCUSDT", "base": "BTC", "quote": "USDT", "priceScale": 2, "qtyScale": 5},
+        "base": "1h",
+        "start": 10800000,
+        "cut": 21600000,
+        "sha256": "8ca11926730f129ee9f592feb2e69afd9dff9cb912d06b947bbfb020c9ed5aa9",
+        "commands": [{"kind": "open", "time": 10800000, "side": "long", "stop": 90, "take": 120}],
+        "marks": [
+          {"kind": "draw", "time": 10800000, "id": "d1", "shape": {"shape": "level", "p": 95}, "label": "support"},
+          {"kind": "indicator_on", "time": 10800000, "id": "i1", "module": "builtin.ema", "params": [["period", 20], ["k", 2.0], ["source", "close"], ["fill", true]]},
+          {"kind": "note", "time": 14400000, "text": "took the long at the support"},
+          {"kind": "draw", "time": 18000000, "id": "d2", "shape": {"shape": "zone", "a": {"t": 7200000, "p": 110}, "b": {"t": 14400000, "p": 121}, "extendRight": true}},
+          {"kind": "erase", "time": 21600000, "id": "d1"},
+          {"kind": "indicator_off", "time": 21600000, "id": "i1"}
+        ],
+        "candles": [
+          [3600000, 100, 101, 99, 100, 7],
+          [7200000, 100, 102, 98, 100, 7],
+          [10800000, 100, 105, 95, 100, 7],
+          [14400000, 100, 121, 99, 118, 7],
+          [18000000, 118, 119, 110, 115, 7]
+        ]
+      },
+      "text": [
+        "{",
+        "  \"version\": 3,",
+        "  \"instrument\": {\"source\":\"binance\",\"symbol\":\"BTCUSDT\",\"base\":\"BTC\",\"quote\":\"USDT\",\"priceScale\":2,\"qtyScale\":5},",
+        "  \"base\": \"1h\",",
+        "  \"start\": 10800000,",
+        "  \"cut\": 21600000,",
+        "  \"sha256\": \"8ca11926730f129ee9f592feb2e69afd9dff9cb912d06b947bbfb020c9ed5aa9\",",
+        "  \"commands\": [",
+        "    {\"kind\":\"open\",\"time\":10800000,\"side\":\"long\",\"stop\":90,\"take\":120}",
+        "  ],",
+        "  \"marks\": [",
+        "    {\"kind\":\"draw\",\"time\":10800000,\"id\":\"d1\",\"shape\":{\"shape\":\"level\",\"p\":95},\"label\":\"support\"},",
+        "    {\"kind\":\"indicator_on\",\"time\":10800000,\"id\":\"i1\",\"module\":\"builtin.ema\",\"params\":[[\"period\",20],[\"k\",2.0],[\"source\",\"close\"],[\"fill\",true]]},",
+        "    {\"kind\":\"note\",\"time\":14400000,\"text\":\"took the long at the support\"},",
+        "    {\"kind\":\"draw\",\"time\":18000000,\"id\":\"d2\",\"shape\":{\"shape\":\"zone\",\"a\":{\"t\":7200000,\"p\":110},\"b\":{\"t\":14400000,\"p\":121},\"extendRight\":true}},",
+        "    {\"kind\":\"erase\",\"time\":21600000,\"id\":\"d1\"},",
+        "    {\"kind\":\"indicator_off\",\"time\":21600000,\"id\":\"i1\"}",
+        "  ],",
+        "  \"candles\": [",
+        "    [3600000, 100, 101, 99, 100, 7],",
+        "    [7200000, 100, 102, 98, 100, 7],",
+        "    [10800000, 100, 105, 95, 100, 7],",
+        "    [14400000, 100, 121, 99, 118, 7],",
+        "    [18000000, 118, 119, 110, 115, 7]",
+        "  ]",
+        "}"
+      ],
+      "expect": {
+        "trades": [
+          {"side": "long", "entryTime": 7200000, "entryFillTime": 10800000, "entryPrice": 100, "initialStop": 90, "stop": 90, "take": 120, "exitTime": 14400000, "exitFillTime": 18000000, "exitPrice": 120, "reason": "take", "ambiguous": false, "r": 2}
+        ],
+        "stats": {"count": 1, "wins": 1, "losses": 0, "winRate": 1, "totalR": 2, "averageR": 2, "profitFactor": null, "maxDrawdownR": 0, "longestLosingStreak": 0}
+      }
+    },
+    "cases": [
+      {"name": "a version 3 file without marks reads as no marks", "change": {"marks": null}, "marks": 0},
+      {"name": "a version 3 file with an empty marks list reads as no marks", "change": {"marks": []}, "marks": 0},
+      {"name": "a version 2 file with marks is refused", "change": {"version": 2}, "error": "a version 2 file has no marks; marks need version 3"},
+      {"name": "a version 2 file with an empty marks list is refused", "change": {"version": 2, "marks": []}, "error": "a version 2 file has no marks; marks need version 3"},
+      {"name": "a version 3 mark after the cut is refused", "change": {"marks": [{"kind": "note", "time": 25200000, "text": "later"}]}, "error": "mark 1: time 25200000 is outside the replay (10800000..=21600000)"},
+      {"name": "a version 3 mark before the start is refused", "change": {"marks": [{"kind": "note", "time": 7200000, "text": "earlier"}]}, "error": "mark 1: time 7200000 is outside the replay (10800000..=21600000)"},
+      {"name": "a version 3 mark between two closes is refused", "change": {"marks": [{"kind": "note", "time": 12600000, "text": "between"}]}, "error": "mark 1: time 12600000 is not the close time of a candle"},
+      {"name": "a version 3 mark that breaks a rule is refused with its number", "change": {"marks": [{"kind": "note", "time": 10800000, "text": "fine"}, {"kind": "erase", "time": 14400000, "id": "d2"}]}, "error": "mark 2: no drawing d2 to erase"},
+      {"name": "a version 3 anchor on a candle that closes after its mark is refused", "change": {"marks": [{"kind": "draw", "time": 14400000, "id": "d1", "shape": {"shape": "zone", "a": {"t": 3600000, "p": 100}, "b": {"t": 14400000, "p": 110}, "extendRight": false}}]}, "error": "mark 1: point b: the candle at 14400000 closes at 18000000, after the mark's time 14400000"},
+      {"name": "a mark with an unknown field is refused", "change": {"marks": [{"kind": "note", "time": 10800000, "text": "x", "color": 1}]}, "error": "not a replay file: unknown field `color`"},
+      {"name": "a mark of an unknown kind is refused", "change": {"marks": [{"kind": "arrow", "time": 10800000}]}, "error": "not a replay file: unknown variant `arrow`"},
+      {"name": "a shape with an unknown field is refused", "change": {"marks": [{"kind": "draw", "time": 10800000, "id": "d1", "shape": {"shape": "level", "p": 95, "extendRight": true}}]}, "error": "not a replay file: unknown field `extendRight`"},
+      {"name": "an anchor with an unknown field is refused", "change": {"marks": [{"kind": "draw", "time": 10800000, "id": "d1", "shape": {"shape": "trend", "a": {"t": 3600000, "p": 100, "x": 1}, "b": {"t": 7200000, "p": 101}, "extendRight": false}}]}, "error": "not a replay file: unknown field `x`"},
+      {"name": "a parameter that is not a number, true or false, or a string is refused", "change": {"marks": [{"kind": "indicator_on", "time": 10800000, "id": "i1", "module": "builtin.ema", "params": [["period", null]]}]}, "error": "not a replay file: invalid type: null, expected a number, true or false, or a string"},
+      {"name": "an integer parameter outside the 64-bit range is refused", "change": {"marks": [{"kind": "indicator_on", "time": 10800000, "id": "i1", "module": "builtin.ema", "params": [["period", 9223372036854775808]]}]}, "error": "not a replay file: the integer parameter 9223372036854775808 is outside the 64-bit range"},
+      {"name": "a newer version is refused, naming the versions this app reads", "change": {"version": 4}, "error": "replay file version 4 is not supported (this app reads versions 1 to 3)"}
+    ],
+    "v1WithMarks": {"name": "a version 1 file with marks is refused", "case": "a version 1 file opens: bars become their close times on its timeframe", "error": "a version 1 file has no marks; marks need version 3"}
   }
 }

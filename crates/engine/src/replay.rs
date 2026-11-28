@@ -1326,6 +1326,7 @@ impl Engine {
                 cut: s.cut,
                 commands: s.commands.clone(),
                 caught_up_at: s.caught_up_at,
+                marks: Vec::new(),
             };
             Ok(file.to_json().into_bytes())
         })
@@ -1864,6 +1865,7 @@ mod tests {
                 cut,
                 commands: Vec::new(),
                 caught_up_at: None,
+                marks: Vec::new(),
             };
             engine.replay_open(file.to_json().as_bytes()).unwrap();
         }

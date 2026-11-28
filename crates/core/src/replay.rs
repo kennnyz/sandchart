@@ -5,19 +5,22 @@
 //! is a time: the close time of the last revealed base candle. Commands carry the cut they
 //! were given at, so results depend on the base candles only, never on the timeframe the
 //! chart shows. [`simulate`] turns them into trades and [`Stats`]; nothing else computes
-//! results, so a file gives the same numbers everywhere. See ADR 0005 and ADR 0008.
+//! results, so a file gives the same numbers everywhere. See ADR 0005 and ADR 0008. A session
+//! may also carry marks ([`crate::marks`]), which never change a result.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::decimal::JS_SAFE_MAX;
 use crate::drawing::{Anchor, rescale_ticks};
+use crate::marks::{MAX_MARKS, Mark, MarkBody, check_all};
 use crate::model::{Candle, Instrument, InstrumentId};
 use crate::position::{Side, Status, resolve_iter};
 use crate::timeframe::Timeframe;
 
-/// The file version this code writes. Version 1 files are read too.
-pub const VERSION: u32 = 2;
+/// The newest file version this code reads and writes: version 3 adds marks to version 2.
+/// A session without marks is written as version 2; version 1 files are read too.
+pub const VERSION: u32 = 3;
 pub const MAX_CANDLES: usize = 200_000;
 pub const MAX_COMMANDS: usize = 10_000;
 pub const MAX_FILE_BYTES: usize = 32 * 1024 * 1024;
@@ -163,7 +166,7 @@ pub fn revealed(base: Timeframe, candles: &[Candle], cut: i64) -> &[Candle] {
 }
 
 /// Index of the base candle that closes exactly at `t`.
-fn closing_at(base: Timeframe, candles: &[Candle], t: i64) -> Option<usize> {
+pub(crate) fn closing_at(base: Timeframe, candles: &[Candle], t: i64) -> Option<usize> {
     let i = candles.partition_point(|c| base.close_time(c.open_time) < t);
     candles
         .get(i)
@@ -466,6 +469,9 @@ pub struct ReplayFile {
     /// The cut at which the replay caught up with real time, where its backtest ended;
     /// equal to `cut`, and no candle comes after it. `None` for a replay that had not.
     pub caught_up_at: Option<i64>,
+    /// Drawings, notes and indicators made during the session, in the order they were made
+    /// ([`crate::marks`]); written as version 3, and only when there are any.
+    pub marks: Vec<Mark>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -499,6 +505,9 @@ struct Body {
     sha256: String,
     #[serde(deserialize_with = "capped_commands")]
     commands: Vec<Command>,
+    /// Present only in version 3; `None` when the field is missing.
+    #[serde(default, deserialize_with = "capped_marks")]
+    marks: Option<Vec<Mark>>,
     #[serde(deserialize_with = "capped_candles")]
     candles: Vec<[i64; 6]>,
 }
@@ -516,6 +525,9 @@ struct BodyV1 {
     sha256: String,
     #[serde(deserialize_with = "capped_commands_v1")]
     commands: Vec<CommandV1>,
+    /// Never valid here: read only to refuse it with a reason.
+    #[serde(default)]
+    marks: Option<serde::de::IgnoredAny>,
     #[serde(deserialize_with = "capped_candles")]
     candles: Vec<[i64; 6]>,
 }
@@ -653,6 +665,10 @@ fn capped_commands_v1<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Comm
     d.deserialize_seq(Capped::new(MAX_COMMANDS, "commands"))
 }
 
+fn capped_marks<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<Mark>>, D::Error> {
+    d.deserialize_seq(Capped::new(MAX_MARKS, "marks")).map(Some)
+}
+
 fn capped_candles<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<[i64; 6]>, D::Error> {
     d.deserialize_seq(Capped::new(MAX_CANDLES, "candles"))
 }
@@ -701,7 +717,7 @@ fn timeframe(code: &str) -> Result<Timeframe, String> {
 impl ReplayFile {
     /// The session with every price at `price_scale` and every volume at `qty_scale`
     /// decimals (rounded half away from zero); `None` when a value overflows. The result
-    /// may break a rule after rounding: check its candles and simulate it again.
+    /// may break a rule after rounding: check its candles and marks and simulate it again.
     pub fn rescaled(&self, price_scale: u8, qty_scale: u8) -> Option<ReplayFile> {
         let (pf, qf) = (self.instrument.price_scale, self.instrument.qty_scale);
         let px = |v: i64| rescale_ticks(v, pf, price_scale);
@@ -749,6 +765,21 @@ impl ReplayFile {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
+        let marks = self
+            .marks
+            .iter()
+            .map(|m| {
+                let body = match &m.body {
+                    MarkBody::Draw { id, shape, label } => MarkBody::Draw {
+                        id: id.clone(),
+                        shape: shape.rescaled(pf, price_scale)?,
+                        label: label.clone(),
+                    },
+                    other => other.clone(),
+                };
+                Some(Mark { time: m.time, body })
+            })
+            .collect::<Option<Vec<_>>>()?;
         let mut instrument = self.instrument.clone();
         instrument.price_scale = price_scale;
         instrument.qty_scale = qty_scale;
@@ -756,6 +787,7 @@ impl ReplayFile {
             instrument,
             candles,
             commands,
+            marks,
             ..self.clone()
         })
     }
@@ -788,8 +820,10 @@ impl ReplayFile {
         })
     }
 
-    /// The file text, always the current [`VERSION`]: JSON with one command and one candle
-    /// (`[time, open, high, low, close, volume]`) per line, so two files diff well.
+    /// The file text: JSON with one command, one mark and one candle
+    /// (`[time, open, high, low, close, volume]`) per line, so two files diff well. A session
+    /// with marks is version 3, with `"marks"` after the commands; one without is version 2,
+    /// the same bytes as before marks existed.
     pub fn to_json(&self) -> String {
         let i = &self.instrument;
         let instrument = FileInstrument {
@@ -808,6 +842,12 @@ impl ReplayFile {
             }
         };
         let commands = lines(self.commands.iter().map(line).collect());
+        let (version, marks) = if self.marks.is_empty() {
+            (2, String::new())
+        } else {
+            let marks = lines(self.marks.iter().map(line).collect());
+            (VERSION, format!("  \"marks\": {marks},\n"))
+        };
         let candles = lines(
             self.candles
                 .iter()
@@ -823,7 +863,7 @@ impl ReplayFile {
             .caught_up_at
             .map_or(String::new(), |t| format!("  \"caughtUpAt\": {t},\n"));
         format!(
-            "{{\n  \"version\": {VERSION},\n  \"instrument\": {},\n  \"base\": {},\n  \"start\": {},\n  \"cut\": {},\n{caught_up}  \"sha256\": \"{}\",\n  \"commands\": {commands},\n  \"candles\": {candles}\n}}\n",
+            "{{\n  \"version\": {version},\n  \"instrument\": {},\n  \"base\": {},\n  \"start\": {},\n  \"cut\": {},\n{caught_up}  \"sha256\": \"{}\",\n  \"commands\": {commands},\n{marks}  \"candles\": {candles}\n}}\n",
             line(&instrument),
             line(&self.base.code()),
             self.start,
@@ -832,10 +872,11 @@ impl ReplayFile {
         )
     }
 
-    /// Reads a file of version 1 or 2 and checks everything: size, version, limits, candle
-    /// order and range, the hash, and that the commands simulate. A version 1 file comes
-    /// back in times ([`from_v1`]), so saving it again writes version 2. Returns the file
-    /// and its simulation.
+    /// Reads a file of version 1, 2 or 3 and checks everything: size, version, limits, candle
+    /// order and range, the hash, that the commands simulate and, for version 3, the marks
+    /// ([`check_all`]). Only version 3 may hold `marks`; a missing or empty list is no marks.
+    /// A version 1 file comes back in times ([`from_v1`]), so saving it again writes version
+    /// 2. Returns the file and its simulation.
     pub fn from_json(bytes: &[u8]) -> Result<(ReplayFile, Simulation), String> {
         if bytes.len() > MAX_FILE_BYTES {
             return Err(format!(
@@ -849,9 +890,13 @@ impl ReplayFile {
         let head: Head =
             serde_json::from_slice(bytes).map_err(|e| format!("not a replay file: {e}"))?;
         let not_a_file = |e: serde_json::Error| format!("not a replay file: {e}");
+        let no_marks = |v: u32| format!("a version {v} file has no marks; marks need version 3");
         let file = match head.version {
             1 => {
                 let body: BodyV1 = serde_json::from_slice(bytes).map_err(not_a_file)?;
+                if body.marks.is_some() {
+                    return Err(no_marks(1));
+                }
                 let base = timeframe(&body.timeframe)?;
                 let (instrument, candles) =
                     checked(base, body.instrument, &body.candles, &body.sha256)?;
@@ -865,10 +910,14 @@ impl ReplayFile {
                     cut,
                     commands,
                     caught_up_at: None,
+                    marks: Vec::new(),
                 }
             }
-            VERSION => {
+            v @ (2 | VERSION) => {
                 let body: Body = serde_json::from_slice(bytes).map_err(not_a_file)?;
+                if v == 2 && body.marks.is_some() {
+                    return Err(no_marks(2));
+                }
                 let base = timeframe(&body.base)?;
                 let (instrument, candles) =
                     checked(base, body.instrument, &body.candles, &body.sha256)?;
@@ -880,15 +929,17 @@ impl ReplayFile {
                     cut: body.cut,
                     commands: body.commands,
                     caught_up_at: body.caught_up_at,
+                    marks: body.marks.unwrap_or_default(),
                 }
             }
             v => {
                 return Err(format!(
-                    "replay file version {v} is not supported (this app reads versions 1 and {VERSION})"
+                    "replay file version {v} is not supported (this app reads versions 1 to {VERSION})"
                 ));
             }
         };
         let sim = file.simulate()?;
+        check_all(&file.marks, file.base, &file.candles, file.start, file.cut)?;
         Ok((file, sim))
     }
 }

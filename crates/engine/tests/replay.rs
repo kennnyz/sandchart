@@ -370,6 +370,7 @@ fn file_at(price_scale: u8, n: i64) -> sandchart_core::replay::ReplayFile {
         start: T0 + 551 * H,
         cut: T0 + (550 + n) * H,
         caught_up_at: None,
+        marks: Vec::new(),
         commands: vec![Command::Open {
             time: T0 + 551 * H,
             side: Side::Long,
