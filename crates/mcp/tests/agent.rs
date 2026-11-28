@@ -3311,6 +3311,15 @@ async fn a_thin_zone_is_taken_whatever_the_price() {
             a.as_str().unwrap() < b.as_str().unwrap(),
             "in the order given: {got}"
         );
+        let down = json!({ "kind": "zone", "from": { "bar": 1, "price": "100.0001" },
+                           "to": { "bar": 2, "price": "100.0000" } });
+        let got_down = h.call("replay_draw", down).await;
+        let (c, e) = (
+            &got_down["drawing"]["from"]["price"],
+            &got_down["drawing"]["to"]["price"],
+        );
+        let num = |v: &Value| v.as_str().unwrap().parse::<f64>().unwrap();
+        assert!(num(c) > num(e), "in the order given: {got_down}");
         let flat = json!({ "kind": "zone", "from": { "bar": 1, "price": "100.0000" },
                            "to": { "bar": 2, "price": "100" } });
         let e = h.fail("replay_draw", flat).await;
@@ -3381,6 +3390,11 @@ async fn an_anonymized_session_has_no_monthly_bars() {
     h.begin(true).await;
     let e = h.fail("replay_status", json!({ "timeframe": "1M" })).await;
     assert_eq!(e, "this timeframe cannot be built from the session's bars");
+    // A week is a fixed length: an anonymized session shows it.
+    let week = h
+        .call("replay_status", json!({ "timeframe": "1w", "lastBars": 2 }))
+        .await;
+    assert!(!week["bars"].as_array().unwrap().is_empty());
     h.call("replay_end", json!({})).await;
     h.begin(false).await;
     let st = h
@@ -3510,4 +3524,85 @@ async fn a_partial_higher_bar_never_shows_its_future_anonymized_or_after_catchin
         bar["volume"],
         format_scaled(inside.iter().map(|c| c.volume).sum::<i64>(), 5)
     );
+}
+
+/// A bar number far from the start is refused with the bar text before it becomes a time,
+/// so where the refusal changes says nothing about the session's start.
+#[tokio::test]
+async fn a_huge_bar_number_gets_the_bar_refusal_whatever_the_start() {
+    let ladder: Vec<i64> = [
+        1_000_000,
+        1_000_001,
+        200_000_000_000,
+        1_000_000_000_000_000,
+        i64::MAX,
+    ]
+    .iter()
+    .flat_map(|&n: &i64| [n, -n])
+    .chain([i64::MIN])
+    .collect();
+    let mut runs = Vec::new();
+    for start in [START, START + 10 * H] {
+        let h = harness(history(40), now_after(40)).await;
+        h.call(
+            "replay_begin",
+            json!({ "symbol": "BTCUSDT", "base": "1h", "start": start }),
+        )
+        .await;
+        h.call("replay_step", json!({ "bars": 3 })).await;
+        let mut answers = Vec::new();
+        for &n in &ladder {
+            for kind in ["trend", "zone"] {
+                let args = json!({ "kind": kind, "from": { "bar": 1, "price": "99" },
+                                   "to": { "bar": n, "price": "101" } });
+                answers.push(h.raw("replay_draw", args).await);
+            }
+        }
+        runs.push(answers);
+    }
+    assert_eq!(runs[0], runs[1]);
+    for (failed, text) in &runs[0] {
+        assert!(*failed);
+        assert_eq!(text, "a bar must be one of the revealed bars");
+    }
+    // The same ladder as times in a plain session.
+    let h = harness(history(40), now_after(40)).await;
+    let st = h.begin(false).await["state"].clone();
+    for &t in &ladder {
+        for kind in ["trend", "zone"] {
+            let args = scaled(
+                false,
+                json!({ "kind": kind, "from": { "bar": START, "price": level(&st, 990) },
+                        "to": { "bar": t, "price": level(&st, 1010) } }),
+            );
+            let e = h.fail("replay_draw", args).await;
+            assert_eq!(e, "a bar must be one of the revealed bars", "{t}");
+        }
+    }
+}
+
+/// At a reference of a few ticks, index prices far below it round to tick 0; a zone between
+/// two of them still gets two positive edges, in the order given.
+#[tokio::test]
+async fn a_thin_zone_at_a_tiny_reference_keeps_positive_edges() {
+    let h = harness(divided(history(40), 1_000_000), now_after(40)).await;
+    h.begin(true).await;
+    h.call("replay_step", json!({ "bars": 3 })).await;
+    for (from, to) in [("0.0002", "0.0001"), ("0.0001", "0.0002")] {
+        let args = json!({ "kind": "zone", "from": { "bar": 1, "price": from },
+                           "to": { "bar": 2, "price": to } });
+        let got = h.call("replay_draw", args).await;
+        let a: f64 = got["drawing"]["from"]["price"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let b: f64 = got["drawing"]["to"]["price"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(a > 0.0 && b > 0.0, "{got}");
+        assert_eq!(from < to, a < b, "{got}");
+    }
 }

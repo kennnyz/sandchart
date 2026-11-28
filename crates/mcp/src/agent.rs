@@ -16,12 +16,12 @@ use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
-use sandchart_core::Anchor;
 use sandchart_core::agent::Round;
 use sandchart_core::agent::{Anon, MAX_SUMMARY_BARS, bar_summary};
 use sandchart_core::marks::{MarkBody, MarksView, ParamValue as MarkParam, Shape};
 use sandchart_core::position::Side;
 use sandchart_core::replay::{Command, ExitReason};
+use sandchart_core::{Anchor, JS_SAFE_MAX};
 use sandchart_core::{Instrument, Timeframe};
 use sandchart_engine::{
     Engine, EngineError, MAX_STEP_UNTIL, PAGE, REPLAY_CONTEXT, ReplayState, Until,
@@ -856,7 +856,7 @@ impl ReplayAgent {
     /// price is not taken for its bar.
     fn mark_price(&self, s: &Session, what: &str, p: &PriceInput) -> Result<i64, Fail> {
         let t = s.view.ticks(what, p, Round::Nearest)?;
-        if t.unsigned_abs() > sandchart_core::JS_SAFE_MAX.unsigned_abs() {
+        if t.unsigned_abs() > JS_SAFE_MAX.unsigned_abs() {
             return Err(format!("price {t} is outside ±(2^53 - 1)").into());
         }
         Ok(t)
@@ -881,7 +881,7 @@ impl ReplayAgent {
                 return Err("a level takes a price, and no from, to or extend".into());
             }
             (kind, None, Some(from), Some(to)) => {
-                let (a, mut b) = (self.point(s, "from", from)?, self.point(s, "to", to)?);
+                let (mut a, mut b) = (self.point(s, "from", from)?, self.point(s, "to", to)?);
                 match kind {
                     DrawKind::Trend => Shape::Trend {
                         a,
@@ -889,7 +889,7 @@ impl ReplayAgent {
                         extend_right: extend,
                     },
                     _ => {
-                        b.p = zone_edge(&from.price, &to.price, a.p, b.p)?;
+                        (a.p, b.p) = zone_edges(&from.price, &to.price, a.p, b.p)?;
                         Shape::Zone {
                             a,
                             b,
@@ -1030,20 +1030,31 @@ fn lock_seen(s: &Session) -> std::sync::MutexGuard<'_, HashMap<Timeframe, (i64, 
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The price of a zone's second edge. Index prices that are equal are refused before they
-/// are converted; different ones that round to one tick (a small reference price) are kept
-/// one tick apart, in their order, so whether a zone is taken never depends on the price.
-fn zone_edge(from: &PriceInput, to: &PriceInput, a: i64, b: i64) -> Result<i64, Fail> {
+/// The prices of a zone's edges. Index prices that are equal are refused before they are
+/// converted; different ones that round to one tick (a small reference price) are kept one
+/// tick apart, in their order and both at least one tick, so whether a zone is taken never
+/// depends on the price.
+fn zone_edges(from: &PriceInput, to: &PriceInput, a: i64, b: i64) -> Result<(i64, i64), Fail> {
     let (PriceInput::Index(x), PriceInput::Index(y)) = (from, to) else {
-        return Ok(b); // ticks: the engine judges them as given
+        return Ok((a, b)); // ticks: the engine judges them as given
     };
     let (x, y) = (parse_index("from", x)?, parse_index("to", y)?);
-    match x.cmp(&y) {
-        std::cmp::Ordering::Equal => Err(ZONE_FLAT.into()),
-        _ if a != b => Ok(b),
-        std::cmp::Ordering::Less => Ok(a + 1),
-        std::cmp::Ordering::Greater => Ok(a - 1),
+    if x == y {
+        return Err(ZONE_FLAT.into());
     }
+    if a != b {
+        return Ok((a, b));
+    }
+    let max = JS_SAFE_MAX;
+    let t = a.clamp(1, max);
+    Ok(match x < y {
+        // `b` above `a`; at the top of the range `a` moves down instead.
+        true if t < max => (t, t + 1),
+        true => (t - 1, t),
+        // `b` below `a`; at one tick `a` moves up instead.
+        false if t > 1 => (t, t - 1),
+        false => (t + 1, t),
+    })
 }
 
 /// The engine's own refusal of a zone without height, given before any conversion.
