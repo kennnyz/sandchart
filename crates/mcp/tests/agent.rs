@@ -26,7 +26,8 @@ const CONTEXT: usize = 600;
 /// Open time of the first replayed bar (bar 0).
 const START: i64 = T0 + CONTEXT as i64 * H;
 
-/// `n` hourly candles from `T0 + first * H`: a seeded random walk around 20000.00.
+/// `n` hourly candles from `T0 + first * H`: a seeded random walk around 61443.01 with
+/// volumes of 500 to 5000.
 fn walk(first: usize, n: usize, seed: u64) -> Vec<Candle> {
     let mut x = seed;
     let mut rnd = move |m: i64| {
@@ -35,18 +36,18 @@ fn walk(first: usize, n: usize, seed: u64) -> Vec<Candle> {
             .wrapping_add(1_442_695_040_888_963_407);
         ((x >> 33) % m as u64) as i64
     };
-    let mut close = 2_000_000;
+    let mut close = 6_144_301;
     (first..first + n)
         .map(|i| {
             let open = close;
-            close = (open + rnd(3_001) - 1_500).max(1_000_000);
+            close = (open + rnd(40_001) - 20_000).max(1_000_000);
             Candle {
                 open_time: T0 + i as i64 * H,
                 open,
-                high: open.max(close) + rnd(800),
-                low: open.min(close) - rnd(800),
+                high: open.max(close) + rnd(8_000),
+                low: open.min(close) - rnd(8_000),
                 close,
-                volume: 50_000 + rnd(450_000),
+                volume: 50_000_000 + rnd(450_000_000),
             }
         })
         .collect()
@@ -124,6 +125,25 @@ fn pair() -> InstrumentId {
     }
 }
 
+/// A line drawing of the pair at price scale 2.
+fn line(id: &str, body: DrawingBody) -> Drawing {
+    Drawing {
+        id: id.into(),
+        instrument: pair(),
+        price_scale: 2,
+        body,
+        style: Style {
+            color: 0,
+            width: 1,
+            dash: false,
+        },
+        locked: false,
+        hidden: false,
+        z: 0,
+        updated_at: 0,
+    }
+}
+
 struct Harness {
     client: RunningService<RoleClient, ()>,
     mock: MockServer,
@@ -162,21 +182,6 @@ async fn harness(candles: Vec<Candle>, now: i64) -> Harness {
     .unwrap();
     let engine = Arc::new(engine);
     engine.sync_instruments("binance").await.unwrap();
-    let line = |id: &str, body| Drawing {
-        id: id.into(),
-        instrument: pair(),
-        price_scale: 2,
-        body,
-        style: Style {
-            color: 0,
-            width: 1,
-            dash: false,
-        },
-        locked: false,
-        hidden: false,
-        z: 0,
-        updated_at: 0,
-    };
     let level = history(40)[CONTEXT + 30].close;
     engine
         .save_drawing(line("hline-1", DrawingBody::Hline { p: level }))
@@ -185,16 +190,30 @@ async fn harness(candles: Vec<Candle>, now: i64) -> Harness {
     let trend = DrawingBody::Trend {
         a: Anchor {
             t: START - 100 * H,
-            p: 1_900_000,
+            p: 6_000_000,
         },
         b: Anchor {
             t: START,
-            p: 1_950_000,
+            p: 6_050_000,
         },
         extend_left: false,
         extend_right: true,
     };
     engine.save_drawing(line("trend-1", trend)).await.unwrap();
+    // Drawn on a bar after the start: listed only once the cut has passed it.
+    let late = DrawingBody::Trend {
+        a: Anchor {
+            t: START - 10 * H,
+            p: 6_100_000,
+        },
+        b: Anchor {
+            t: START + 50 * H,
+            p: 6_200_000,
+        },
+        extend_left: false,
+        extend_right: true,
+    };
+    engine.save_drawing(line("trend-late", late)).await.unwrap();
     let (server_io, client_io) = tokio::io::duplex(1 << 22);
     let server = ReplayAgent::new(Arc::clone(&engine));
     tokio::spawn(async move {
@@ -695,7 +714,7 @@ async fn anonymized_answers_hide_symbol_times_and_prices() {
         { "module": "builtin.ema", "params": { "period": 5 } },
         { "module": "builtin.rsi" },
         { "module": "builtin.setups", "params": { "ema": 5, "lookback": 3 } },
-        { "module": "builtin.bollinger" }
+        { "module": "builtin.macd" }
     ]);
     let calls = [
         (
@@ -748,6 +767,74 @@ async fn anonymized_answers_hide_symbol_times_and_prices() {
     assert_contains(&all, "\"stopped\":\"caughtUp\"");
     assert_contains(&all, "\"kind\":\"hline\"");
     assert_contains(&all, "\"bar\":\"bar ");
+
+    // No number is of the real magnitudes: the price, the volume or the real MACD.
+    let real_price = 61_443.01;
+    let real_volume =
+        candles.iter().map(|c| c.volume as f64).sum::<f64>() / candles.len() as f64 / 1e5;
+    let mut numbers = Vec::new();
+    for a in &answers {
+        if let Ok(v) = serde_json::from_str::<Value>(a) {
+            all_numbers(&v, &mut numbers);
+        }
+    }
+    assert!(numbers.len() > 1000, "{}", numbers.len());
+    for x in &numbers {
+        for real in [real_price, real_volume] {
+            let far = x.abs() < real / 2.0 || x.abs() > real * 2.0;
+            assert!(far, "{x} is near the real {real}");
+        }
+    }
+    // The real MACD of the same bars, from a plain session over them.
+    h.begin(false).await;
+    let plain = h
+        .call(
+            "replay_status",
+            json!({ "lastBars": 50, "indicators": [{ "module": "builtin.macd" }] }),
+        )
+        .await;
+    let real_macd = median_abs(&plain["indicators"][0]);
+    let anon: Value = serde_json::from_str(&answers[1]).unwrap();
+    let anon_macd = median_abs(&anon["indicators"][3]);
+    assert!(real_macd > 20.0, "{real_macd}");
+    let expected = real_macd * 100.0 / (candles[CONTEXT].close as f64 / 100.0);
+    assert!(
+        anon_macd > expected / 2.0 && anon_macd < expected * 2.0,
+        "the anonymized MACD {anon_macd} is not of index magnitude {expected}"
+    );
+    assert!(
+        anon_macd < real_macd / 2.0,
+        "{anon_macd} is near the real MACD {real_macd}"
+    );
+}
+
+/// Every number of `v`, including decimal strings such as index prices and volumes.
+fn all_numbers(v: &Value, out: &mut Vec<f64>) {
+    match v {
+        Value::Number(n) => out.extend(n.as_f64()),
+        Value::String(s) => out.extend(s.parse::<f64>().ok()),
+        Value::Array(a) => a.iter().for_each(|x| all_numbers(x, out)),
+        Value::Object(o) => o.values().for_each(|x| all_numbers(x, out)),
+        _ => {}
+    }
+}
+
+/// The median absolute value of every series of one indicator's output.
+fn median_abs(indicator: &Value) -> f64 {
+    let mut all = Vec::new();
+    for s in indicator["series"].as_array().unwrap() {
+        all.extend(
+            s["values"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_f64)
+                .map(f64::abs),
+        );
+    }
+    assert!(!all.is_empty());
+    all.sort_by(f64::total_cmp);
+    all[all.len() / 2]
 }
 
 #[tokio::test]
@@ -786,16 +873,41 @@ async fn engine_error_is_anonymized() {
     );
 }
 
-/// Last bar the leak script reaches.
+/// Last bar the catch-up run of the leak script reaches.
 const LAST: usize = 150;
 
-/// A scripted session of about 40 calls covering every tool except `replay_save`; returns
-/// each answer as the agent reads it.
-async fn script(h: &Harness, anonymize: bool) -> Vec<String> {
-    let mut out = Vec::new();
+/// What one run of the leak script gave: every answer as the agent reads it (the harness's
+/// folder replaced by `<dir>`), the saved file, and the last bar it revealed.
+struct Run {
+    answers: Vec<String>,
+    file: Vec<u8>,
+    last_bar: usize,
+}
+
+/// The number of the last revealed bar from a state's cut: a label or a close time.
+fn bar_of(cut: &Value) -> usize {
+    match cut {
+        Value::String(label) => {
+            let n = label
+                .strip_prefix("bar ")
+                .unwrap()
+                .split(',')
+                .next()
+                .unwrap();
+            n.parse().unwrap()
+        }
+        v => ((v.as_i64().unwrap() - START) / H - 1) as usize,
+    }
+}
+
+/// A scripted session of about 50 calls covering every tool; with `catch_up` it steps to
+/// the newest bar and tries the tools there too.
+async fn script(h: &Harness, anonymize: bool, catch_up: bool) -> Run {
+    let dir = h.dir.path().to_str().unwrap().to_owned();
+    let mut answers = Vec::new();
     let mut say = |r: (bool, String)| {
         let v = serde_json::from_str::<Value>(&r.1).unwrap_or(Value::Null);
-        out.push(format!("{}:{}", r.0, r.1));
+        answers.push(format!("{}:{}", r.0, r.1.replace(&dir, "<dir>")));
         v
     };
     let indicators = json!([
@@ -806,9 +918,16 @@ async fn script(h: &Harness, anonymize: bool) -> Vec<String> {
         { "module": "builtin.bollinger" }
     ]);
     let marker = json!({ "marker": { "module": "builtin.setups", "params": { "ema": 5, "lookback": 3 }, "shapes": ["up"] } });
+    let with_scale = |mut a: Value| {
+        if !anonymize {
+            a["priceScale"] = json!(2);
+        }
+        a
+    };
     let begin =
         json!({ "symbol": "BTCUSDT", "base": "1h", "start": START, "anonymize": anonymize });
-    let st = say(h.raw("replay_begin", begin.clone()).await)["state"].clone();
+    say(h.raw("replay_begin", json!({ "symbol": "BTCUSDT", "base": "1h", "start": START + 1, "anonymize": anonymize })).await);
+    say(h.raw("replay_begin", begin.clone()).await);
     say(h.raw("replay_begin", begin).await);
     say(h
         .raw(
@@ -833,12 +952,19 @@ async fn script(h: &Harness, anonymize: bool) -> Vec<String> {
         .raw("replay_open_trade", open_args(&st2, "buy", 992, 1015))
         .await);
     say(h.raw("replay_edit_trade", json!({})).await);
-    let edit = match &st["close"] {
-        Value::String(_) => json!({ "take": level(&st2, 1030) }),
-        _ => json!({ "take": level(&st2, 1030), "priceScale": 2 }),
-    };
-    say(h.raw("replay_edit_trade", edit).await);
-    say(h.raw("replay_step", json!({ "bars": 60 })).await);
+    say(h
+        .raw(
+            "replay_edit_trade",
+            with_scale(json!({ "take": level(&st2, 1030) })),
+        )
+        .await);
+    say(h
+        .raw(
+            "replay_edit_trade",
+            with_scale(json!({ "stop": level(&st2, 991), "take": level(&st2, 1031) })),
+        )
+        .await);
+    say(h.raw("replay_step", json!({ "bars": 40 })).await);
     say(h
         .raw(
             "replay_status",
@@ -890,59 +1016,375 @@ async fn script(h: &Harness, anonymize: bool) -> Vec<String> {
     say(h
         .raw("replay_open_trade", open_args(&st4, "buy", 900, 1500))
         .await);
-    // To the last bar: the exchange has nothing closed after it at this clock.
-    let mut stopped = String::new();
-    for _ in 0..6 {
-        if stopped == "caughtUp" {
-            break;
+    say(h
+        .raw("replay_step", json!({ "bars": 6, "until": marker }))
+        .await);
+    if catch_up {
+        // To the last bar: the exchange has nothing closed after it at this clock.
+        let mut stopped = String::new();
+        for _ in 0..6 {
+            if stopped == "caughtUp" {
+                break;
+            }
+            let v = say(h.raw("replay_step", json!({ "bars": 5000 })).await);
+            stopped = v["stopped"].as_str().unwrap_or_default().to_owned();
         }
-        let v = say(h.raw("replay_step", json!({ "bars": 5000 })).await);
-        stopped = v["stopped"].as_str().unwrap_or_default().to_owned();
+        assert_eq!(stopped, "caughtUp", "the script reaches the last bar");
+        say(h.raw("replay_step", json!({})).await);
+        say(h
+            .raw("replay_step", json!({ "bars": 3, "until": marker }))
+            .await);
+        say(h
+            .raw("replay_open_trade", open_args(&st4, "buy", 900, 1500))
+            .await);
+        say(h
+            .raw(
+                "replay_edit_trade",
+                with_scale(json!({ "stop": level(&st4, 950) })),
+            )
+            .await);
+        say(h.raw("replay_close_trade", json!({})).await);
     }
-    assert_eq!(stopped, "caughtUp", "the script reaches the last bar");
     say(h
         .raw(
             "replay_status",
             json!({ "lastBars": 200, "indicators": indicators }),
         )
         .await);
-    say(h.raw("replay_step", json!({})).await);
-    say(h.raw("replay_close_trade", json!({})).await);
+    let last = say(h.raw("replay_status", json!({ "lastBars": 5 })).await);
+    let path = h.dir.path().join("leak.replay");
+    say(h.raw("replay_save", json!({ "path": path })).await);
+    say(h.raw("replay_save", json!({ "path": path })).await);
     say(h.raw("replay_end", json!({})).await);
     say(h.raw("replay_end", json!({})).await);
-    out
+    Run {
+        answers,
+        file: std::fs::read(&path).unwrap(),
+        last_bar: bar_of(&last["state"]["cut"]),
+    }
 }
 
-/// The acceptance test of ADR 0009: one scripted session over two exchanges that are
-/// equal up to the last cut the script reaches and differ after it (one ends there, one
-/// has 1000 more random bars, which the cache then holds) gives byte-for-byte the same
-/// answers, anonymized or not.
+/// The newest candles the store holds for the pair.
+async fn stored(h: &Harness) -> Vec<Candle> {
+    let id = pair();
+    let page = h
+        .engine
+        .load_chart(&id, sandchart_core::Timeframe::H1, None);
+    page.await.unwrap().candles
+}
+
+fn assert_same(a: &Run, b: &Run, what: &str) {
+    assert!(a.answers.len() >= 40, "{} calls", a.answers.len());
+    for (i, (x, y)) in a.answers.iter().zip(&b.answers).enumerate() {
+        assert_eq!(x, y, "answer {i} differs ({what})");
+    }
+    assert_eq!(a.answers.len(), b.answers.len());
+    assert!(a.file == b.file, "the saved files differ ({what})");
+    let all = a.answers.join("\n");
+    assert_contains(&all, "\"stopped\":\"candidate\"");
+    assert_contains(&all, "\"levels\":[{");
+    assert_contains(&all, "<dir>/leak.replay");
+}
+
+/// The acceptance test of ADR 0009, over two exchanges that agree up to the last bar the
+/// script reveals, byte for byte in every answer and in the saved file, anonymized or not:
+///
+/// * the session's own unrevealed bars differ: after a common prefix up to the last bar
+///   the script reveals, each exchange has 1000 more closed bars of its own (the clock is
+///   after them), which the session holds and the store caches;
+/// * at catch-up: one exchange ends at the last bar, the other has 1000 more bars that are
+///   not closed at the clock, which only the store holds.
 #[tokio::test]
 async fn no_answer_depends_on_bars_after_the_cut() {
-    let ends = history(LAST);
-    let mut more = ends.clone();
-    more.extend(walk(CONTEXT + LAST + 1, 1000, 99));
-    let now = now_after(LAST);
     for anonymize in [true, false] {
-        let a = harness(ends.clone(), now).await;
-        let first = script(&a, anonymize).await;
-        let b = harness(more.clone(), now).await;
-        let second = script(&b, anonymize).await;
-        assert!(first.len() >= 40, "{} calls", first.len());
+        let what = format!("unrevealed bars differ, anonymize {anonymize}");
+        let first = walk(0, CONTEXT + 1400, 7);
+        let now = T0 + first.len() as i64 * H + H / 2;
+        let a = harness(first.clone(), now).await;
+        let ra = script(&a, anonymize, false).await;
+        let k = CONTEXT + ra.last_bar;
+        assert!(
+            ra.last_bar >= 50 && k + 1000 < first.len(),
+            "{}",
+            ra.last_bar
+        );
+        let mut second = first[..=k].to_vec();
+        second.extend(walk(k + 1, first.len() - k - 1, 99));
+        let b = harness(second.clone(), now).await;
+        let rb = script(&b, anonymize, false).await;
+        assert_eq!(rb.last_bar, ra.last_bar);
+        // The differing bars are cached in both runs, so the test is not vacuous.
+        let (sa, sb) = (stored(&a).await, stored(&b).await);
+        let newest = |c: &[Candle]| c.last().unwrap().open_time;
+        assert!(newest(&sa) >= T0 + (k + 1000) as i64 * H);
+        assert_eq!(newest(&sa), newest(&sb));
+        assert_ne!(sa, sb);
+        assert_same(&ra, &rb, &what);
+
+        let what = format!("catch-up, anonymize {anonymize}");
+        let ends = history(LAST);
+        let mut more = ends.clone();
+        more.extend(walk(CONTEXT + LAST + 1, 1000, 99));
+        let a = harness(ends.clone(), now_after(LAST)).await;
+        let ra = script(&a, anonymize, true).await;
+        let b = harness(more.clone(), now_after(LAST)).await;
+        let rb = script(&b, anonymize, true).await;
+        assert_eq!(ra.last_bar, LAST);
         // The longer exchange's bars after the cut did reach the cache.
-        let stored = b
-            .engine
-            .load_chart(&pair(), sandchart_core::Timeframe::H1, None)
-            .await
-            .unwrap();
-        assert!(stored.candles.last().unwrap().open_time > START + LAST as i64 * H);
-        for (i, (x, y)) in first.iter().zip(&second).enumerate() {
-            assert_eq!(x, y, "answer {i} differs (anonymize {anonymize})");
-        }
-        assert_eq!(first.len(), second.len());
-        let all = first.join("\n");
-        assert_contains(&all, "\"stopped\":\"candidate\"");
-        assert_contains(&all, "\"stopped\":\"caughtUp\"");
-        assert_contains(&all, "\"levels\":[{");
+        assert!(newest(&stored(&b).await) > START + LAST as i64 * H);
+        assert_same(&ra, &rb, &what);
+        assert_contains(&ra.answers.join("\n"), "\"stopped\":\"caughtUp\"");
+    }
+}
+
+#[tokio::test]
+async fn validation_errors_say_what_to_fix() {
+    let h = harness(history(40), now_after(40)).await;
+    let st = h.begin(false).await["state"].clone();
+    let close = st["close"].as_i64().unwrap();
+    let e = h
+        .fail(
+            "replay_open_trade",
+            json!({ "side": "buy", "stop": close - 100, "take": close + 100 }),
+        )
+        .await;
+    assert_eq!(e, "priceScale is required with ticks: the pair's is 2");
+    let e = h
+        .fail(
+            "replay_open_trade",
+            json!({ "side": "buy", "stop": "99.5", "take": close + 100, "priceScale": 2 }),
+        )
+        .await;
+    assert_eq!(e, "stop must be integer ticks at the pair's priceScale 2");
+    let e = h
+        .fail(
+            "replay_open_trade",
+            json!({ "side": "buy", "stop": close - 100, "take": close + 100, "priceScale": 3 }),
+        )
+        .await;
+    assert_eq!(
+        e,
+        "priceScale must be 2, the price scale of binance/BTCUSDT (prices are ticks at it), not 3"
+    );
+    let e = h
+        .fail(
+            "replay_open_trade",
+            json!({ "side": "buy", "stop": close + 100, "take": close + 200, "priceScale": 2 }),
+        )
+        .await;
+    assert_eq!(
+        e,
+        format!(
+            "a buy needs its stop below the entry and its take above it: entry {close} ({}) \
+             (the last close), stop {} ({}), take {} ({}) as applied",
+            price(close),
+            close + 100,
+            price(close + 100),
+            close + 200,
+            price(close + 200)
+        )
+    );
+    let six = Value::Array(vec![json!({ "module": "builtin.sma" }); 6]);
+    let e = h.fail("replay_status", json!({ "indicators": six })).await;
+    assert_eq!(e, "at most 5 indicators, not 6");
+    for n in [0, 201] {
+        let e = h.fail("replay_status", json!({ "lastBars": n })).await;
+        assert_eq!(e, format!("lastBars must be 1 to 200, not {n}"));
+    }
+    for n in [0, 5001] {
+        let e = h.fail("replay_step", json!({ "bars": n })).await;
+        assert_eq!(e, format!("bars must be 1 to 5000, not {n}"));
+    }
+    let e = h
+        .fail(
+            "replay_status",
+            json!({ "indicators": [{ "module": "builtin.nope" }] }),
+        )
+        .await;
+    assert_eq!(
+        e,
+        "no indicator \"builtin.nope\"; available: builtin.sma, builtin.ema, \
+         builtin.bollinger, builtin.rsi, builtin.macd, builtin.setups"
+    );
+    let e = h
+        .fail(
+            "replay_step",
+            json!({ "until": { "marker": { "module": "builtin.nope" } } }),
+        )
+        .await;
+    assert_contains(&e, "no indicator \"builtin.nope\"");
+    h.call("replay_end", json!({})).await;
+
+    // A sell in a session that allows shorts needs its stop above the entry.
+    let begun = h
+        .call(
+            "replay_begin",
+            json!({ "symbol": "BTCUSDT", "base": "1h", "start": START, "allowShort": true }),
+        )
+        .await;
+    assert_eq!(begun["state"]["close"], "100.0000");
+    let e = h
+        .fail(
+            "replay_open_trade",
+            json!({ "side": "sell", "stop": "99", "take": "98" }),
+        )
+        .await;
+    assert_eq!(
+        e,
+        "a sell needs its stop above the entry and its take below it: entry 100.0000 \
+         (the last close), stop 99.0000, take 98.0000 as applied"
+    );
+}
+
+/// Matches a klines request that pages back (`endTime` set).
+struct PagesBack;
+
+impl wiremock::Match for PagesBack {
+    fn matches(&self, req: &wiremock::Request) -> bool {
+        req.url.query_pairs().any(|(k, _)| k == "endTime")
+    }
+}
+
+#[tokio::test]
+async fn a_page_that_fails_to_load_before_the_start_is_reported() {
+    // The newest page holds bars 1000 to 1999; the start is bar 600.
+    let h = harness(history(1399), now_after(1399)).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/klines"))
+        .and(PagesBack)
+        .respond_with(ResponseTemplate::new(500).set_body_string("busy"))
+        .with_priority(1)
+        .mount(&h.mock)
+        .await;
+    let e = h
+        .fail(
+            "replay_begin",
+            json!({ "symbol": "BTCUSDT", "base": "1h", "start": START }),
+        )
+        .await;
+    let prefix = "the bars back to the start could not be loaded: ";
+    assert!(e.starts_with(prefix), "{e}");
+    assert_contains(&e, "500");
+    // No session was started.
+    let e = h.fail("replay_status", json!({})).await;
+    assert_eq!(e, "no replay session is running; replay_begin starts one");
+}
+
+#[tokio::test]
+async fn an_anonymized_answer_that_names_the_pair_is_withheld() {
+    let h = harness(history(40), now_after(40)).await;
+    let named = line("btcusdt-top", DrawingBody::Hline { p: 6_500_000 });
+    h.engine.save_drawing(named).await.unwrap();
+    h.begin(true).await;
+    let e = h.fail("replay_status", json!({})).await;
+    assert_eq!(e, "the answer was withheld because it named the pair");
+    // A plain session shows it.
+    h.call("replay_end", json!({})).await;
+    h.begin(false).await;
+    let got = h.call("replay_status", json!({})).await;
+    assert_contains(&got["levels"].to_string(), "btcusdt-top");
+}
+
+/// Holds the database's write lock, as the app's long write would, until dropped.
+fn hold_write_lock(h: &Harness) -> rusqlite::Connection {
+    let conn = rusqlite::Connection::open(h.dir.path().join("sandchart.db")).unwrap();
+    conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+    conn
+}
+
+/// A step that stood but could not be published (the database stayed locked past the
+/// store's busy timeout) says that the session moved. An engine error in the middle of a
+/// step cannot be provoked through the tools (an indicator that fails is refused at
+/// install); `step_failed` words both the same way and is tested in `agent_wire`.
+#[tokio::test]
+async fn a_step_that_stood_but_failed_to_publish_says_the_session_moved() {
+    let h = harness(history(40), now_after(40)).await;
+    let moved = "; the session moved, and replay_status shows where it is";
+    h.begin(false).await;
+    let lock = hold_write_lock(&h);
+    let e = h.fail("replay_step", json!({ "bars": 2 })).await;
+    lock.execute_batch("COMMIT").unwrap();
+    assert!(e.ends_with(moved), "{e}");
+    assert_contains(&e, "locked");
+    let st = h.call("replay_status", json!({ "lastBars": 1 })).await;
+    assert_eq!(st["state"]["cut"], START + 3 * H, "two bars were revealed");
+    h.call("replay_end", json!({})).await;
+    // Anonymized, the store's message is hidden.
+    h.begin(true).await;
+    let lock = hold_write_lock(&h);
+    let e = h.fail("replay_step", json!({})).await;
+    lock.execute_batch("COMMIT").unwrap();
+    assert_eq!(
+        e,
+        format!(
+            "the replay refused this request; the details are hidden in an anonymized \
+             session, and replay_status shows where the session is{moved}"
+        )
+    );
+}
+
+#[tokio::test]
+async fn levels_leave_out_lines_drawn_past_the_cut() {
+    let h = harness(history(80), now_after(80)).await;
+    h.begin(false).await;
+    let ids = |v: &Value| -> Vec<String> {
+        v["levels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let got = h.call("replay_status", json!({})).await;
+    assert_eq!(ids(&got), ["hline-1", "trend-1"]);
+    let trend = &got["levels"][1];
+    assert_eq!(trend["kind"], "trend");
+    // Its anchor is on bar 50: listed once bar 50 is revealed (the cut is its close).
+    h.call("replay_step", json!({ "bars": 49 })).await;
+    let got = h.call("replay_status", json!({})).await;
+    assert_eq!(ids(&got), ["hline-1", "trend-1"]);
+    h.call("replay_step", json!({})).await;
+    let got = h.call("replay_status", json!({})).await;
+    assert_eq!(ids(&got), ["hline-1", "trend-1", "trend-late"]);
+}
+
+#[tokio::test]
+async fn scale_free_indicator_values_match_the_plain_session() {
+    // Prices with a reference of 20000.00 and only even ticks, so every index price is
+    // exact and RSI on index prices equals RSI on real prices.
+    let raw = history(80);
+    let r = raw[CONTEXT].close;
+    let even = |p: i64| 2 * (p - r) + 2_000_000;
+    let candles: Vec<Candle> = raw
+        .iter()
+        .map(|c| Candle {
+            open: even(c.open),
+            high: even(c.high),
+            low: even(c.low),
+            close: even(c.close),
+            ..*c
+        })
+        .collect();
+    let h = harness(candles, now_after(80)).await;
+    let rsi = json!({ "lastBars": 60, "indicators": [{ "module": "builtin.rsi" }] });
+    let values = |v: &Value| -> Vec<f64> {
+        v["indicators"][0]["series"][0]["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_f64)
+            .collect()
+    };
+    h.begin(true).await;
+    h.call("replay_step", json!({ "bars": 30 })).await;
+    let anon = values(&h.call("replay_status", rsi.clone()).await);
+    h.call("replay_end", json!({})).await;
+    h.begin(false).await;
+    h.call("replay_step", json!({ "bars": 30 })).await;
+    let plain = values(&h.call("replay_status", rsi).await);
+    assert_eq!(anon.len(), plain.len());
+    assert!(anon.len() > 40);
+    for (a, p) in anon.iter().zip(&plain) {
+        assert!((a - p).abs() <= 1e-6 * p.abs(), "{a} vs {p}");
     }
 }
