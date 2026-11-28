@@ -910,6 +910,69 @@ mod marks {
         }
     }
 
+    /// Waits in paused time until `done` holds, looking every 10 ms; fails after a minute.
+    async fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let end = Instant::now() + Duration::from_secs(60);
+        while !done() {
+            assert!(Instant::now() < end, "timed out waiting until {what}");
+            sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// The next follow event, failing after a minute without one.
+    async fn next(rx: &mut broadcast::Receiver<FollowEvent>) -> FollowEvent {
+        tokio::time::timeout(Duration::from_secs(60), rx.recv())
+            .await
+            .expect("a follow event within a minute")
+            .unwrap()
+    }
+
+    impl Setup {
+        /// Waits until the follower shows the agent's state, then checks it at 4h too.
+        async fn settle(&self) {
+            until("the follower shows the agent's state", || {
+                self.app_state() == self.agent_state()
+            })
+            .await;
+            self.assert_same();
+        }
+
+        /// The follower's state at every `Changed` from now on, with the time it came, until
+        /// the shown cut is the agent's. Any other event fails.
+        async fn play(
+            &self,
+            rx: &mut broadcast::Receiver<FollowEvent>,
+        ) -> Vec<(Instant, ReplayState)> {
+            let target = self.agent_state().cut;
+            let mut out: Vec<(Instant, ReplayState)> = Vec::new();
+            while out.last().is_none_or(|(_, st)| st.cut != target) {
+                assert_eq!(next(rx).await, FollowEvent::Changed);
+                out.push((Instant::now(), self.app_state()));
+            }
+            out
+        }
+    }
+
+    /// The bars (from `start`) of the shown cuts that `play` saw, each once, in order.
+    fn shown_bars(played: &[(Instant, ReplayState)], start: i64) -> Vec<i64> {
+        let mut bars: Vec<i64> = played.iter().map(|(_, st)| (st.cut - start) / H).collect();
+        bars.dedup();
+        bars
+    }
+
+    /// How long the follower stayed on bar `bar` (from `start`): from the first state at it
+    /// to the first state after it.
+    fn stay(played: &[(Instant, ReplayState)], start: i64, bar: i64) -> Duration {
+        let at = |b: i64| {
+            played
+                .iter()
+                .find(|(_, st)| st.cut == start + b * H)
+                .map(|(t, _)| *t)
+                .unwrap_or_else(|| panic!("bar {b} was not shown"))
+        };
+        at(bar + 1) - at(bar)
+    }
+
     fn mark_calls(e: &Engine) -> u64 {
         e.indicators.mark_calls.load(Ordering::SeqCst)
     }
@@ -971,27 +1034,30 @@ mod marks {
 
         // The loop starts once the agent is done, so its first check reads the last row.
         let _run = t.follow_loop();
-        let shown = vec![drawing(10_000, start + 5 * H)];
+        let played = t.play(&mut rx).await;
+        assert_eq!(shown_bars(&played, start), (1..=20).collect::<Vec<_>>());
         let noted = vec![ViewNote {
             time: start + 15 * H,
             text: "pullback held".into(),
         }];
-        assert_eq!(rx.recv().await.unwrap(), FollowEvent::Changed);
-        let moved = Instant::now();
-        // One bar every 200 ms from the first move on, and 2 s on the note's bar.
-        for (ms, bars, want) in [
-            (0, 1, view(vec![], vec![])),
-            (900, 5, view(shown.clone(), vec![])),
-            (1900, 10, view(shown.clone(), vec![])),
-            (2900, 15, view(vec![], noted.clone())),
-            (3900, 15, view(vec![], noted.clone())),
-            (4900, 16, view(vec![], noted.clone())),
-            (5900, 20, view(vec![], noted.clone())),
-        ] {
-            sleep_until(moved + Duration::from_millis(ms)).await;
-            let st = t.app_state();
-            assert_eq!(st.cut, start + bars * H, "at {ms} ms");
-            assert_eq!(st.marks, want, "at {ms} ms");
+        // The whole view at every shown cut.
+        for (_, st) in &played {
+            let want = match (st.cut - start) / H {
+                0..5 => view(vec![], vec![]),
+                5..12 => view(vec![drawing(10_000, start + 5 * H)], vec![]),
+                12..15 => view(vec![], vec![]),
+                _ => view(vec![], noted.clone()),
+            };
+            assert_eq!(st.marks, want, "at {}", st.cut);
+        }
+        // A bar every 200 ms, and 2 s on the note's bar.
+        assert_eq!(stay(&played, start, 15), FOLLOW_NOTE_DWELL);
+        for bar in (1..20).filter(|&b| b != 15) {
+            assert_eq!(
+                stay(&played, start, bar),
+                Duration::from_millis(200),
+                "bar {bar}"
+            );
         }
         t.assert_same();
     }
@@ -1011,39 +1077,40 @@ mod marks {
         t.step(3).await;
         // The loop starts once the agent is done, so its first check reads the last row.
         let _run = t.follow_loop();
-        assert_eq!(rx.recv().await.unwrap(), FollowEvent::Changed);
-        let moved = Instant::now();
-        sleep_until(moved + Duration::from_millis(450)).await;
-        assert_eq!(t.app_state().cut, start + 3 * H);
-        assert_eq!(t.app_marks().notes.len(), 2);
-        sleep_until(moved + Duration::from_millis(2350)).await;
-        assert_eq!(t.app_state().cut, start + 3 * H, "held for 2 s");
-        sleep_until(moved + Duration::from_millis(2450)).await;
-        assert_eq!(t.app_state().cut, start + 4 * H);
-        sleep_until(moved + Duration::from_millis(2850)).await;
-        assert_eq!(t.app_state().cut, start + 6 * H);
+        let played = t.play(&mut rx).await;
+        assert_eq!(shown_bars(&played, start), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(played.len(), 6, "one Changed a bar");
+        assert_eq!(played[2].1.marks.notes.len(), 2);
+        assert_eq!(stay(&played, start, 3), FOLLOW_NOTE_DWELL, "held once");
+        for bar in [1, 2, 4, 5] {
+            assert_eq!(
+                stay(&played, start, bar),
+                Duration::from_millis(200),
+                "bar {bar}"
+            );
+        }
         t.assert_same();
-        assert_eq!(count(&drain(&mut rx), &FollowEvent::Changed), 5);
     }
 
     #[tokio::test(start_paused = true)]
     async fn live_follow_does_not_hold() {
         let t = setup();
-        let start = t.begin().await.cut;
+        t.begin().await;
         t.app.replay_follow("a").await.unwrap();
         t.app.replay_follow_speed(None).unwrap();
         let _run = t.follow_loop();
         t.step(3).await;
         t.mark(note("seen at once")).await;
         t.step(3).await;
-        sleep(one_check()).await;
-        assert_eq!(t.app_state().cut, start + 6 * H);
-        t.assert_same();
+        let wrote = Instant::now();
+        t.settle().await;
+        assert!(wrote.elapsed() <= one_check(), "{:?}", wrote.elapsed());
         // Nor does a later step onto another note's bar.
         t.mark(note("again")).await;
         t.step(2).await;
-        sleep(one_check()).await;
-        assert_eq!(t.app_state().cut, start + 8 * H);
+        let wrote = Instant::now();
+        t.settle().await;
+        assert!(wrote.elapsed() <= one_check(), "{:?}", wrote.elapsed());
         assert_eq!(t.app_marks().notes.len(), 2);
     }
 
@@ -1061,21 +1128,32 @@ mod marks {
         t.step(3).await;
         // The loop starts once the agent is done, so its first check reads the last row.
         let _run = t.follow_loop();
-        assert_eq!(rx.recv().await.unwrap(), FollowEvent::Changed);
-        let moved = Instant::now();
-        sleep_until(moved + Duration::from_millis(1000)).await;
+        assert_eq!(next(&mut rx).await, FollowEvent::Changed);
+        let held = Instant::now();
+        assert_eq!(t.app_state().cut, start + H);
+        // No move is due before the hold ends, so halfway through it is still there.
+        sleep_until(held + FOLLOW_NOTE_DWELL / 2).await;
         assert_eq!(t.app_state().cut, start + H, "held on the first note");
-        // A new speed ends the hold: its first move is at once.
+        // A new speed ends the hold: its first move comes at once.
         t.app.replay_follow_speed(Some(10)).unwrap();
-        sleep(Duration::from_millis(10)).await;
+        let changed = Instant::now();
+        assert_eq!(next(&mut rx).await, FollowEvent::Changed);
         assert_eq!(t.app_state().cut, start + 2 * H);
-        sleep(Duration::from_millis(100)).await;
-        assert_eq!(t.app_state().cut, start + 3 * H, "held on the second note");
-        sleep(Duration::from_millis(1000)).await;
+        assert_eq!(Instant::now(), changed, "at once");
+        assert_eq!(next(&mut rx).await, FollowEvent::Changed);
         assert_eq!(t.app_state().cut, start + 3 * H);
-        // Live ends it too, at the agent's cut.
+        let held = Instant::now();
+        assert_eq!(
+            held - changed,
+            Duration::from_millis(100),
+            "a beat of speed 10"
+        );
+        sleep_until(held + FOLLOW_NOTE_DWELL / 2).await;
+        assert_eq!(t.app_state().cut, start + 3 * H, "held on the second note");
+        // Live ends it too, at the agent's cut, at once.
         t.app.replay_follow_speed(None).unwrap();
-        sleep(Duration::from_millis(10)).await;
+        assert_eq!(next(&mut rx).await, FollowEvent::Changed);
+        assert!(held.elapsed() < FOLLOW_NOTE_DWELL);
         t.assert_same();
     }
 
@@ -1091,18 +1169,17 @@ mod marks {
         t.step(4).await;
         // The loop starts once the agent is done, so its first check reads the last row.
         let _run = t.follow_loop();
-        assert_eq!(rx.recv().await.unwrap(), FollowEvent::Changed);
-        let moved = Instant::now();
-        sleep_until(moved + Duration::from_millis(500)).await;
+        assert_eq!(next(&mut rx).await, FollowEvent::Changed);
+        let held = Instant::now();
+        sleep_until(held + Duration::from_millis(500)).await;
         t.agent.agent_end("a").await.unwrap();
-        sleep(one_check()).await;
-        assert!(moved.elapsed() < FOLLOW_NOTE_DWELL);
-        assert_eq!(drain(&mut rx), vec![FollowEvent::Ended]);
+        assert_eq!(next(&mut rx).await, FollowEvent::Ended);
+        assert!(held.elapsed() < FOLLOW_NOTE_DWELL, "{:?}", held.elapsed());
         assert_eq!(t.app_state().cut, start + H, "still held");
-        // The polling went on through the hold.
+        // The polling goes on through the hold.
         let reads = t.reads();
-        sleep(Duration::from_millis(600)).await;
-        assert!(t.reads() > reads);
+        until("the follow loop reads again", || t.reads() > reads).await;
+        assert!(held.elapsed() < FOLLOW_NOTE_DWELL, "{:?}", held.elapsed());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1111,15 +1188,17 @@ mod marks {
         let start = t.begin().await.cut;
         t.app.replay_follow("a").await.unwrap();
         t.app.replay_follow_speed(Some(1)).unwrap();
-        let _run = t.follow_loop();
+        let mut rx = t.app.follow_events();
         t.step(2).await;
         t.mark(level(10_000)).await;
         t.step(6).await;
         t.mark(note("late note")).await;
         t.step(2).await;
-        sleep(Duration::from_millis(1500)).await;
-        assert!(t.app_state().cut < start + 8 * H, "still behind");
-        assert!(t.app_marks().notes.is_empty());
+        // The loop starts once the agent is done, so its first check reads the last row.
+        let _run = t.follow_loop();
+        assert_eq!(next(&mut rx).await, FollowEvent::Changed);
+        assert_eq!(t.app_state().cut, start + H, "behind");
+        assert!(t.app_marks().drawings.is_empty());
 
         t.app.replay_unfollow();
         assert_eq!(t.app_state().cut, start + 10 * H);
@@ -1153,11 +1232,10 @@ mod marks {
         let _run = t.follow_loop();
         // What the agent marks later comes with the row of that cut.
         t.step(2).await;
-        sleep(one_check()).await;
+        t.settle().await;
         assert_eq!(t.app_marks(), view(vec![drawing(10_000, start)], vec![]));
         t.mark(note("two bars in")).await;
-        sleep(one_check()).await;
-        t.assert_same();
+        t.settle().await;
         assert_eq!(t.app_marks().notes.len(), 1);
     }
 
@@ -1192,12 +1270,12 @@ mod marks {
         let mut rx = t.app.follow_events();
         let _run = t.follow_loop();
         t.step(3).await;
-        sleep(one_check()).await;
-        assert_eq!(drain(&mut rx), vec![FollowEvent::Changed]);
+        assert_eq!(next(&mut rx).await, FollowEvent::Changed);
         let good = t.app_state();
         assert_eq!(good.cut, start + 3 * H);
 
-        // The next row's candles match, but it erases a drawing that never was.
+        // The next row's candles match, but it erases a drawing that never was. Nothing
+        // awaits a timer between the two writes, so no check reads the first one alone.
         t.agent.replay_step(2).await.unwrap();
         t.publish().await;
         let mut marks = row_marks(&t);
@@ -1206,18 +1284,17 @@ mod marks {
             body: MarkBody::Erase { id: "d9".into() },
         });
         put_marks(&t, marks);
-        sleep(one_check()).await;
         assert_eq!(
-            drain(&mut rx),
-            vec![FollowEvent::Failed(MARKS_FAILED.into())]
+            next(&mut rx).await,
+            FollowEvent::Failed(MARKS_FAILED.into())
         );
         assert_eq!(t.app_state(), good);
 
         // A following row that fits is shown again.
         t.step(1).await;
-        sleep(one_check()).await;
-        assert_eq!(drain(&mut rx), vec![FollowEvent::Changed]);
-        t.assert_same();
+        assert_eq!(next(&mut rx).await, FollowEvent::Changed);
+        t.settle().await;
+        assert!(drain(&mut rx).is_empty());
 
         // A follow that starts on such a row is refused.
         let marks = t.agent_state().marks;
@@ -1264,16 +1341,13 @@ mod marks {
         let _run = t.follow_loop();
         let checks = || t.app.follow.marks_checks.load(Ordering::SeqCst);
         t.step(2).await;
-        sleep(one_check()).await;
-        t.assert_same();
+        t.settle().await;
         assert_eq!(checks(), 0, "the same marks over more confirmed candles");
         t.mark(note("new")).await;
-        sleep(one_check()).await;
-        t.assert_same();
+        t.settle().await;
         assert_eq!(checks(), 1);
         t.step(1).await;
-        sleep(one_check()).await;
-        t.assert_same();
+        t.settle().await;
         assert_eq!(checks(), 1);
     }
 
@@ -1318,13 +1392,18 @@ mod marks {
         let st = t.agent_state();
         assert!(st.caught_up);
         assert_eq!(st.cut, cut_after(BARS - 1));
-        let before = t.agent.replay_mark_indicators(TF, 0).await.unwrap();
+        let from = bar(90).open_time;
+        let before = t.agent.replay_mark_indicators(TF, from).await.unwrap();
         let computed = before[0].result.as_ref().unwrap();
         assert_eq!(computed.last_time, bar(BARS - 1).open_time);
         // The cache gets bars after the cut, which a chart of the pair would show.
         t.store(&bars(BARS, BARS + 3));
         t.now.store(cut_after(BARS + 2) + H / 2, Ordering::SeqCst);
-        let after = t.agent.replay_mark_indicators(TF, 0).await.unwrap();
+        // Another cut-off first, so the next call computes afresh instead of from the memo.
+        t.agent.replay_mark_indicators(TF, 0).await.unwrap();
+        let calls = mark_calls(&t.agent);
+        let after = t.agent.replay_mark_indicators(TF, from).await.unwrap();
+        assert_eq!(mark_calls(&t.agent), calls + 1, "computed again");
         assert_eq!(format!("{before:?}"), format!("{after:?}"));
         assert_eq!(
             t.agent
@@ -1343,6 +1422,10 @@ mod marks {
     async fn a_follower_behind_an_indicator_on_gets_none_until_it_reaches_it() {
         let t = setup();
         let start = t.begin().await.cut;
+        // The modules load on a plain thread: waiting for them lets paused time jump, so
+        // both engines are ready before anything is timed.
+        t.agent.indicators().await;
+        t.app.indicators().await;
         t.app.replay_follow("a").await.unwrap();
         t.app.replay_follow_speed(Some(5)).unwrap();
         let mut rx = t.app.follow_events();
@@ -1351,25 +1434,18 @@ mod marks {
         t.step(3).await;
         // The loop starts once the agent is done, so its first check reads the last row.
         let _run = t.follow_loop();
-        assert_eq!(rx.recv().await.unwrap(), FollowEvent::Changed);
-        let moved = Instant::now();
-        for ms in [0, 200] {
-            sleep_until(moved + Duration::from_millis(ms)).await;
-            assert!(t.app_state().cut < start + 3 * H);
-            assert!(
-                t.app
-                    .replay_mark_indicators(TF, 0)
-                    .await
-                    .unwrap()
-                    .is_empty()
-            );
+        // At every shown cut: nothing before bar 3, the agent's i1 from it on.
+        let mut seen = Vec::new();
+        while seen.last() != Some(&6) {
+            assert_eq!(next(&mut rx).await, FollowEvent::Changed);
+            let bar = (t.app_state().cut - start) / H;
+            let shown = t.app.replay_mark_indicators(TF, 0).await.unwrap();
+            assert_eq!((t.app_state().cut - start) / H, bar, "read at one cut");
+            let ids: Vec<&str> = shown.iter().map(|r| r.instance.as_str()).collect();
+            assert_eq!(ids, if bar < 3 { vec![] } else { vec!["i1"] }, "bar {bar}");
+            seen.push(bar);
         }
-        sleep_until(moved + Duration::from_millis(450)).await;
-        assert_eq!(t.app_state().cut, start + 3 * H);
-        let shown = t.app.replay_mark_indicators(TF, 0).await.unwrap();
-        assert_eq!(shown.len(), 1);
-        assert_eq!(shown[0].instance, "i1");
-        sleep_until(moved + Duration::from_millis(1000)).await;
+        assert_eq!(seen, [1, 2, 3, 4, 5, 6]);
         t.assert_same();
         assert_eq!(
             format!("{:?}", t.app.replay_mark_indicators(TF, 0).await.unwrap()),
@@ -1380,7 +1456,7 @@ mod marks {
     #[tokio::test(start_paused = true)]
     async fn marks_version_changes_only_with_the_marks() {
         let t = setup();
-        t.begin().await;
+        let start = t.begin().await.cut;
         let v0 = t.agent_state().marks_version;
         assert_eq!(
             v0,
@@ -1411,11 +1487,11 @@ mod marks {
         t.step(2).await;
         t.mark(note("later")).await;
         let _run = t.follow_loop();
-        sleep(Duration::from_millis(500)).await;
-        let w = t.app_state().marks_version;
-        assert_eq!(w, st.marks_version, "one bar on, no new mark");
-        sleep(Duration::from_millis(1500)).await;
-        assert_ne!(t.app_state().marks_version, w, "at the note");
+        until("one bar on", || t.app_state().cut == start + 4 * H).await;
+        assert_eq!(t.app_state().marks_version, v1, "no new mark there");
+        until("at the note", || t.app_state().cut == start + 5 * H).await;
+        assert_ne!(t.app_state().marks_version, v1);
+        assert_eq!(t.app_state().marks_version, t.agent_state().marks_version);
     }
 
     /// Run with `cargo test --release -p sandchart-engine -- --ignored publishing_`.
