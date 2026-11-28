@@ -70,6 +70,42 @@ pub(crate) struct Session {
     /// The revealed candles aggregated to one timeframe above the base, at `version`: a step
     /// aggregates once for its state, the indicators and the position outcomes.
     view: Option<View>,
+    /// The agent's session this one shows, read-only (ADR 0009, decision 6). Its own cut is
+    /// the shown one, which moves toward the agent's; it holds the agent's commands up to it.
+    follows: Option<Follow>,
+}
+
+/// The agent's row a followed session last matched: what its shown cut moves toward.
+pub(crate) struct Follow {
+    row: String,
+    cut: i64,
+    commands: Vec<Command>,
+    caught_up_at: Option<i64>,
+    active: bool,
+    /// The `updated_at` of the last row read, whether it matched or not.
+    updated_at: i64,
+}
+
+impl Follow {
+    fn of(row: AgentSessionRow) -> Follow {
+        Follow {
+            row: row.id,
+            cut: row.cut,
+            commands: row.commands,
+            caught_up_at: row.caught_up_at,
+            active: row.active,
+            updated_at: row.updated_at,
+        }
+    }
+}
+
+/// Where a followed session stands, read by the follow loop.
+pub(crate) struct FollowStatus {
+    pub row: String,
+    pub updated_at: i64,
+    pub active: bool,
+    /// The shown cut is not the agent's yet.
+    pub behind: bool,
 }
 
 struct View {
@@ -299,6 +335,29 @@ fn no_session() -> EngineError {
     EngineError::Replay("no replay is open".into())
 }
 
+fn following_error() -> EngineError {
+    EngineError::Replay(
+        "this replay follows an agent's session; disconnect to use it yourself".into(),
+    )
+}
+
+fn follow_failed() -> EngineError {
+    EngineError::Replay(
+        "cannot show the agent's session: its candles differ from this cache".into(),
+    )
+}
+
+/// Whether the revealed candles of `candles` at `cut` are the ones `hash` was made of;
+/// hashed off the async threads.
+async fn same_candles(
+    base: Timeframe,
+    candles: Arc<Vec<Candle>>,
+    cut: i64,
+    hash: String,
+) -> Result<bool, EngineError> {
+    crate::spawn_blocking(move || Ok(candle_hash(revealed(base, &candles, cut)) == hash)).await
+}
+
 fn caught_up_error(what: &str) -> EngineError {
     EngineError::Replay(format!(
         "the replay has caught up with real time, so its backtest is finished: it takes no {what}"
@@ -458,6 +517,38 @@ impl Session {
             self.version += 1;
         }
     }
+
+    /// Shows a followed session at `cut`, at most the agent's: the agent's commands given up
+    /// to it, and the agent's catch-up once there. Returns whether anything changed.
+    fn show(&mut self, cut: i64) -> bool {
+        let Some(f) = &self.follows else {
+            return false;
+        };
+        let cut = cut.min(f.cut);
+        let commands: Vec<Command> = f
+            .commands
+            .iter()
+            .filter(|c| c.time() <= cut)
+            .cloned()
+            .collect();
+        let caught_up_at = f.caught_up_at.filter(|_| cut == f.cut);
+        if (cut, &commands, caught_up_at) == (self.cut, &self.commands, self.caught_up_at) {
+            return false;
+        }
+        self.cut = cut;
+        self.commands = commands;
+        self.caught_up_at = caught_up_at;
+        self.sim = None;
+        self.version += 1;
+        true
+    }
+
+    /// The cut one loaded base candle after this one, or this one at the last candle.
+    fn next_cut(&self) -> i64 {
+        self.candles
+            .get(self.revealed_len())
+            .map_or(self.cut, |c| self.base.close_time(c.open_time))
+    }
 }
 
 impl Session {
@@ -612,6 +703,7 @@ impl Engine {
             newer_error: None,
             version: 0,
             view: None,
+            follows: None,
         };
         *self.shared.session() = Some(session);
         let _ = self.load_newer().await;
@@ -625,6 +717,7 @@ impl Engine {
     /// tries again.
     pub async fn replay_step(&self, n: u32) -> Result<i64, EngineError> {
         self.with_session(|s| match s.caught_up_at {
+            _ if s.follows.is_some() => Err(following_error()),
             Some(_) => Err(caught_up_error("steps")),
             None => Ok(()),
         })?;
@@ -675,6 +768,7 @@ impl Engine {
             )));
         }
         let (sid, pair, base, scale) = self.with_session(|s| match s.caught_up_at {
+            _ if s.follows.is_some() => Err(following_error()),
             Some(_) => Err(caught_up_error("steps")),
             None => Ok((
                 s.id,
@@ -894,6 +988,9 @@ impl Engine {
     /// stays as it was. Returns the state of `base` with every revealed bar.
     pub async fn replay_set_base(&self, base: Timeframe) -> Result<ReplayState, EngineError> {
         let snap = self.with_session(|s| {
+            if s.follows.is_some() {
+                return Err(following_error());
+            }
             Ok(Snapshot {
                 id: s.id,
                 version: s.version,
@@ -1078,6 +1175,9 @@ impl Engine {
     /// after the cut.
     pub fn replay_command(&self, cmd: Command) -> Result<(), EngineError> {
         self.with_session(|s| {
+            if s.follows.is_some() {
+                return Err(following_error());
+            }
             if s.caught_up_at.is_some() {
                 return Err(caught_up_error("commands"));
             }
@@ -1171,6 +1271,7 @@ impl Engine {
             newer_error: None,
             version: 0,
             view: None,
+            follows: None,
         };
         // The whole state is built and checked before the open session is replaced, so a
         // file the UI could not show leaves the session as it was.
@@ -1200,6 +1301,213 @@ impl Engine {
     /// Closes the session; live updates of its instrument flow again.
     pub fn replay_exit(&self) {
         *self.shared.session() = None;
+    }
+
+    /// Opens row `id` as the app's session, read-only: candles from the cache, the row's
+    /// cut and commands, the hash checked. Steps, commands and re-bases are refused while following.
+    ///
+    /// The session is built like [`Engine::replay_start`] (context before the start, the
+    /// closed cached candles from it on) and never loads from the provider. It shows the
+    /// agent's cut at once ("Live"); [`Engine::run_follow`] then moves it toward the agent's
+    /// newer cuts. Replaces any open replay.
+    pub async fn replay_follow(&self, id: &str) -> Result<ReplayState, EngineError> {
+        let key = id.to_owned();
+        let row = blocking(&self.shared.store, move |s| s.agent_session(&key))
+            .await?
+            .ok_or_else(|| EngineError::Replay(format!("no agent session {id}")))?;
+        let (pair, base, start) = (row.instrument.clone(), row.base, row.start);
+        let (instrument, mut candles, mut rest) = blocking(&self.shared.store, move |s| {
+            let instrument = s.instrument(&pair)?;
+            // The candle that closes at the start, and the context before it.
+            let context = s.candles_before(&pair, base, Some(start), REPLAY_CONTEXT + 1)?;
+            let room = MAX_CANDLES.saturating_sub(context.len());
+            let rest = s.scan_candles_between(&pair, base, start - 1, i64::MAX, |it| {
+                it.take(room).collect::<Vec<_>>()
+            })?;
+            Ok((instrument, context, rest))
+        })
+        .await?;
+        let instrument =
+            instrument.ok_or_else(|| EngineError::UnknownInstrument(row.instrument.clone()))?;
+        closed_by(&mut rest, base, self.now_ms());
+        candles.extend(rest);
+        let candles = Arc::new(candles);
+        if row.price_scale != u32::from(instrument.price_scale)
+            || !same_candles(base, Arc::clone(&candles), row.cut, row.candle_hash.clone()).await?
+        {
+            return Err(follow_failed());
+        }
+        let mut session = Session {
+            id: next_session_id(),
+            instrument,
+            base,
+            candles,
+            start,
+            cut: row.cut,
+            commands: row.commands.clone(),
+            sim: None,
+            live: false,
+            caught_up_at: row.caught_up_at,
+            newer_error: None,
+            version: 0,
+            view: None,
+            follows: Some(Follow::of(row)),
+        };
+        let state = session.state(base, 0, 0)?;
+        js_safe(&state)?;
+        *self.shared.session() = Some(session);
+        self.follow_started();
+        Ok(state)
+    }
+
+    /// Stops following; the session stays open as an ordinary finished one (so it can be saved).
+    ///
+    /// It shows the agent's cut of the last row that matched, so a file saved now is the
+    /// agent's at that moment, and it takes steps and commands as a file's session does.
+    pub fn replay_unfollow(&self) {
+        let moved = match self.shared.session().as_mut() {
+            Some(s) => {
+                let moved = s.follows.as_ref().map(|f| f.cut).is_some_and(|c| s.show(c));
+                s.follows = None;
+                moved
+            }
+            None => false,
+        };
+        self.follow_stopped(moved);
+    }
+
+    /// The id of the open session while it follows a row.
+    pub(crate) fn followed(&self) -> Option<u64> {
+        self.shared
+            .session()
+            .as_ref()
+            .filter(|s| s.follows.is_some())
+            .map(|s| s.id)
+    }
+
+    /// Where session `sid` stands, `None` once it no longer follows a row.
+    pub(crate) fn follow_status(&self, sid: u64) -> Option<FollowStatus> {
+        let guard = self.shared.session();
+        let s = guard.as_ref().filter(|s| s.id == sid)?;
+        let f = s.follows.as_ref()?;
+        Some(FollowStatus {
+            row: f.row.clone(),
+            updated_at: f.updated_at,
+            active: f.active,
+            behind: s.cut != f.cut,
+        })
+    }
+
+    /// Moves the shown cut of session `sid` one base bar toward the agent's, or to it with
+    /// `jump`. Returns whether the shown state changed.
+    pub(crate) fn follow_move(&self, sid: u64, jump: bool) -> bool {
+        let mut guard = self.shared.session();
+        let Some(s) = guard.as_mut().filter(|s| s.id == sid) else {
+            return false;
+        };
+        let Some(target) = s.follows.as_ref().map(|f| f.cut) else {
+            return false;
+        };
+        let cut = if jump || s.cut > target {
+            target
+        } else {
+            s.next_cut()
+        };
+        s.show(cut)
+    }
+
+    /// Takes the agent's `row` (`None`: it was deleted, so it ends) as the target of the
+    /// followed session `sid` when its candles match this session's, extended from the cache
+    /// (never the provider) once the agent's cut reaches the last loaded one. A row that does
+    /// not match leaves the target and the shown bars, trades and statistics as they were,
+    /// drops the unchecked candles past the last good cut, and fails. Returns whether the
+    /// shown state changed: the commands at the shown cut may have.
+    pub(crate) async fn follow_apply(
+        &self,
+        sid: u64,
+        row: Option<AgentSessionRow>,
+    ) -> Result<bool, EngineError> {
+        let Some(row) = row else {
+            if let Some(f) = self
+                .shared
+                .session()
+                .as_mut()
+                .filter(|s| s.id == sid)
+                .and_then(|s| s.follows.as_mut())
+            {
+                f.active = false;
+            }
+            return Ok(false);
+        };
+        let Some((instrument, base, start, old)) = self.shared.session().as_ref().and_then(|s| {
+            (s.id == sid && s.follows.is_some()).then(|| {
+                (
+                    s.instrument.clone(),
+                    s.base,
+                    s.start,
+                    Arc::clone(&s.candles),
+                )
+            })
+        }) else {
+            return Ok(false);
+        };
+        let fits = row.instrument == instrument.id
+            && row.price_scale == u32::from(instrument.price_scale)
+            && (row.base, row.start) == (base, start);
+        // Once the agent revealed every loaded candle, the newer cached ones are read, as a
+        // session from the cache reads them: up to its cut they are needed, past it they let
+        // the state say what the agent's does (`at_end`).
+        let candles = match old.last() {
+            Some(last) if fits && base.close_time(last.open_time) <= row.cut => {
+                let (key, after) = (instrument.id.clone(), last.open_time);
+                let room = MAX_CANDLES.saturating_sub(old.len());
+                let mut newer = blocking(&self.shared.store, move |s| {
+                    s.scan_candles_between(&key, base, after, i64::MAX, |it| {
+                        it.take(room).collect::<Vec<_>>()
+                    })
+                })
+                .await?;
+                closed_by(&mut newer, base, self.now_ms());
+                let mut all = Vec::with_capacity(old.len() + newer.len());
+                all.extend_from_slice(&old);
+                all.extend(newer);
+                Arc::new(all)
+            }
+            _ => Arc::clone(&old),
+        };
+        let matches = fits
+            && same_candles(base, Arc::clone(&candles), row.cut, row.candle_hash.clone()).await?;
+        let mut guard = self.shared.session();
+        // Only this loop changes a followed session's candles, so they are still `old`.
+        let Some(s) = guard
+            .as_mut()
+            .filter(|s| s.id == sid && s.follows.is_some() && Arc::ptr_eq(&s.candles, &old))
+        else {
+            return Ok(false);
+        };
+        if !matches {
+            let good = s.follows.as_mut().map_or(s.cut, |f| {
+                f.updated_at = row.updated_at;
+                f.cut
+            });
+            // The candles past the last good cut were never checked: the next row reads them
+            // from the cache again, so a cache that holds the agent's candles by then matches.
+            let keep = revealed(s.base, &s.candles, good).len();
+            if keep < s.candles.len() {
+                Arc::make_mut(&mut s.candles).truncate(keep);
+                s.sim = None;
+                s.version += 1;
+            }
+            return Err(follow_failed());
+        }
+        if candles.len() != old.len() {
+            s.candles = candles;
+            s.sim = None;
+            s.version += 1;
+        }
+        s.follows = Some(Follow::of(row));
+        let cut = s.cut;
+        Ok(s.show(cut))
     }
 }
 
@@ -1319,6 +1627,7 @@ mod tests {
             newer_error: None,
             version: 0,
             view: None,
+            follows: None,
         };
         let a = s.aggregated(Timeframe::H4).unwrap();
         let b = s.state(Timeframe::H4, 0, 0).unwrap();

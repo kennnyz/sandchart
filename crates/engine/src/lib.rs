@@ -6,6 +6,8 @@
 //! * [`Engine::drawings`] and [`Engine::save_drawing`] keep the chart drawings.
 //! * [`Engine::replay_start`] and the other `replay_*` methods run one replay session.
 //! * [`Engine::set_alert`] and [`Engine::run_alerts`] keep price and line alerts.
+//! * [`Engine::agent_publish`] writes an agent's session; [`Engine::replay_follow`] and
+//!   [`Engine::run_follow`] show one written by another process.
 
 mod agent;
 mod alerts;
@@ -26,6 +28,7 @@ use sandchart_indicators::{Limits, Runtime};
 use sandchart_store::{Store, StoreError};
 use tokio::sync::watch;
 
+pub use agent::{FOLLOW_CHECK, FOLLOW_STALE, FollowEvent};
 pub use alerts::{AlertEvent, MAX_LIVE_STREAMS};
 pub use chart::ChartPage;
 pub use indicators::{
@@ -116,6 +119,8 @@ pub struct Engine {
     /// The last `updated_at` written per agent session id, so the next is strictly greater.
     /// Held across a whole publish, so writes of one id happen in the order of their snapshots.
     agent_updates: tokio::sync::Mutex<HashMap<String, i64>>,
+    /// The loop that follows an agent's session ([`Engine::run_follow`]).
+    follow: agent::FollowHub,
 }
 
 /// Locks the store; a poisoned lock is safe to reuse because every store write is a transaction.
@@ -290,6 +295,7 @@ impl Engine {
             indicators,
             refresh_newest: !housekeeping,
             agent_updates: tokio::sync::Mutex::default(),
+            follow: agent::FollowHub::default(),
         })
     }
 

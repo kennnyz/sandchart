@@ -1,11 +1,82 @@
 //! Agent sessions: the open replay session written as a row of the `agent_sessions` table,
-//! so another process (the desktop app) can show what an AI agent replays.
+//! so another process (the desktop app) can show what an AI agent replays, and the app's
+//! side that follows such a row (ADR 0009, decisions 1 and 6).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 use sandchart_store::AgentSessionRow;
+use tokio::sync::{Notify, broadcast};
+use tokio::time::Instant;
 
 use crate::{Engine, EngineError, blocking};
+
+/// How often a followed session's row is checked: one `data_version` read.
+pub const FOLLOW_CHECK: Duration = Duration::from_millis(250);
+/// An active row unchanged this long is reported as stale.
+pub const FOLLOW_STALE: Duration = Duration::from_secs(60);
+/// Follow events kept for a slow receiver.
+const FOLLOW_BUFFER: usize = 64;
+
+/// What [`Engine::run_follow`] tells the UI about the followed session.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FollowEvent {
+    /// The shown session changed: read its state again.
+    Changed,
+    /// The agent ended its session; the session stays shown.
+    Ended,
+    /// The agent's active session has not changed for [`FOLLOW_STALE`].
+    Stale,
+    /// The agent's newest row cannot be shown; the last good state stays.
+    Failed(String),
+}
+
+/// The follow loop's wake-up, its events and the speed of the shown cut.
+pub(crate) struct FollowHub {
+    /// Wakes [`Engine::run_follow`]: a follow started or stopped, or the speed changed.
+    wake: Notify,
+    events: broadcast::Sender<FollowEvent>,
+    /// Bars per second; 0 is "Live".
+    speed: AtomicU32,
+    /// `data_version` reads of the follow loop.
+    #[cfg(test)]
+    pub(crate) reads: std::sync::atomic::AtomicU64,
+}
+
+impl Default for FollowHub {
+    fn default() -> Self {
+        FollowHub {
+            wake: Notify::new(),
+            events: broadcast::channel(FOLLOW_BUFFER).0,
+            speed: AtomicU32::new(0),
+            #[cfg(test)]
+            reads: Default::default(),
+        }
+    }
+}
+
+impl FollowHub {
+    fn send(&self, e: FollowEvent) {
+        // No receiver is not an error: nobody is looking.
+        let _ = self.events.send(e);
+    }
+
+    fn speed(&self) -> Option<u32> {
+        Some(self.speed.load(Ordering::Relaxed)).filter(|&n| n > 0)
+    }
+}
+
+/// What one check of the followed row found.
+enum Checked {
+    /// No new row (or none could be read; the next check tries again).
+    Same,
+    /// A new row was taken; whether the shown state changed with it.
+    Taken(bool),
+    Failed(String),
+    /// The session no longer follows a row.
+    Gone,
+}
 
 impl Engine {
     /// The next `updated_at` of session `id`: the clock, but strictly after the one written
@@ -50,3 +121,159 @@ impl Engine {
         blocking(&self.shared.store, |s| s.agent_sessions()).await
     }
 }
+
+impl Engine {
+    pub fn follow_events(&self) -> broadcast::Receiver<FollowEvent> {
+        self.follow.events.subscribe()
+    }
+
+    /// Bars per second the shown cut moves toward the agent's cut; `None` jumps to it ("Live").
+    pub fn replay_follow_speed(&self, bars_per_second: Option<u32>) -> Result<(), EngineError> {
+        let n = match bars_per_second {
+            None => 0,
+            Some(n @ (1 | 2 | 5 | 10)) => n,
+            Some(n) => {
+                return Err(EngineError::Replay(format!(
+                    "the follow speed is 1, 2, 5 or 10 bars per second, not {n}"
+                )));
+            }
+        };
+        self.follow.speed.store(n, Ordering::Relaxed);
+        self.follow.wake.notify_one();
+        Ok(())
+    }
+
+    /// A follow started: it shows the agent's cut, at speed "Live".
+    pub(crate) fn follow_started(&self) {
+        self.follow.speed.store(0, Ordering::Relaxed);
+        self.follow.wake.notify_one();
+    }
+
+    /// The follow stopped; `moved` says the shown state changed with it.
+    pub(crate) fn follow_stopped(&self, moved: bool) {
+        if moved {
+            self.follow.send(FollowEvent::Changed);
+        }
+        self.follow.wake.notify_one();
+    }
+
+    /// Runs while a session is followed: every FOLLOW_CHECK reads data_version; on a change
+    /// re-reads the row, and if `updated_at` moved, takes its cut and commands as the target
+    /// and checks the hash. The session's own cut (what the app shows) moves toward the target
+    /// at the follow speed, with the commands up to that cut only, and each move sends `Changed`.
+    ///
+    /// With nothing followed it waits for [`Engine::replay_follow`] and reads nothing. Runs
+    /// until the engine's runtime stops; spawn it once.
+    pub async fn run_follow(&self) {
+        loop {
+            let wake = self.follow.wake.notified();
+            match self.followed() {
+                Some(sid) => self.follow_session(sid).await,
+                None => wake.await,
+            }
+        }
+    }
+
+    /// Follows session `sid` until it no longer follows a row (unfollowed or replaced).
+    async fn follow_session(&self, sid: u64) {
+        let hub = &self.follow;
+        // `None`: the first check reads the row, so a write since the follow began counts.
+        let mut seen = None;
+        let mut changed_at = Instant::now();
+        let mut check_at = changed_at;
+        let (mut stale, mut ended) = (false, false);
+        // The next move of the shown cut and the interval it was planned with.
+        let mut tick: Option<(Instant, Duration)> = None;
+        loop {
+            let wake = hub.wake.notified();
+            let now = Instant::now();
+            if now >= check_at {
+                check_at = now + FOLLOW_CHECK;
+                match self.follow_check(sid, &mut seen).await {
+                    Checked::Same => {}
+                    Checked::Gone => return,
+                    Checked::Taken(moved) => {
+                        (changed_at, stale) = (now, false);
+                        if moved {
+                            hub.send(FollowEvent::Changed);
+                        }
+                    }
+                    Checked::Failed(e) => {
+                        (changed_at, stale) = (now, false);
+                        hub.send(FollowEvent::Failed(e));
+                    }
+                }
+            }
+            let Some(st) = self.follow_status(sid) else {
+                return;
+            };
+            if !st.active && !ended {
+                ended = true;
+                hub.send(FollowEvent::Ended);
+            }
+            if st.active && !stale && now.duration_since(changed_at) >= FOLLOW_STALE {
+                stale = true;
+                hub.send(FollowEvent::Stale);
+            }
+            tick = match (st.behind, hub.speed()) {
+                (false, _) => None,
+                (true, None) => {
+                    if self.follow_move(sid, true) {
+                        hub.send(FollowEvent::Changed);
+                    }
+                    None
+                }
+                (true, Some(n)) => {
+                    let every = Duration::from_millis(1000 / u64::from(n));
+                    // A new speed starts its own beat; the first move of a beat is at once.
+                    let due = tick.filter(|&(_, e)| e == every).map_or(now, |(at, _)| at);
+                    if now >= due {
+                        if self.follow_move(sid, false) {
+                            hub.send(FollowEvent::Changed);
+                        }
+                        // Late (a slow check) means the next move is a full interval away.
+                        Some(((due + every).max(now), every))
+                    } else {
+                        Some((due, every))
+                    }
+                }
+            };
+            let next = tick.map_or(check_at, |(at, _)| at.min(check_at));
+            let _ = tokio::time::timeout_at(next, wake).await;
+        }
+    }
+
+    /// Reads `data_version`; when it moved since `seen`, reads the row and takes it if its
+    /// `updated_at` did too.
+    async fn follow_check(&self, sid: u64, seen: &mut Option<u32>) -> Checked {
+        #[cfg(test)]
+        self.follow.reads.fetch_add(1, Ordering::SeqCst);
+        let Ok(version) = blocking(&self.shared.store, |s| s.data_version()).await else {
+            return Checked::Same;
+        };
+        if *seen == Some(version) {
+            return Checked::Same;
+        }
+        let Some(st) = self.follow_status(sid) else {
+            return Checked::Gone;
+        };
+        let row = match blocking(&self.shared.store, move |s| s.agent_session(&st.row)).await {
+            Ok(row) => row,
+            Err(e) => {
+                eprintln!("cannot read the followed agent session: {e}");
+                return Checked::Same;
+            }
+        };
+        *seen = Some(version);
+        if row.as_ref().map(|r| r.updated_at) == Some(st.updated_at) {
+            return Checked::Same;
+        }
+        match self.follow_apply(sid, row).await {
+            Ok(moved) => Checked::Taken(moved),
+            Err(e) => Checked::Failed(e.to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
