@@ -211,6 +211,15 @@ pub fn step_failed(e: &EngineError, anon: bool, moved: bool) -> String {
     }
 }
 
+/// A trade command that stood but could not be published, for the agent: the engine's
+/// error worded for the session, and that the change stands, so it is not sent again.
+pub fn command_stood(e: &EngineError, anon: bool) -> String {
+    format!(
+        "{}; the change stands, and replay_status shows where the session is",
+        engine_message(e, anon)
+    )
+}
+
 /// An indicator's kept bars must be the bars of the status answer.
 pub fn aligned(module: &str, at: &[i64], times: &[i64]) -> Result<(), String> {
     match at == times {

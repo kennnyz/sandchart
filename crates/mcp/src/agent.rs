@@ -26,8 +26,8 @@ use serde_json::{Value, json};
 
 use crate::agent_wire::{
     BeginInput, EditInput, NO_TRADE, OpenInput, PRESET_SHORTS_REFUSED, SHORTS_REFUSED, SaveInput,
-    SideInput, StatusInput, StepInput, UntilInput, View, aligned, check_levels, engine_message,
-    rounding, step_failed, stopped_name,
+    SideInput, StatusInput, StepInput, UntilInput, View, aligned, check_levels, command_stood,
+    engine_message, rounding, step_failed, stopped_name,
 };
 use crate::{
     Sandchart, ToolResult, capped, check_name, check_scale, indicator_params, ok, timeframe,
@@ -305,6 +305,16 @@ impl ReplayAgent {
             .await?)
     }
 
+    /// [`ReplayAgent::publish`] after a trade command that stood: a failure says that the
+    /// change stands, so the agent does not send it again.
+    async fn publish_stood(&self, s: &Session) -> Result<(), Fail> {
+        let anon = s.view.anon.is_some();
+        self.engine
+            .agent_publish(&s.id, anon, s.allow_short)
+            .await
+            .map_err(|e| Fail::Said(command_stood(&e, anon)))
+    }
+
     /// Stores the pair's base candles from before `start` to now, walking back from the
     /// newest page, so the session reads newer candles from the cache.
     async fn store_span(
@@ -564,7 +574,7 @@ impl ReplayAgent {
             stop,
             take,
         })?;
-        self.publish(s).await?;
+        self.publish_stood(s).await?;
         self.applied(s, stop, take)
     }
 
@@ -591,7 +601,7 @@ impl ReplayAgent {
             stop,
             take,
         })?;
-        self.publish(s).await?;
+        self.publish_stood(s).await?;
         self.applied(s, new_stop, new_take)
     }
 
@@ -608,7 +618,7 @@ impl ReplayAgent {
             .replay_state(s.view.base, u32::MAX, u32::MAX)?
             .cut;
         self.engine.replay_command(Command::Close { time: cut })?;
-        self.publish(s).await?;
+        self.publish_stood(s).await?;
         Ok(json!({ "state": self.state(s)? }))
     }
 

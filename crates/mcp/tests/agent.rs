@@ -1742,6 +1742,36 @@ fn refuse_agent_rows(h: &Harness) {
     .unwrap();
 }
 
+/// A trade command that stood but whose row could not be written says the change stands,
+/// so the agent does not send it again (a second open would be refused as a trade open).
+#[tokio::test]
+async fn a_trade_change_that_stood_but_failed_to_publish_says_so() {
+    let stands = "; the change stands, and replay_status shows where the session is";
+    for anonymize in [false, true] {
+        let h = harness(history(40), now_after(40)).await;
+        let st = h.begin(anonymize).await["state"].clone();
+        refuse_agent_rows(&h);
+        let e = h
+            .fail("replay_open_trade", open_args(&st, "buy", 900, 1100))
+            .await;
+        assert!(e.ends_with(stands), "{e}");
+        assert_eq!(anonymize, !e.contains("BTCUSDT"), "{e}");
+        let now = h.call("replay_status", json!({ "lastBars": 1 })).await;
+        assert_eq!(now["state"]["openTrade"]["reason"], "open");
+        let mut edit = json!({ "take": level(&st, 1200) });
+        if !anonymize {
+            edit["priceScale"] = json!(2);
+        }
+        let e = h.fail("replay_edit_trade", edit).await;
+        assert!(e.ends_with(stands), "{e}");
+        let e = h.fail("replay_close_trade", json!({})).await;
+        assert!(e.ends_with(stands), "{e}");
+        let now = h.call("replay_status", json!({ "lastBars": 1 })).await;
+        assert_eq!(now["state"]["openTrade"], Value::Null);
+        assert_eq!(now["state"]["closedTrades"], 1);
+    }
+}
+
 /// The session started in the engine, but its row could not be written: in a preset
 /// anonymized session that is worded like the other begin failures, and nothing stays open.
 #[tokio::test]
