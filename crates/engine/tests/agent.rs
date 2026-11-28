@@ -158,3 +158,42 @@ async fn updated_at_increases_on_every_publish() {
         T0 + BARS * H + 1000
     );
 }
+
+#[tokio::test]
+async fn publish_after_end_reactivates_the_row() {
+    let (engine, _dir) = engine();
+    engine.replay_start(&id(), TF, T0 + 50 * H).await.unwrap();
+    engine.agent_publish("a", false, false).await.unwrap();
+    engine.agent_end("a").await.unwrap();
+    assert!(!engine.agent_sessions().await.unwrap()[0].active);
+    engine.agent_publish("a", false, false).await.unwrap();
+    assert!(engine.agent_sessions().await.unwrap()[0].active);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_publishes_leave_the_newest_state() {
+    let (engine, _dir) = engine();
+    let engine = Arc::new(engine);
+    let st = engine.replay_start(&id(), TF, T0 + 20 * H).await.unwrap();
+    let tasks: Vec<_> = (0..20)
+        .map(|_| {
+            let e = Arc::clone(&engine);
+            tokio::spawn(async move {
+                e.replay_step(1).await.unwrap();
+                e.agent_publish("a", false, false).await.unwrap();
+            })
+        })
+        .collect();
+    for t in tasks {
+        t.await.unwrap();
+    }
+    let rows = engine.agent_sessions().await.unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    // The clock is frozen, so the 20 stamps are base..base+19 and the newest is kept.
+    assert_eq!(row.updated_at, T0 + BARS * H + 19);
+    // The row is one whole snapshot: its hash belongs to its own cut.
+    let all: Vec<Candle> = (0..BARS).map(bar).collect();
+    assert_eq!(row.candle_hash, candle_hash(revealed(TF, &all, row.cut)));
+    assert!(row.cut > st.cut && row.cut <= st.cut + 20 * H);
+}

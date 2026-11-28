@@ -114,7 +114,8 @@ pub struct Engine {
     /// always asks the provider (one request).
     refresh_newest: bool,
     /// The last `updated_at` written per agent session id, so the next is strictly greater.
-    agent_updates: Mutex<HashMap<String, i64>>,
+    /// Held across a whole publish, so writes of one id happen in the order of their snapshots.
+    agent_updates: tokio::sync::Mutex<HashMap<String, i64>>,
 }
 
 /// Locks the store; a poisoned lock is safe to reuse because every store write is a transaction.
@@ -277,7 +278,7 @@ impl Engine {
             clock,
             indicators,
             refresh_newest: !housekeeping,
-            agent_updates: Mutex::default(),
+            agent_updates: tokio::sync::Mutex::default(),
         })
     }
 
