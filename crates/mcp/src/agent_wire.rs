@@ -353,9 +353,12 @@ impl View {
         }
     }
 
+    /// A trade; its side is `buy` or `sell`, as the agent sends it.
     pub fn trade(&self, t: &Trade) -> Value {
         if self.anon.is_none() {
-            return wire::trade(t, self.price_scale);
+            let mut v = wire::trade(t, self.price_scale);
+            v["side"] = side_name(t.side).into();
+            return v;
         }
         let mut m = Map::new();
         m.insert("side".into(), side_name(t.side).into());

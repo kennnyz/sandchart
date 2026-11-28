@@ -378,7 +378,7 @@ async fn begin_step_open_close_end_happy_path() {
     assert_eq!(opened["applied"]["stop"], entry * 900 / 1000);
     assert_eq!(opened["applied"]["takeDecimal"], price(entry * 1100 / 1000));
     let trade = &opened["state"]["openTrade"];
-    assert_eq!(trade["side"], "long");
+    assert_eq!(trade["side"], "buy", "the side is said as on input");
     assert_eq!(trade["entryPrice"], entry);
     assert_eq!(trade["reason"], "open");
 
@@ -1687,7 +1687,7 @@ async fn preset_allow_short_and_no_anonymize_are_honoured() {
             open_args(&begun["state"], "sell", 1010, 990),
         )
         .await;
-    assert_eq!(opened["state"]["openTrade"]["side"], "short");
+    assert_eq!(opened["state"]["openTrade"]["side"], "sell");
     let row = h.engine.agent_sessions().await.unwrap().remove(0);
     assert!(row.allow_short && !row.anonymize);
 
