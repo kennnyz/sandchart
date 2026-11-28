@@ -503,7 +503,7 @@ The session's state, the last revealed bars, indicators computed over the reveal
   ] }
 ```
 
-- **`ind`** on each bar holds that bar's value of every line, histogram and band series, by module id and then by series id (`null` where the indicator has no value yet), so a value never has to be matched to its bar by position. A module asked for more than once is keyed `builtin.ema`, `builtin.ema#2`, ... in the order asked. Indicator values are plain numbers.
+- **`ind`** on each bar holds that bar's value of every line and histogram series (a band, such as Bollinger's `fill`, only shades between two of them and has no values of its own), by module id and then by series id (`null` where the indicator has no value yet), so a value never has to be matched to its bar by position. A module asked for more than once is keyed `builtin.ema`, `builtin.ema#2`, ... in the order asked. Indicator values are plain numbers.
 - **`indicators`** lists every module asked for, with its marker series only: `{ "id": ..., "markers": [ { "bar": ..., "shape": "up", "text": "PB" } ] }`.
 - **`levels`** lists the pair's horizontal lines and trend lines at the cut, with the ids that `until` takes in a `touch`.
 - **`trades`** lists the closed trades, newest last, at most the last 20, shaped as in `replay_end` (the open one is `state.openTrade`; `state.closedTrades` counts them all). `reason` is `take`, `stop` or `manual`.
