@@ -762,6 +762,7 @@ That is a guarantee of this mode, not of the machine:
 - **The agent can tell where the loaded history before the start begins.** A session reveals up to 500 bars before the start (fewer on a young pair), and the agent can read back to the oldest of them. Where that history begins depends on the pair, not on the date, but a pair whose history is short is easier to guess.
 - **An anonymized session has no calendar months.** A `1M` base is refused at `replay_begin` and a `1M` timeframe in `replay_status`, because month lengths with the weekdays of the labels would date the span (a week is a fixed length, and is shown).
 - **Index prices give away a coarse price.** One index step is a millionth of the first price, so for a pair whose price is fewer than about a million ticks (0.50 at two decimals, say) the index values sit on a coarser grid of whole ticks, and the step between them tells the first price.
+- **Indicator modules are the owner's own data.** Their ids, names, descriptions and marker texts are shown to the agent as they are (`replay_indicators` lists them, and the answers echo the module an agent asked for). An owner who names a module after the pair tells the agent the pair.
 - **A preset session is played once per server process**, so the agent cannot begin it again after seeing its bars. Restart the server for a new session.
 - **Anonymization keeps the pair, the dates and the price level out of the answers, not the shape of a move.** Unless the session is preset, the agent passes `symbol` and `start` itself and so knows both. Only a preset session keeps them from the model altogether, and even then a well-known crash or rally can be recognized from its bars. For a session that is meant to measure skill, use a preset session on a span after the model's training cutoff.
 
@@ -838,14 +839,15 @@ bar (a pullback to the EMA or a sweep of the low). At a candidate, call replay_s
 once (lastBars 40, indicators the EMA with period 50) and decide. Skip a candidate you
 would not take; do not write about it.
 
-For a trade you take: draw a level on the liquidity that decides it, one on the stop side
-(label "stop") and one on the target side (label "target"), and nothing more. Then open it
+For a trade you take: draw three levels, one on the liquidity that decides it, one on the
+stop side (label "stop") and one on the target side (label "target"), and nothing more. Then open it
 with replay_open_trade with a stop and a take, and leave one replay_note: why you are in,
 where the stop is and where the target is, by reference to those levels. After that, jump on
 with replay_step: bars 200 and until a touch of your target level
 ({"touch":{"drawing":"<id of the level>"}}); a step also stops by itself when the trade exits.
 Move the stop with replay_edit_trade only to protect the trade, close it with
-replay_close_trade if the setup fails, and erase the two levels (replay_erase) when it is over.
+replay_close_trade if the setup fails, and erase all three of its levels (replay_erase) when it
+is over, so the chart never fills up (at most 30 drawings at a time).
 
 Keep to about 100 tool calls for one month of 1h bars. When the data ends or the calls are
 used, call replay_save with the path /Users/me/Desktop/agent-quick.replay, then replay_end,
