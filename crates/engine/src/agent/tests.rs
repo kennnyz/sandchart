@@ -261,12 +261,16 @@ fn one_check() -> Duration {
     FOLLOW_CHECK + Duration::from_millis(50)
 }
 
+/// The events received since the last drain; those a full buffer dropped are skipped.
 fn drain(rx: &mut broadcast::Receiver<FollowEvent>) -> Vec<FollowEvent> {
     let mut out = Vec::new();
-    while let Ok(e) = rx.try_recv() {
-        out.push(e);
+    loop {
+        match rx.try_recv() {
+            Ok(e) => out.push(e),
+            Err(broadcast::error::TryRecvError::Lagged(_)) => {}
+            Err(_) => return out,
+        }
     }
-    out
 }
 
 fn count(events: &[FollowEvent], e: &FollowEvent) -> usize {
@@ -299,6 +303,7 @@ async fn follow_sees_a_step_and_a_trade_within_one_check() {
     let t = setup();
     t.begin().await;
     t.app.replay_follow("a").await.unwrap();
+    t.app.replay_follow_speed(None).unwrap(); // the steps show at once
     let mut rx = t.app.follow_events();
     let _run = t.follow_loop();
     sleep(one_check()).await;
@@ -368,6 +373,7 @@ async fn follow_extends_from_the_cache_when_the_agent_steps_past_loaded_candles(
     let t = setup();
     t.begin().await;
     t.app.replay_follow("a").await.unwrap();
+    t.app.replay_follow_speed(None).unwrap(); // the steps show at once
     let _run = t.follow_loop();
     // Newer bars reach the cache after the app loaded the session; the agent reads them.
     t.store(&bars(BARS, BARS + 40));
@@ -400,6 +406,7 @@ async fn bars_the_writer_loads_after_the_cache_are_stored_for_the_follower() {
     t.now.store(cut_after(BARS + 39) + H / 2, Ordering::SeqCst);
     t.begin().await;
     t.app.replay_follow("a").await.unwrap();
+    t.app.replay_follow_speed(None).unwrap(); // the steps show at once
     let _run = t.follow_loop();
     // A step reveals the loaded bars, then loads the newer ones for the next step.
     t.step(49).await;
@@ -439,6 +446,7 @@ async fn failed_then_matching_row_recovers() {
         ..bar(55)
     }]);
     let good = t.app.replay_follow("a").await.unwrap();
+    t.app.replay_follow_speed(None).unwrap(); // the steps show at once
     let mut rx = t.app.follow_events();
     let _run = t.follow_loop();
     t.step(10).await;
@@ -609,6 +617,91 @@ async fn behind_counts_the_base_bars_to_the_agents_cut_while_paced() {
     assert_eq!(t.app.replay_follow_behind(), None);
 }
 
+/// A fresh follow shows the agent's cut at once, then plays its next steps at 5 bars a
+/// second, without a speed being set.
+#[tokio::test(start_paused = true)]
+async fn a_fresh_follow_paces_the_next_step_at_5_bars_a_second() {
+    let t = setup();
+    t.begin().await;
+    t.step(7).await;
+    let at = t.app.replay_follow("a").await.unwrap().cut;
+    assert_eq!(
+        at,
+        t.agent_state().cut,
+        "no replay from the session's start"
+    );
+    let mut rx = t.app.follow_events();
+    let _run = t.follow_loop();
+    t.step(10).await;
+    assert_eq!(rx.recv().await.unwrap(), FollowEvent::Changed);
+    let moved = Instant::now();
+    assert_eq!(t.app_state().cut, at + H);
+    sleep_until(moved + Duration::from_millis(900)).await;
+    assert_eq!(t.app_state().cut, at + 5 * H);
+    sleep_until(moved + Duration::from_millis(1900)).await;
+    assert_eq!(t.app_state().cut, at + 10 * H);
+    t.assert_same();
+}
+
+/// While the shown cut plays toward the agent's, the bars still move: "no update for a
+/// minute" is sent once it has caught up and the agent stayed silent, so no move after it
+/// clears the banner.
+#[tokio::test(start_paused = true)]
+async fn stale_waits_until_the_shown_cut_has_caught_up() {
+    let t = setup();
+    let start = t.begin().await.cut;
+    t.app.replay_follow("a").await.unwrap();
+    t.app.replay_follow_speed(Some(1)).unwrap();
+    let mut rx = t.app.follow_events();
+    let _run = t.follow_loop();
+    // 89 bars ahead: a minute and a half at 1 bar a second.
+    t.store(&bars(BARS, BARS + 40));
+    t.now.store(cut_after(BARS + 39) + H / 2, Ordering::SeqCst);
+    t.step(49).await;
+    t.step(40).await;
+    sleep(FOLLOW_STALE + Duration::from_secs(5)).await;
+    let events = drain(&mut rx);
+    assert!(!events.contains(&FollowEvent::Stale), "still playing");
+    assert!(t.app_state().cut < start + 89 * H);
+    sleep(Duration::from_secs(30)).await;
+    assert_eq!(t.app_state().cut, start + 89 * H);
+    let events = drain(&mut rx);
+    assert_eq!(events.last(), Some(&FollowEvent::Stale), "{events:?}");
+    sleep(Duration::from_secs(10)).await;
+    assert!(drain(&mut rx).is_empty());
+}
+
+/// A row that fails while the shown cut is behind shows the last good cut at once, so no
+/// paced move comes after the failure and clears its banner.
+#[tokio::test(start_paused = true)]
+async fn a_failed_row_while_behind_shows_the_last_good_cut_at_once() {
+    let t = setup();
+    let start = t.begin().await.cut;
+    // The app's bar 70 differs from the agent's.
+    t.store(&[Candle {
+        close: bar(70).close + 1,
+        ..bar(70)
+    }]);
+    t.app.replay_follow("a").await.unwrap();
+    t.app.replay_follow_speed(Some(1)).unwrap();
+    let mut rx = t.app.follow_events();
+    let _run = t.follow_loop();
+    t.step(10).await;
+    sleep(one_check()).await;
+    assert!(t.app_state().cut < start + 10 * H, "behind the good cut");
+    t.step(15).await;
+    sleep(one_check()).await;
+    let events = drain(&mut rx);
+    assert_eq!(
+        events.last(),
+        Some(&FollowEvent::Failed(FAILED.into())),
+        "{events:?}"
+    );
+    assert_eq!(t.app_state().cut, start + 10 * H);
+    sleep(Duration::from_secs(5)).await;
+    assert!(drain(&mut rx).is_empty());
+}
+
 #[tokio::test(start_paused = true)]
 async fn live_speed_jumps_to_the_agents_cut() {
     let t = setup();
@@ -678,6 +771,7 @@ async fn export_of_a_followed_session_equals_the_writers_export() {
     t.step(4).await;
     t.open_trade().await;
     t.app.replay_follow("a").await.unwrap();
+    t.app.replay_follow_speed(None).unwrap(); // the steps show at once
     assert_eq!(
         t.app.replay_export().unwrap(),
         t.agent.replay_export().unwrap()
@@ -727,6 +821,7 @@ async fn run_follow_twice_returns_at_once() {
         .expect("a second loop returns at once");
     // The first one still follows.
     t.app.replay_follow("a").await.unwrap();
+    t.app.replay_follow_speed(None).unwrap();
     t.step(2).await;
     sleep(one_check()).await;
     t.assert_same();
@@ -745,6 +840,7 @@ async fn follow_works_when_the_follower_has_more_history_before_the_start() {
     t.open_trade().await;
     t.step(2).await;
     let st = t.app.replay_follow("a").await.unwrap();
+    t.app.replay_follow_speed(None).unwrap(); // the steps show at once
     let _run = t.follow_loop();
     t.step(4).await;
     sleep(one_check()).await;

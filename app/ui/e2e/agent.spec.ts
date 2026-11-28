@@ -134,7 +134,13 @@ test("following shows the agent's bars and trades, read-only", async ({ page }) 
   for (const id of ["replay-step", "replay-play", "replay-buy", "replay-sell", "replay-close", "replay-interval", "replay-select", "replay-exit"]) {
     await expect(page.getByTestId(id)).toHaveCount(0);
   }
-  await expect(page.getByTestId("replay-follow-speed")).toHaveText("Live");
+  // A follow starts at 5 bars a second, so a long step plays instead of jumping.
+  await expect(page.getByTestId("replay-follow-speed")).toHaveText("5x");
+  await page.getByTestId("replay-follow-speed").click();
+  await expect(
+    page.getByTestId("replay-follow-speed-menu").getByRole("menuitemradio", { name: "5x" }),
+  ).toBeChecked();
+  await page.keyboard.press("Escape");
 
   await agent(page, "step", 5);
   await expect.poll(() => lastBar(page)).toBe(first + 5 * H);

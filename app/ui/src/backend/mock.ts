@@ -694,6 +694,8 @@ export function createMockBackend(opts: MockOptions): MockBackend {
   /** Bars per second the followed session moves at; null is Live. */
   let followSpeed: number | null = null;
   let followTimer: ReturnType<typeof setTimeout> | null = null;
+  /** `stale` waits until the shown cut has caught up, as in the engine. */
+  let staleWhenCaughtUp = false;
   const synced = new Set<() => void>();
   let ready = !opts.instrumentsAfterMs;
   if (!ready) {
@@ -1076,6 +1078,10 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     if (!s || !a || a.bad || followTimer !== null) return;
     if (s.current >= a.current) {
       if (showAt(s, a, a.current)) emitAgent({ kind: "changed" });
+      if (staleWhenCaughtUp) {
+        staleWhenCaughtUp = false;
+        emitAgent({ kind: "stale" });
+      }
       return;
     }
     if (followSpeed === null) {
@@ -1132,6 +1138,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
       const a = lastAgentOrThrow();
       a.current = Math.min(a.current + n, a.total - 1);
       a.bad = false;
+      staleWhenCaughtUp = false;
       agentChanged(a);
     },
     open(side, stop, take) {
@@ -1154,7 +1161,10 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     },
     stale() {
       const a = lastAgentOrThrow();
-      if (follower(a)) emitAgent({ kind: "stale" });
+      if (!follower(a)) return;
+      // Not while the shown cut still plays toward the agent's: those moves would clear it.
+      if (session && session.current < a.current) staleWhenCaughtUp = true;
+      else emitAgent({ kind: "stale" });
     },
   };
 
@@ -1293,7 +1303,8 @@ export function createMockBackend(opts: MockOptions): MockBackend {
         follows: a.id,
       };
       session = s;
-      followSpeed = null;
+      // As the engine's follow_started: 5 bars a second.
+      followSpeed = 5;
       const st = replayStateOf(s, a.base, 0, 0);
       if (!a.active) emitAgent({ kind: "ended" });
       return st;

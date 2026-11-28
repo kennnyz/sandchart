@@ -945,9 +945,9 @@ describe("watching an agent's session", () => {
     return { ...s, agentId, stop, switched, lost };
   }
 
-  /** Waits until the controller has drawn the agent's cut. */
+  /** Waits until the controller has drawn the agent's cut; a follow plays it at 5 bars a second. */
   async function settled(c: ReplayController, cut: () => number) {
-    await vi.waitFor(() => expect(c.view!.cut).toBe(cut()));
+    await vi.waitFor(() => expect(c.view!.cut).toBe(cut()), { timeout: 3000 });
   }
 
   it("lists only the active sessions, read when picking begins", async () => {
@@ -968,7 +968,8 @@ describe("watching an agent's session", () => {
     expect(switched).toEqual(["BTCUSDT 1h"]);
     expect(c.phase).toBe("on");
     expect(c.following).toEqual({ id: agentId, symbol: "BTCUSDT", base: "1h" });
-    expect(c.followSpeed).toBeNull();
+    // A follow plays the agent's moves at 5 bars a second, not as jumps.
+    expect(c.followSpeed).toBe(5);
     expect(c.agentStatus).toBeNull();
     expect(feed.shows).toBe(1);
     expect(c.readOnly).toBe(true);
@@ -1227,7 +1228,8 @@ describe("watching an agent's session", () => {
     });
     c.pick();
     await c.follow(id);
-    expect(c.view!.cut).toBe((await backend.agentSessions())[0]!.cut);
+    const cut = (await backend.agentSessions())[0]!.cut;
+    await settled(c, () => cut);
   });
 
   it("ended and stale catch up with a change missed before them", async () => {
@@ -1240,7 +1242,9 @@ describe("watching an agent's session", () => {
     expect(c.view!.cut).toBeLessThan(cut);
     backend.agent.stale();
     await settled(c, () => cut);
-    expect(c.agentStatus).toEqual({ kind: "stale" });
+    // Sent once the shown cut has caught up, so no paced move clears it.
+    await vi.waitFor(() => expect(c.agentStatus).toEqual({ kind: "stale" }));
+    expect(c.view!.cut).toBe(cut);
   });
 
   it("a failed event without a message keeps an empty message for the banner's own words", async () => {

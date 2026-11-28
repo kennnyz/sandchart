@@ -32,6 +32,10 @@ pub enum FollowEvent {
     Failed(String),
 }
 
+/// Bars per second a new follow plays the agent's moves at: smooth enough to watch a step
+/// of tens of bars, which "Live" shows as one jump.
+pub const FOLLOW_DEFAULT_SPEED: u32 = 5;
+
 /// The follow loop's wake-up, its events and the speed of the shown cut.
 pub(crate) struct FollowHub {
     /// Wakes [`Engine::run_follow`]: a follow started or stopped, or the speed changed.
@@ -155,9 +159,12 @@ impl Engine {
         Ok(())
     }
 
-    /// A follow started: it shows the agent's cut, at speed "Live".
+    /// A follow started: it shows the agent's cut at once, and the agent's later moves at
+    /// [`FOLLOW_DEFAULT_SPEED`] bars per second.
     pub(crate) fn follow_started(&self) {
-        self.follow.speed.store(0, Ordering::Relaxed);
+        self.follow
+            .speed
+            .store(FOLLOW_DEFAULT_SPEED, Ordering::Relaxed);
         self.follow.wake.notify_one();
     }
 
@@ -222,6 +229,11 @@ impl Engine {
                     }
                     Checked::Failed(e) => {
                         (changed_at, stale) = (now, false);
+                        // The last good cut at once: a paced move after the failure would
+                        // read as news and clear its banner.
+                        if self.follow_move(sid, true) {
+                            hub.send(FollowEvent::Changed);
+                        }
                         hub.send(FollowEvent::Failed(e));
                     }
                 }
@@ -233,7 +245,9 @@ impl Engine {
                 ended = true;
                 hub.send(FollowEvent::Ended);
             }
-            if st.active && !stale && now.duration_since(changed_at) >= FOLLOW_STALE {
+            // Not while the shown cut still plays toward the agent's: those moves would clear
+            // the banner.
+            if st.active && !stale && !st.behind && now.duration_since(changed_at) >= FOLLOW_STALE {
                 stale = true;
                 hub.send(FollowEvent::Stale);
             }

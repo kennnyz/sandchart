@@ -26,6 +26,8 @@ export type Speed = (typeof SPEEDS)[number];
 /** Bars per second a followed agent session can move at; null (Live) jumps to the agent's cut. */
 export const FOLLOW_SPEEDS = [1, 2, 5, 10] as const;
 export type FollowSpeed = (typeof FOLLOW_SPEEDS)[number] | null;
+/** The speed a follow starts at, the engine's: Live would show a step of many bars as one jump. */
+export const FOLLOW_DEFAULT_SPEED: FollowSpeed = 5;
 /** A message of the watch mode in the UI's words (it never reached the engine). */
 export type FollowNotice = { kind: "lowerTf"; base: TimeframeCode };
 /** What the follow loop said last about the watched session; `changed` clears `stale` and `failed`. */
@@ -245,7 +247,7 @@ export class ReplayController {
   agentSessions: AgentSession[] = [];
   /** The agent session the replay follows (read-only), with the pair and base of its label. */
   following: { id: string; symbol: string; base: TimeframeCode } | null = null;
-  /** The speed sent with `replayFollowSpeed`; a follow starts Live. */
+  /** The speed sent with `replayFollowSpeed`; a follow starts at FOLLOW_DEFAULT_SPEED. */
   followSpeed: FollowSpeed = null;
   /** What the follow loop said last; null while all is well. */
   agentStatus: AgentStatus | null = null;
@@ -390,7 +392,7 @@ export class ReplayController {
         this.cursor = 0;
         this.phase = "on";
         this.following = { id, symbol: st.instrument.id.symbol, base: st.base };
-        this.followSpeed = null;
+        this.followSpeed = FOLLOW_DEFAULT_SPEED;
         this.agentStatus = null;
         this.notice = null;
         this.behind = 0;
