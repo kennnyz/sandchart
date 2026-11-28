@@ -81,6 +81,9 @@ pub(crate) struct Session {
     marks: Vec<marks::Mark>,
     /// [`marks::view`] of `marks` at the cut, for the session `id` and `version` it was made at.
     marks_view: Option<MarksCache>,
+    /// An agent's session left by Disconnect: the owner never steps, trades, marks or
+    /// re-bases it, so an agent's trades and the owner's never mix.
+    agent: bool,
 }
 
 /// The target a watched session's shown cut moves toward: the agent's last confirmed row,
@@ -757,6 +760,9 @@ impl Session {
         match self.follows.as_ref().map(|f| &f.source) {
             Some(Source::Row { .. }) => Err(following_error()),
             Some(Source::Review) => Err(reviewing_error()),
+            None if self.agent => Err(EngineError::Replay(
+                "this replay is an agent's session; start a replay of your own to trade".into(),
+            )),
             None => Ok(()),
         }
     }
@@ -764,7 +770,8 @@ impl Session {
     /// No bar is left to step to and none can load, or the backtest ended at real time: the
     /// owner can no longer move it, so it can be reviewed.
     fn finished(&self) -> bool {
-        self.caught_up_at.is_some()
+        self.agent
+            || self.caught_up_at.is_some()
             || (self.revealed_len() == self.candles.len() && !self.wants_more())
     }
 
@@ -1060,6 +1067,7 @@ impl Engine {
             follows: None,
             marks: Vec::new(),
             marks_view: None,
+            agent: false,
         };
         *self.shared.session() = Some(session);
         // The last session's mark indicator results go with it.
@@ -1691,18 +1699,24 @@ impl Engine {
     }
 
     /// The `.replay` file: context and revealed candles, never a candle after the cut (so
-    /// none after catching up, where the cut stopped), the catch-up time and the marks.
+    /// none after catching up, where the cut stopped), the catch-up time and the marks. A
+    /// followed or reviewed session writes its target, the whole session, wherever the shown
+    /// cut is.
     pub fn replay_export(&self) -> Result<Vec<u8>, EngineError> {
         self.with_session(|s| {
+            let (cut, commands, marks, caught_up_at) = match &s.follows {
+                Some(f) => (f.cut, &f.commands, &f.marks, f.caught_up_at),
+                None => (s.cut, &s.commands, &s.marks, s.caught_up_at),
+            };
             let file = ReplayFile {
                 instrument: s.instrument.clone(),
                 base: s.base,
-                candles: revealed(s.base, &s.candles, s.cut).to_vec(),
+                candles: revealed(s.base, &s.candles, cut).to_vec(),
                 start: s.start,
-                cut: s.cut,
-                commands: s.commands.clone(),
-                caught_up_at: s.caught_up_at,
-                marks: s.marks.clone(),
+                cut,
+                commands: commands.clone(),
+                caught_up_at,
+                marks: marks.clone(),
             };
             Ok(file.to_json().into_bytes())
         })
@@ -1748,6 +1762,7 @@ impl Engine {
             follows: None,
             marks: file.marks,
             marks_view: None,
+            agent: false,
         };
         // The whole state is built and checked before the open session is replaced, so a
         // file the UI could not show leaves the session as it was.
@@ -1851,6 +1866,7 @@ impl Engine {
             marks: row.marks.clone(),
             follows: Some(Follow::of(row)),
             marks_view: None,
+            agent: false,
         };
         let state = session.state(base, 0, 0)?;
         js_safe(&state)?;
@@ -1868,7 +1884,10 @@ impl Engine {
     /// while following or reviewing. Returns the state at the start.
     pub fn replay_review(&self) -> Result<ReplayState, EngineError> {
         let state = self.with_session(|s| {
-            s.watched()?;
+            // An agent's session left by Disconnect is for review only: it may.
+            if s.follows.is_some() {
+                s.watched()?;
+            }
             if !s.finished() {
                 return Err(EngineError::Replay(
                     "a replay you can still step cannot be reviewed; step it to its end first"
@@ -1892,55 +1911,39 @@ impl Engine {
         Ok(state)
     }
 
-    /// Stops following; the session stays open as an ordinary finished one (so it can be saved).
-    ///
-    /// It shows the agent's cut of the last row that matched, so a file saved now is the
-    /// agent's at that moment, and it takes steps and commands as a file's session does.
-    ///
-    /// Candles dropped after a failed row are read from the cache again, so the session
-    /// then holds what one that never failed would.
+    /// Leaves the watch. From a followed agent's session it goes to a review of that session
+    /// as it stood (the last row that matched), paused at its cut: the owner can play it back,
+    /// save it or close it, but never step or trade in it. From a review it restores the full
+    /// session.
     pub fn replay_unfollow(&self) {
-        let (mut moved, tail) = match self.shared.session().as_mut() {
-            // Leaving a review restores the full session.
-            Some(s)
-                if s.follows
-                    .as_ref()
-                    .is_some_and(|f| matches!(f.source, Source::Review)) =>
-            {
-                let cut = s.follows.as_ref().map_or(s.cut, |f| f.cut);
-                let moved = s.show(cut);
-                s.follows = None;
-                (moved, None)
-            }
-            Some(s) => {
-                let moved = s.follows.as_ref().map(|f| f.cut).is_some_and(|c| s.show(c));
-                let tail = s.follows.take().and_then(|_| {
-                    let last = s.candles.last()?.open_time;
-                    Some((s.id, s.instrument.id.clone(), s.base, last, s.candles.len()))
-                });
-                (moved, tail)
-            }
-            None => (false, None),
-        };
-        if let Some((sid, key, base, last, len)) = tail {
-            let room = MAX_CANDLES.saturating_sub(len);
-            // Neither lock is held while the other is taken.
-            let newer =
-                lock(&self.shared.store).scan_candles_between(&key, base, last, i64::MAX, |it| {
-                    it.take(room).collect::<Vec<_>>()
-                });
-            match newer {
-                Ok(mut newer) => {
-                    closed_by(&mut newer, base, self.now_ms());
-                    if let Some(s) = self.shared.session().as_mut().filter(|s| s.id == sid) {
-                        let version = s.version;
-                        s.append(&newer);
-                        moved |= s.version != version;
-                    }
+        let moved = match self.shared.session().as_mut() {
+            Some(s) => match s.follows.as_mut() {
+                Some(f) if matches!(f.source, Source::Review) => {
+                    let cut = f.cut;
+                    let moved = s.show(cut);
+                    s.follows = None;
+                    moved
                 }
-                Err(e) => eprintln!("cannot read the candles after the agent's cut again: {e}"),
-            }
-        }
+                Some(f) => {
+                    (f.source, f.paused) = (Source::Review, true);
+                    f.control += 1;
+                    let cut = f.cut;
+                    s.show(cut);
+                    s.agent = true;
+                    // Candles past the agent's cut were never confirmed: none is kept.
+                    let keep = revealed(s.base, &s.candles, cut).len();
+                    if keep < s.candles.len() {
+                        Arc::make_mut(&mut s.candles).truncate(keep);
+                        s.sim = None;
+                        s.version += 1;
+                    }
+                    // The status changed even when the shown state did not.
+                    true
+                }
+                None => false,
+            },
+            None => false,
+        };
         self.follow_stopped(moved);
     }
 
@@ -2339,6 +2342,7 @@ mod tests {
             follows: None,
             marks: Vec::new(),
             marks_view: None,
+            agent: false,
         };
         let a = s.aggregated(Timeframe::H4).unwrap();
         let b = s.state(Timeframe::H4, 0, 0).unwrap();

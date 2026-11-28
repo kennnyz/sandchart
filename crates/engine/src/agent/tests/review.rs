@@ -397,8 +397,6 @@ async fn mark_indicators_at_a_seeked_cut_use_bars_up_to_it_only() {
     );
 }
 
-const REVIEWING: &str = "this replay is being reviewed; leave the review to use it yourself";
-
 /// The follower's state at every shown cut from `start` to the target, by bar, played at
 /// 10 bars a second from the start.
 async fn record(
@@ -555,4 +553,87 @@ async fn a_paused_review_runs_no_timer_and_reads_no_data_version() {
     sleep(Duration::from_secs(120)).await;
     assert_eq!(turns(), parked, "no timer at the end");
     assert_eq!(t.reads(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn disconnect_leaves_a_review_that_cannot_be_stepped_or_traded() {
+    let t = setup();
+    let start = t.begin().await.cut;
+    t.app.replay_follow("a").await.unwrap();
+    t.app.replay_follow_speed(Some(1)).unwrap();
+    let mut rx = t.app.follow_events();
+    t.step(3).await;
+    t.open_trade().await;
+    t.step(3).await;
+    let _run = t.follow_loop();
+    assert_eq!(next(&mut rx).await, FollowEvent::Changed);
+    assert_eq!(shown(&t, start), 1, "behind");
+
+    t.app.replay_unfollow();
+    assert_eq!(next(&mut rx).await, FollowEvent::Changed);
+    assert_eq!(
+        status(&t),
+        FollowStatus {
+            behind: 0,
+            paused: true,
+            reviewing: true,
+            at_start: false,
+            at_target: true,
+        }
+    );
+    t.assert_reviewed();
+    let cut = start + 6 * H;
+    refused(t.app.replay_step(1).await, REVIEWING);
+    refused(
+        t.app.replay_command(Command::Close { time: cut }),
+        REVIEWING,
+    );
+    refused(t.app.replay_mark(note("mine")).await, REVIEWING);
+    // It plays back like any review.
+    t.app.replay_follow_seek(start).unwrap();
+    t.app.replay_follow_pause(false).unwrap();
+    until("the review reaches its end", || status(&t).at_target).await;
+    t.assert_reviewed();
+
+    // Leaving the review keeps it the agent's: still no step and no trade of the owner's.
+    t.app.replay_unfollow();
+    assert_eq!(t.app.replay_follow_status(), None);
+    refused(t.app.replay_step(1).await, AGENTS);
+    refused(t.app.replay_command(Command::Close { time: cut }), AGENTS);
+    refused(t.app.replay_mark(note("mine")).await, AGENTS);
+    refused(t.app.replay_set_base(Timeframe::H4).await, AGENTS);
+    assert!(t.app_state().at_end);
+    // It can be reviewed again, saved and closed.
+    assert_eq!(t.app.replay_review().unwrap().cut, start);
+    assert_eq!(
+        t.app.replay_export().unwrap(),
+        t.agent.replay_export().unwrap()
+    );
+    t.app.replay_exit();
+    assert_eq!(t.app.replay_follow_status(), None);
+    refused(t.app.replay_state(TF, 0, 0), "no replay is open");
+}
+
+#[tokio::test(start_paused = true)]
+async fn export_while_seeked_back_equals_the_full_file() {
+    let t = setup();
+    let start = agent_session(&t).await;
+    let full = t.agent.replay_export().unwrap();
+    t.app.replay_follow("a").await.unwrap();
+    assert_eq!(t.app.replay_export().unwrap(), full);
+    // While following, seeked back: the whole session, not the shown cut.
+    for bar in [0, 3, 6] {
+        t.app.replay_follow_seek(start + bar * H).unwrap();
+        assert_eq!(t.app.replay_export().unwrap(), full, "bar {bar}");
+    }
+    // In the review Disconnect leaves, and in a review of the opened file.
+    t.app.replay_unfollow();
+    t.app.replay_follow_seek(start + 2 * H).unwrap();
+    assert_eq!(t.app.replay_export().unwrap(), full);
+    t.app.replay_exit();
+    t.app.replay_open(&full).unwrap();
+    t.app.replay_review().unwrap();
+    assert_eq!(t.app.replay_export().unwrap(), full);
+    t.app.replay_follow_step(true).unwrap();
+    assert_eq!(t.app.replay_export().unwrap(), full);
 }

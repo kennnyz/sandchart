@@ -25,6 +25,8 @@ const BARS: i64 = 100;
 const FIRST: i64 = 50;
 const FAILED: &str = "cannot show the agent's session: its candles differ from this cache";
 const REFUSED: &str = "this replay follows an agent's session; disconnect to use it yourself";
+const REVIEWING: &str = "this replay is being reviewed; leave the review to use it yourself";
+const AGENTS: &str = "this replay is an agent's session; start a replay of your own to trade";
 
 fn id() -> InstrumentId {
     InstrumentId {
@@ -199,6 +201,23 @@ impl Setup {
 
     fn app_state(&self) -> ReplayState {
         self.app.replay_state(TF, 0, 0).unwrap()
+    }
+
+    /// After Disconnect the app reviews the agent's session as it stood: the same state,
+    /// at its end (a review goes no further).
+    fn assert_reviewed(&self) {
+        for tf in [TF, Timeframe::H4] {
+            let app = self.app.replay_state(tf, 0, 0).unwrap();
+            assert!(app.at_end);
+            let agent = self.agent.replay_state(tf, 0, 0).unwrap();
+            assert_eq!(
+                app,
+                ReplayState {
+                    at_end: true,
+                    ..agent
+                }
+            );
+        }
     }
 
     /// Both engines show the same session, at the base and at a higher timeframe.
@@ -514,7 +533,7 @@ async fn ended_is_sent_after_a_failed_row() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn unfollow_after_a_failed_row_reads_the_dropped_candles_again() {
+async fn unfollow_after_a_failed_row_reviews_the_last_good_state() {
     let t = setup();
     t.begin().await;
     t.store(&[Candle {
@@ -527,16 +546,22 @@ async fn unfollow_after_a_failed_row_reads_the_dropped_candles_again() {
     sleep(one_check()).await;
     assert_eq!(t.app_state(), good);
 
+    // A review of the last good row: never the candles after it, never a step.
     t.app.replay_unfollow();
-    // As if it had never failed: the cached candles after the cut are there to step to.
+    let st = t.app_state();
+    assert_eq!(
+        st,
+        ReplayState {
+            at_end: true,
+            ..good
+        }
+    );
+    assert!(t.app.replay_follow_status().unwrap().reviewing);
+    refused(t.app.replay_step(1).await, REVIEWING);
+    t.app.replay_unfollow();
+    refused(t.app.replay_step(1).await, AGENTS);
     let st = t.app_state();
     assert_eq!(st.cut, cut_after(FIRST));
-    assert!(!st.at_end);
-    for _ in 0..3 {
-        t.app.replay_step(20).await.unwrap();
-    }
-    let st = t.app_state();
-    assert_eq!(st.cut, cut_after(BARS - 1));
     assert!(st.at_end);
 }
 
@@ -618,8 +643,9 @@ async fn behind_counts_the_base_bars_to_the_agents_cut_while_paced() {
     }
     assert_eq!(seen, [5, 4, 3, 2, 1, 0]);
     t.assert_same();
+    // Disconnected, it is a review at the agent's cut.
     t.app.replay_unfollow();
-    assert_eq!(behind(&t.app), None);
+    assert_eq!(behind(&t.app), Some(0));
 }
 
 /// A fresh follow shows the agent's cut at once, then plays its next steps at 5 bars a
@@ -752,8 +778,8 @@ async fn unfollow_stops_polling() {
     let reads = t.reads();
     sleep(Duration::from_secs(5)).await;
     assert_eq!(t.reads(), reads);
-    // The session stays open, at the agent's cut.
-    t.assert_same();
+    // The session stays open, at the agent's cut, in review.
+    t.assert_reviewed();
 }
 
 #[tokio::test(start_paused = true)]
@@ -809,10 +835,10 @@ async fn unfollow_jumps_to_the_agents_cut_and_export_equals_the_writers() {
         t.app.replay_export().unwrap(),
         t.agent.replay_export().unwrap()
     );
-    t.assert_same();
-    // A finished, ordinary session: steps and commands as a file's session takes them.
-    t.app.replay_step(1).await.unwrap();
-    assert_eq!(t.app_state().cut, start + 11 * H);
+    t.assert_reviewed();
+    assert_eq!(t.app_state().cut, start + 10 * H);
+    // A review of the agent's session, never one the owner steps or trades in.
+    refused(t.app.replay_step(1).await, REVIEWING);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1217,7 +1243,7 @@ mod marks {
                 }]
             )
         );
-        t.assert_same();
+        t.assert_reviewed();
         assert_eq!(
             t.app.replay_export().unwrap(),
             t.agent.replay_export().unwrap()
