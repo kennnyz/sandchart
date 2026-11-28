@@ -22,8 +22,8 @@ use sandchart_indicators::MAX_MODULE_BYTES;
 
 use crate::dto::{
     AgentSessionDto, AlertDto, AlertInputDto, CandlesDto, DayChangeDto, DrawingDto,
-    DrawingInputDto, IndicatorInfoDto, IndicatorListDto, InspectionDto, InstanceDto,
-    InstanceResultDto, InstrumentDto, InstrumentIdDto, LiveDto, PositionInputDto,
+    DrawingInputDto, FollowStatusDto, IndicatorInfoDto, IndicatorListDto, InspectionDto,
+    InstanceDto, InstanceResultDto, InstrumentDto, InstrumentIdDto, LiveDto, PositionInputDto,
     PositionOutcomeDto, ProblemDto, ReplayStateDto, connection_name, to_agent_session_dtos,
     to_candles_dto, to_day_change_dto, to_live_dto, to_replay_state_dto,
 };
@@ -509,6 +509,15 @@ pub async fn replay_unfollow(state: State<'_, AppState>) -> CmdResult<()> {
         Ok(())
     })
     .await
+}
+
+/// How far the followed session's view is behind the agent; `None` when nothing is followed.
+#[tauri::command]
+pub fn replay_follow_status(state: State<'_, AppState>) -> Option<FollowStatusDto> {
+    state
+        .engine
+        .replay_follow_behind()
+        .map(|behind| FollowStatusDto { behind })
 }
 
 /// Bars per second the followed session moves at (1, 2, 5 or 10); `None` jumps to the agent's cut.

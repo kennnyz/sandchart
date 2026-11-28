@@ -1484,6 +1484,16 @@ impl Engine {
         })
     }
 
+    /// Base bars between the shown cut of a followed session and the agent's cut it moves
+    /// toward (0 when there); `None` when no session is followed.
+    pub fn replay_follow_behind(&self) -> Option<u32> {
+        let guard = self.shared.session();
+        let s = guard.as_ref()?;
+        let f = s.follows.as_ref()?;
+        let target = revealed(s.base, &s.candles, f.cut).len();
+        Some(u32::try_from(target.saturating_sub(s.revealed_len())).unwrap_or(u32::MAX))
+    }
+
     /// Moves the shown cut of session `sid` one base bar toward the agent's, or to it with
     /// `jump`. Returns whether the shown state changed.
     pub(crate) fn follow_move(&self, sid: u64, jump: bool) -> bool {

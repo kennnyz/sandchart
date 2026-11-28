@@ -586,6 +586,30 @@ async fn shown_cut_moves_at_the_follow_speed_and_trades_appear_with_their_bar() 
 }
 
 #[tokio::test(start_paused = true)]
+async fn behind_counts_the_base_bars_to_the_agents_cut_while_paced() {
+    let t = setup();
+    t.begin().await;
+    assert_eq!(t.app.replay_follow_behind(), None);
+    t.app.replay_follow("a").await.unwrap();
+    assert_eq!(t.app.replay_follow_behind(), Some(0));
+    t.app.replay_follow_speed(Some(5)).unwrap();
+    let mut rx = t.app.follow_events();
+    let _run = t.follow_loop();
+    t.step(6).await;
+
+    // Each move of the shown cut is one bar less behind, down to 0 at the agent's cut.
+    let mut seen = Vec::new();
+    while seen.last() != Some(&0) {
+        assert_eq!(rx.recv().await.unwrap(), FollowEvent::Changed);
+        seen.push(t.app.replay_follow_behind().unwrap());
+    }
+    assert_eq!(seen, [5, 4, 3, 2, 1, 0]);
+    t.assert_same();
+    t.app.replay_unfollow();
+    assert_eq!(t.app.replay_follow_behind(), None);
+}
+
+#[tokio::test(start_paused = true)]
 async fn live_speed_jumps_to_the_agents_cut() {
     let t = setup();
     let start = t.begin().await.cut;

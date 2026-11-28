@@ -167,6 +167,7 @@ fn main() {
             commands::replay_follow,
             commands::replay_unfollow,
             commands::replay_follow_speed,
+            commands::replay_follow_status,
             commands::get_alerts,
             commands::set_alert,
             commands::rearm_alert,

@@ -743,6 +743,14 @@ pub fn to_agent_session_dtos(rows: Vec<AgentSessionRow>) -> Result<Vec<AgentSess
     Ok(out)
 }
 
+/// Where a followed session stands against the agent's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FollowStatusDto {
+    /// Base bars between the shown cut and the agent's cut; 0 when the view is there.
+    pub behind: u32,
+}
+
 /// The payload of the `agent-session` event: what the follow loop said about the followed session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -1302,6 +1310,14 @@ mod tests {
         assert_eq!(
             AgentSessionDto::try_from(row).unwrap_err(),
             DtoError::UnsafeTicks
+        );
+    }
+
+    #[test]
+    fn follow_status_json_matches_the_ui_type() {
+        assert_eq!(
+            serde_json::to_value(FollowStatusDto { behind: 26 }).unwrap(),
+            serde_json::json!({ "behind": 26 })
         );
     }
 
