@@ -1,0 +1,55 @@
+{
+  "index": [
+    {"refTicks": 6144301, "ticks": 6144301, "index": 1000000},
+    {"refTicks": 6144301, "ticks": 6205744, "index": 1010000},
+    {"refTicks": 6144301, "ticks": 0, "index": 0},
+    {"refTicks": 100, "ticks": 50, "index": 500000},
+    {"refTicks": 100, "ticks": 150, "index": 1500000},
+    {"refTicks": 3, "ticks": 1, "index": 333333},
+    {"refTicks": 3, "ticks": 2, "index": 666667},
+    {"refTicks": 2000000, "ticks": 1, "index": 1},
+    {"refTicks": 2000000, "ticks": 3, "index": 2},
+    {"refTicks": 2000000, "ticks": -1, "index": -1},
+    {"refTicks": 2000000, "ticks": -3, "index": -2}
+  ],
+  "ticks": [
+    {"refTicks": 100, "index": 1000001, "down": 100, "up": 101, "nearest": 100},
+    {"refTicks": 100, "index": 1000000, "down": 100, "up": 100, "nearest": 100},
+    {"refTicks": 100, "index": 1005000, "down": 100, "up": 101, "nearest": 101},
+    {"refTicks": 100, "index": -1005000, "down": -101, "up": -100, "nearest": -101},
+    {"refTicks": 6144301, "index": 1010000, "down": 6205744, "up": 6205745, "nearest": 6205744},
+    {"refTicks": 3, "index": 333333, "down": 0, "up": 1, "nearest": 1},
+    {"refTicks": 1000000000000, "index": 9000000000, "down": 9000000000000000, "up": 9000000000000000, "nearest": 9000000000000000}
+  ],
+  "ticksOutOfRange": [
+    {"refTicks": 1000000000000, "index": 10000000000},
+    {"refTicks": 1000000000000, "index": -10000000000}
+  ],
+  "labels": [
+    {"base": "4h", "start": 1795392000000, "openTime": 1795392000000, "label": "bar 1, Mon 00:00 UTC"},
+    {"base": "4h", "start": 1795392000000, "openTime": 1795464000000, "label": "bar 6, Mon 20:00 UTC"},
+    {"base": "4h", "start": 1795392000000, "openTime": 1795507200000, "label": "bar 9, Tue 08:00 UTC"},
+    {"base": "4h", "start": 1795392000000, "openTime": 1795838400000, "label": "bar 32, Sat 04:00 UTC"},
+    {"base": "4h", "start": 1795392000000, "openTime": 1795996800000, "label": "bar 43, Mon 00:00 UTC"},
+    {"base": "4h", "start": 1795392000000, "openTime": 1795377600000, "label": "bar 0, Sun 20:00 UTC"},
+    {"base": "4h", "start": 1795392000000, "openTime": 1795363200000, "label": "bar -1, Sun 16:00 UTC"},
+    {"base": "1h", "start": 1795611600000, "openTime": 1795622400000, "label": "bar 4, Wed 16:00 UTC"},
+    {"base": "1h", "start": 1795611600000, "openTime": 1795651200000, "label": "bar 12, Thu 00:00 UTC"},
+    {"base": "1d", "start": 1795392000000, "openTime": 1795910400000, "label": "bar 7, Sun 00:00 UTC"},
+    {"base": "1w", "start": 1795392000000, "openTime": 1796601600000, "label": "bar 3, Mon 00:00 UTC"},
+    {"base": "1M", "start": 1793491200000, "openTime": 1793491200000, "label": "bar 1, Sun 00:00 UTC"},
+    {"base": "1M", "start": 1793491200000, "openTime": 1796083200000, "label": "bar 2, Tue 00:00 UTC"},
+    {"base": "1M", "start": 1793491200000, "openTime": 1798761600000, "label": "bar 3, Fri 00:00 UTC"},
+    {"base": "1M", "start": 1793491200000, "openTime": 1801440000000, "label": "bar 4, Mon 00:00 UTC"},
+    {"base": "1M", "start": 1793491200000, "openTime": 1790812800000, "label": "bar 0, Thu 00:00 UTC"}
+  ],
+  "volume": [
+    {"mean": 1000, "v": 1370, "text": "1.37"},
+    {"mean": 1000, "v": 0, "text": "0.00"},
+    {"mean": 1000, "v": 1005, "text": "1.01"},
+    {"mean": 1000, "v": 1004, "text": "1.00"},
+    {"mean": 3, "v": 1, "text": "0.33"},
+    {"mean": 3, "v": 2, "text": "0.67"},
+    {"mean": 8, "v": 1, "text": "0.13"}
+  ]
+}
