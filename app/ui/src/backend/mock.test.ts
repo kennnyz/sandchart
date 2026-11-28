@@ -151,6 +151,21 @@ describe("mock backend", () => {
       expect(values(bb, "upper")[0]).toBeGreaterThan(values(bb, "lower")[0]!);
     });
 
+    it("draws setups as up markers at bars inside the cut", async () => {
+      const b = createMockBackend({ candles: 600, indicators: ["setups"] });
+      const page = await b.getCandles(id, "1h");
+      const [r] = await b.computeIndicators(id, "1h", page.time[100]!);
+      const d = ok(r!).series[0]!.data;
+      if (!("markers" in d)) throw new Error("not markers");
+      expect(d.markers.length).toBeGreaterThan(0);
+      for (const m of d.markers) {
+        expect(m.shape).toBe("up");
+        expect(["PB", "SW", "PB+SW"]).toContain(m.text);
+        expect(m.index).toBeGreaterThanOrEqual(0);
+        expect(m.index).toBeLessThan(page.time.length - 100);
+      }
+    });
+
     it("lists a broken module and a service error with indicatorProblems, and removes it", async () => {
       const b = createMockBackend({ candles: 300, indicatorProblems: true });
       const list = await b.listIndicators();

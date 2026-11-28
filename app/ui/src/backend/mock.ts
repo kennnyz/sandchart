@@ -14,6 +14,7 @@ import {
   type IndicatorResult,
   type InstrumentId,
   type LiveEvent,
+  type Marker,
   type ParamValue,
   type PositionBody,
   type PositionOutcome,
@@ -258,7 +259,8 @@ const meta = (
   series: SeriesSpec[],
 ): IndicatorMeta => ({ id: `builtin.${id}`, name, version: "0.2.0", description, params, series });
 
-type Compute = (p: P, bars: MockBars) => Record<string, Float64Array>;
+type Computed = Float64Array | Marker[];
+type Compute = (p: P, bars: MockBars) => Record<string, Computed>;
 
 const MOCK_BUILTINS: { meta: IndicatorMeta; compute: Compute }[] = [
   {
@@ -350,6 +352,41 @@ const MOCK_BUILTINS: { meta: IndicatorMeta; compute: Compute }[] = [
       const macd = f.map((fv, i) => fv - s[i]!);
       const signal = mockEma(macd, num(p, "signal"));
       return { macd, signal, hist: macd.map((m, i) => m - signal[i]!) };
+    },
+  },
+  {
+    meta: meta(
+      "setups",
+      "Long setups",
+      "Marks a pullback to an EMA and a sweep of the recent low",
+      [
+        intSpec("ema", "EMA period", 5, 400, 50),
+        intSpec("lookback", "Lookback bars", 3, 200, 20),
+        { id: "pullback", label: "Pullback", kind: "boolean", default: { boolean: true } },
+        { id: "sweep", label: "Sweep", kind: "boolean", default: { boolean: true } },
+      ],
+      [{ id: "setups", label: "Setups", kind: "markers", pane: "price", color: 4 }],
+    ),
+    compute(p, b) {
+      const lookback = num(p, "lookback");
+      const flag = (id: string) => {
+        const v = p.get(id)!;
+        return "boolean" in v && v.boolean;
+      };
+      const e = mockEma(b.close, num(p, "ema"));
+      const marks: Marker[] = [];
+      let aboveRun = 0; // bars in a row, up to the previous bar, that closed above a defined EMA
+      for (let i = 0; i < b.close.length; i++) {
+        const pb = flag("pullback") && aboveRun >= lookback && b.close[i]! > e[i]! && b.low[i]! <= e[i]!;
+        let sw = false;
+        if (flag("sweep") && i >= lookback) {
+          const floor = Math.min(...b.low.slice(i - lookback, i));
+          sw = b.low[i]! < floor && b.close[i]! > floor;
+        }
+        if (pb || sw) marks.push({ index: i, shape: "up", text: pb && sw ? "PB+SW" : pb ? "PB" : "SW" });
+        aboveRun = b.close[i]! > e[i]! ? aboveRun + 1 : 0;
+      }
+      return { setups: marks };
     },
   },
 ];
@@ -958,7 +995,9 @@ export function createMockBackend(opts: MockOptions): MockBackend {
           : MOCK_BUILTINS.find((b) => b.meta.id === inst.moduleId)!.compute(params, bars);
       const series = found.meta.series.map((spec) => {
         const v = all[spec.id]!;
-        const data: SeriesData = { values: v.length === 0 ? v : v.slice(from) };
+        const data: SeriesData = Array.isArray(v)
+          ? { markers: v.filter((m) => m.index >= from).map((m) => ({ ...m, index: m.index - from })) }
+          : { values: v.length === 0 ? v : v.slice(from) };
         return { id: spec.id, data };
       });
       return {
