@@ -3606,3 +3606,45 @@ async fn a_thin_zone_at_a_tiny_reference_keeps_positive_edges() {
         assert_eq!(from < to, a < b, "{got}");
     }
 }
+
+/// A module id is the owner's own data, picked by the agent from replay_indicators: one that
+/// names the pair is echoed back without the answer being withheld, so it is no test of a
+/// guess either.
+#[tokio::test]
+async fn a_module_id_naming_the_pair_gets_ordinary_answers() {
+    let wasm = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../indicators/target/wasm32-wasip2/release/testguest_markers.wasm");
+    let bytes = std::fs::read(&wasm).expect("build the test guests first (AGENTS.md)");
+    // The markers guest under an id of the same length that holds the symbol.
+    let (from, to) = (b"test.markers", b"btcusdt.mark");
+    let at = bytes.windows(from.len()).position(|w| w == from).unwrap();
+    let mut named = bytes.clone();
+    named[at..at + to.len()].copy_from_slice(to);
+    assert!(
+        named.windows(from.len()).all(|w| w != from),
+        "the id appears once"
+    );
+    let p = preset("binance/BTCUSDT", START, true, false);
+    let h = preset_harness(history(40), now_after(40), Some(p)).await;
+    h.engine.install_indicator(named).await.unwrap();
+    h.call("replay_begin", json!({})).await;
+    let list = h.call("replay_indicators", json!({})).await;
+    assert_contains(&list.to_string(), "btcusdt.mark");
+    let module = json!({ "module": "btcusdt.mark" });
+    let on = h.call("replay_indicator_on", module.clone()).await;
+    assert_eq!(on["active"][0]["module"], "btcusdt.mark");
+    h.call("replay_step", json!({ "bars": 2 })).await;
+    let st = h.call("replay_status", json!({ "lastBars": 3 })).await;
+    assert_eq!(st["activeIndicators"][0]["module"], "btcusdt.mark");
+    let ema = json!({ "module": "builtin.ema", "params": { "period": 5 } });
+    let st = h
+        .call(
+            "replay_status",
+            json!({ "lastBars": 3, "indicators": [module, ema] }),
+        )
+        .await;
+    assert_eq!(st["indicators"][0]["module"], "btcusdt.mark");
+    assert!(st["bars"][2]["ind"]["builtin.ema"]["ema"].is_f64());
+    let off = h.call("replay_indicator_off", json!({ "id": "i1" })).await;
+    assert_eq!(off, json!({ "active": [] }));
+}

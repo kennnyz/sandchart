@@ -4,9 +4,11 @@
 //! Every answer is built from the session's revealed bars: the summary, the indicator
 //! values (over the revealed base bars, also after catching up) and the drawing levels at
 //! the cut. The tools that read the whole cache do not exist here. After every change the
-//! session is published to the store, where the app can watch it. Every result passes
-//! through [`ReplayAgent::reply`], which hides the pair, times and real prices of an
-//! anonymized session from engine errors as well.
+//! session is published to the store, where the app can watch it. Every session result
+//! passes through [`ReplayAgent::reply`], which hides the pair, times and real prices of an
+//! anonymized session from engine errors as well. `replay_indicators` does not: it lists the
+//! installed modules, the owner's own data and nothing of the session, and scanning it would
+//! only withhold a module whose id happens to name the pair.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -982,15 +984,25 @@ impl ReplayAgent {
     }
 }
 
-/// A copy of an answer without what the agent wrote itself and gets back as written: the
-/// `label` of every drawing (an object under `drawing` or `drawings`) and the `path` of a
-/// saved file. Everything else, the bars' own labels too, is the server's.
+/// A copy of an answer without what the agent wrote itself or picked from the owner's own
+/// data and gets back as it was: the `label` of every drawing (an object under `drawing` or
+/// `drawings`), the `path` of a saved file, every `module` id, and the keys of the bars'
+/// `ind` (module ids for the indicators asked for; their values stay). Everything else, the
+/// bars' own labels too, is the server's.
 fn without_echoed_input(v: &Value) -> Value {
     fn strip(v: &mut Value, in_drawing: bool) {
         match v {
             Value::Object(o) => {
                 if in_drawing {
                     o.remove("label");
+                }
+                o.remove("module");
+                if let Some(ind) = o.get_mut("ind") {
+                    let values: Vec<Value> = match ind {
+                        Value::Object(m) => m.values().cloned().collect(),
+                        _ => Vec::new(),
+                    };
+                    *ind = Value::Array(values);
                 }
                 for (k, x) in o.iter_mut() {
                     strip(x, in_drawing || k == "drawing" || k == "drawings");
