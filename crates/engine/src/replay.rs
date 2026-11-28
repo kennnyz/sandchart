@@ -958,8 +958,11 @@ impl Engine {
     }
 
     /// Closed base candles after the one opening at `last`, at most `room`: the cached
-    /// ones when they follow it without a gap, else the provider's (kept in memory only).
-    /// Empty means caught up: the candle after `last` has not closed yet.
+    /// ones when they follow it without a gap, else the provider's. The provider's are
+    /// stored when they directly follow the newest cached candle of the pair (`last`), so
+    /// the cached series stays contiguous and another process can rebuild the session from
+    /// its cache; a window after a gap is kept in memory only. Empty means caught up: the
+    /// candle after `last` has not closed yet.
     async fn newer_candles(
         &self,
         inst: &Instrument,
@@ -998,6 +1001,9 @@ impl Engine {
             }
             Ok(fetched) => {
                 self.shared.note_ok();
+                if fetched.first().is_some_and(|c| c.open_time == from) {
+                    self.store_following(&inst.id, base, last, &fetched).await?;
+                }
                 Ok(fetched)
             }
             Err(e) => {
@@ -1008,6 +1014,30 @@ impl Engine {
                 )))
             }
         }
+    }
+
+    /// Stores `window`, which starts right after the candle opening at `last`, when that
+    /// candle is the newest cached one of the pair: the series then stays contiguous, as
+    /// [`Engine::load_chart`] keeps it. Checked and written in one store call.
+    async fn store_following(
+        &self,
+        id: &InstrumentId,
+        base: Timeframe,
+        last: i64,
+        window: &[Candle],
+    ) -> Result<(), EngineError> {
+        let (key, window) = (id.clone(), window.to_vec());
+        let stored = blocking(&self.shared.store, move |s| {
+            if s.newest_open_time(&key, base)? != Some(last) {
+                return Ok(false);
+            }
+            s.upsert_candles(&key, base, &window).map(|()| true)
+        })
+        .await?;
+        if stored {
+            self.shared.drop_bars(id, base);
+        }
+        Ok(())
     }
 
     /// Changes the step resolution to `base`, keeping the cut, the start and the commands

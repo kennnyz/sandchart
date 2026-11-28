@@ -92,6 +92,47 @@ impl Provider for Offline {
     }
 }
 
+/// A provider that serves `bars` as history: what the exchange has, the cache may lack.
+struct Serves {
+    bars: Vec<Candle>,
+}
+
+#[async_trait]
+impl Provider for Serves {
+    fn source(&self) -> &str {
+        "binance"
+    }
+
+    async fn instruments(&self) -> Result<Vec<Instrument>, ProviderError> {
+        Err(ProviderError::Network("not in these tests".into()))
+    }
+
+    async fn history(
+        &self,
+        _inst: &Instrument,
+        _tf: Timeframe,
+        end_before: Option<i64>,
+        limit: u16,
+    ) -> Result<Vec<Candle>, ProviderError> {
+        let end = end_before.unwrap_or(i64::MAX);
+        let before: Vec<Candle> = self
+            .bars
+            .iter()
+            .copied()
+            .filter(|c| c.open_time < end)
+            .collect();
+        Ok(before[before.len().saturating_sub(usize::from(limit))..].to_vec())
+    }
+
+    fn live(
+        &self,
+        _inst: &Instrument,
+        _tf: Timeframe,
+    ) -> BoxStream<'static, Result<LiveCandle, ProviderError>> {
+        Box::pin(futures::stream::empty())
+    }
+}
+
 struct Setup {
     /// The desktop app's engine, which follows.
     app: Arc<Engine>,
@@ -171,6 +212,11 @@ impl Setup {
 }
 
 fn setup() -> Setup {
+    setup_with(Arc::new(Offline::default()))
+}
+
+/// [`setup`] with the agent's engine on `agent_provider`.
+fn setup_with(agent_provider: Arc<dyn Provider>) -> Setup {
     let dir = tempfile::tempdir().unwrap();
     // Bar 99 has closed, bar 100 has not: the agent catches up at bar 99.
     let now = Arc::new(AtomicI64::new(cut_after(BARS - 1) + H / 2));
@@ -199,13 +245,8 @@ fn setup() -> Setup {
             .unwrap();
         store.upsert_candles(&id(), TF, &bars(0, BARS)).unwrap();
     }
-    let agent = Engine::open_secondary_with_clock(
-        dir.path(),
-        None,
-        vec![Arc::new(Offline::default()) as Arc<dyn Provider>],
-        clock,
-    )
-    .unwrap();
+    let agent =
+        Engine::open_secondary_with_clock(dir.path(), None, vec![agent_provider], clock).unwrap();
     Setup {
         app: Arc::new(app),
         agent,
@@ -340,6 +381,52 @@ async fn follow_extends_from_the_cache_when_the_agent_steps_past_loaded_candles(
     t.assert_same();
     assert_eq!(t.app_state().cut, cut_after(FIRST + 69));
     assert_eq!(t.app_provider.calls.load(Ordering::SeqCst), 0);
+}
+
+/// The newest cached open time of the pair, read as another process would.
+fn newest_cached(t: &Setup) -> Option<i64> {
+    sandchart_store::Store::open_existing(&t._dir.path().join("sandchart.db"))
+        .unwrap()
+        .newest_open_time(&id(), TF)
+        .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn bars_the_writer_loads_after_the_cache_are_stored_for_the_follower() {
+    // Bars 100 to 139 closed after the cache was filled: only the exchange has them.
+    let t = setup_with(Arc::new(Serves {
+        bars: bars(0, BARS + 40),
+    }));
+    t.now.store(cut_after(BARS + 39) + H / 2, Ordering::SeqCst);
+    t.begin().await;
+    t.app.replay_follow("a").await.unwrap();
+    let _run = t.follow_loop();
+    // A step reveals the loaded bars, then loads the newer ones for the next step.
+    t.step(49).await;
+    t.step(20).await;
+    assert_eq!(t.agent_state().cut, cut_after(FIRST + 69));
+    assert_eq!(newest_cached(&t), Some(bar(BARS + 39).open_time));
+    sleep(one_check()).await;
+    t.assert_same();
+    assert_eq!(t.app_state().cut, cut_after(FIRST + 69));
+    assert_eq!(t.app_provider.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn newer_bars_after_a_gap_are_not_stored() {
+    // The exchange lacks bar 100: the window it sends does not follow the cache.
+    let mut served = bars(0, BARS);
+    served.extend(bars(BARS + 1, BARS + 40));
+    let t = setup_with(Arc::new(Serves { bars: served }));
+    t.now.store(cut_after(BARS + 39) + H / 2, Ordering::SeqCst);
+    t.begin().await;
+    t.step(49).await;
+    t.step(10).await;
+    assert!(
+        t.agent_state().cut > cut_after(BARS),
+        "the session read the window"
+    );
+    assert_eq!(newest_cached(&t), Some(bar(BARS - 1).open_time));
 }
 
 #[tokio::test(start_paused = true)]
