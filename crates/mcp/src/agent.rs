@@ -402,6 +402,13 @@ impl ReplayAgent {
             eprintln!("sandchart-mcp: the preset session cannot start: {detail}");
             Fail::Said(format!("the preset session cannot start: {what}"))
         };
+        // Calendar-month bars show month lengths, which date an anonymized span.
+        if p.anonymize && p.base.fixed_ms().is_none() {
+            return Err(refuse(
+                "an anonymized session cannot step monthly bars",
+                MONTHLY_REFUSED.into(),
+            ));
+        }
         let base = p.base;
         let inst = self
             .charts
@@ -669,6 +676,10 @@ impl ReplayAgent {
             Some(code) => timeframe(code)?,
         };
         let anon = s.view.anon.is_some();
+        // Calendar months would date an anonymized session by their lengths.
+        if anon && tf.fixed_ms().is_none() {
+            return Err(TF_REFUSED.into());
+        }
         // A timeframe the base does not build (a lower one too): the engine's words, or one
         // fixed text when anonymized.
         let head = self
@@ -1000,6 +1011,10 @@ const ACTIVE_FAILED: &str =
 /// The last look of a timeframe: the timeframe, the index of its newest bar shown and
 /// whether that bar was still forming.
 type Look = (Timeframe, i64, bool);
+
+/// The refusal of a monthly base for an anonymized session.
+const MONTHLY_REFUSED: &str =
+    "an anonymized session cannot step monthly bars; use --no-anonymize or a shorter timeframe";
 
 /// The refusal of a timeframe that cannot be built from the session's bars, when anonymized.
 const TF_REFUSED: &str = "this timeframe cannot be built from the session's bars";

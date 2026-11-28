@@ -3348,3 +3348,37 @@ async fn a_failing_session_indicator_does_not_fail_the_status() {
         assert_eq!(st["activeIndicators"].as_array().unwrap().len(), 1);
     }
 }
+
+/// Calendar-month bars show month lengths, which with the weekdays of the labels date the
+/// span: an anonymized session neither steps nor shows them.
+#[tokio::test]
+async fn an_anonymized_session_has_no_monthly_bars() {
+    let h = harness(history(40), now_after(40)).await;
+    let e = h
+        .fail(
+            "replay_begin",
+            json!({ "symbol": "BTCUSDT", "base": "1M", "start": START }),
+        )
+        .await;
+    assert_eq!(
+        e,
+        "an anonymized session cannot step monthly bars; use --no-anonymize or a shorter timeframe"
+    );
+    h.begin(true).await;
+    let e = h.fail("replay_status", json!({ "timeframe": "1M" })).await;
+    assert_eq!(e, "this timeframe cannot be built from the session's bars");
+    h.call("replay_end", json!({})).await;
+    h.begin(false).await;
+    let st = h
+        .call("replay_status", json!({ "timeframe": "1M", "lastBars": 2 }))
+        .await;
+    assert_eq!(st["bars"].as_array().unwrap().len(), 2);
+
+    let p = Preset::parse("binance/BTCUSDT", "1M", &START.to_string(), true, false).unwrap();
+    let h = preset_harness(history(40), now_after(40), Some(p)).await;
+    let e = h.fail("replay_begin", json!({})).await;
+    assert_eq!(
+        e,
+        "the preset session cannot start: an anonymized session cannot step monthly bars"
+    );
+}
