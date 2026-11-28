@@ -328,7 +328,12 @@ fn check_refuses_a_vertical_trend_and_an_empty_zone() {
 
 #[test]
 fn check_refuses_a_bad_module_id_or_parameters() {
-    assert_refused(&["empty module id", "empty parameter name"]);
+    assert_refused(&[
+        "empty module id",
+        "empty parameter name",
+        "integer parameter above 2^53 - 1",
+        "integer parameter below -(2^53 - 1)",
+    ]);
     let on = |module: String, params: Vec<(String, ParamValue)>| Mark {
         time: 3 * H,
         body: MarkBody::IndicatorOn {

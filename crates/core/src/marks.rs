@@ -444,6 +444,10 @@ fn check_params(params: &[(String, ParamValue)]) -> Result<(), String> {
         {
             return Err(format!("parameter {name:?} is {f}, not a finite number"));
         }
+        // A JavaScript number holds it exactly, as the UI needs.
+        if let ParamValue::Int(n) = v {
+            check_int(&format!("parameter {name:?}"), *n)?;
+        }
     }
     Ok(())
 }

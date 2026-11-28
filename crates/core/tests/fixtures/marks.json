@@ -95,6 +95,8 @@
     {"name": "vertical trend", "after": 0, "next": {"kind": "draw", "time": 10800000, "id": "d1", "shape": {"shape": "trend", "a": {"t": 3600000, "p": 100}, "b": {"t": 3600000, "p": 110}, "extendRight": false}}, "error": "a trend line needs two points at different times"},
     {"name": "empty zone", "after": 0, "next": {"kind": "draw", "time": 10800000, "id": "d1", "shape": {"shape": "zone", "a": {"t": 3600000, "p": 100}, "b": {"t": 7200000, "p": 100}, "extendRight": false}}, "error": "a zone needs two different prices"},
     {"name": "empty module id", "after": 0, "next": {"kind": "indicator_on", "time": 10800000, "id": "i1", "module": "", "params": []}, "error": "an indicator module id needs 1 to 64 bytes, not 0"},
-    {"name": "empty parameter name", "after": 0, "next": {"kind": "indicator_on", "time": 10800000, "id": "i1", "module": "builtin.sma", "params": [["", 3]]}, "error": "a parameter name needs 1 to 32 bytes, not 0"}
+    {"name": "empty parameter name", "after": 0, "next": {"kind": "indicator_on", "time": 10800000, "id": "i1", "module": "builtin.sma", "params": [["", 3]]}, "error": "a parameter name needs 1 to 32 bytes, not 0"},
+    {"name": "integer parameter above 2^53 - 1", "after": 0, "next": {"kind": "indicator_on", "time": 10800000, "id": "i1", "module": "builtin.sma", "params": [["period", 9007199254740992]]}, "error": "parameter \"period\" 9007199254740992 is outside ±(2^53 - 1)"},
+    {"name": "integer parameter below -(2^53 - 1)", "after": 0, "next": {"kind": "indicator_on", "time": 10800000, "id": "i1", "module": "builtin.sma", "params": [["period", -9007199254740992]]}, "error": "parameter \"period\" -9007199254740992 is outside ±(2^53 - 1)"}
   ]
 }
