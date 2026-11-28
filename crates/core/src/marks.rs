@@ -25,6 +25,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::alert::Level;
 use crate::drawing::{Anchor, check_anchor, check_int, rescale_ticks};
 use crate::model::Candle;
 use crate::replay::closing_at;
@@ -78,6 +79,21 @@ pub enum Shape {
 }
 
 impl Shape {
+    /// The level a level or a trend line puts at each time, as alerts and touches read it;
+    /// `None` for a zone. A trend line is not extended to the left.
+    pub fn level(&self) -> Option<Level> {
+        match *self {
+            Shape::Level { p } => Some(Level::Flat { p }),
+            Shape::Trend { a, b, extend_right } => Some(Level::Line {
+                a,
+                b,
+                extend_left: false,
+                extend_right,
+            }),
+            Shape::Zone { .. } => None,
+        }
+    }
+
     /// The shape with every price expressed at `to` decimal places; `None` on overflow.
     pub(crate) fn rescaled(&self, from: u8, to: u8) -> Option<Shape> {
         let px = |v: i64| rescale_ticks(v, from, to);

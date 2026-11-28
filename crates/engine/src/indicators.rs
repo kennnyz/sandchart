@@ -943,27 +943,13 @@ impl Engine {
         compute_last(&loaded, resolved, bars, last_n).await
     }
 
-    /// Like [`Engine::compute_indicator`] over the open replay's revealed base candles only,
-    /// also once it has caught up with real time: an agent session never reads the cache,
-    /// which may hold candles after the cut. With `anon`, the module sees the candles of an
-    /// anonymized session (ADR 0009, decision 8): prices in index units at
-    /// [`INDEX_SCALE`] decimals and volumes in hundredths of the mean volume, so every value
-    /// it returns is in those terms. Bar times stay real.
-    pub async fn replay_indicator(
-        &self,
-        module_id: &str,
-        params: Vec<(String, ParamValue)>,
-        last_n: usize,
-        anon: Option<Anon>,
-    ) -> Result<(Vec<i64>, Computed), EngineError> {
-        let (loaded, resolved) = self.resolve_strict(module_id, &params).await?;
-        let bars = revealed_bars(self.shared.session_bars()?, anon).await?;
-        compute_last(&loaded, resolved, bars, last_n).await
-    }
-
-    /// [`Engine::replay_indicator`] over the open replay's revealed bars of `tf`, the base or
-    /// a timeframe that builds from it (the base candles aggregated; the last bar may be
-    /// forming). Never reads the cache, which holds the forming bar's future part.
+    /// Like [`Engine::compute_indicator`] over the open replay's revealed bars of `tf`, the
+    /// base or a timeframe that builds from it (the base candles aggregated; the last bar may
+    /// be forming), also once it has caught up with real time: an agent session never reads
+    /// the cache, which may hold candles after the cut (and the forming bar's future part).
+    /// With `anon`, the module sees the candles of an anonymized session (ADR 0009, decision
+    /// 8): prices in index units at [`INDEX_SCALE`] decimals and volumes in hundredths of the
+    /// mean volume, so every value it returns is in those terms. Bar times stay real.
     pub async fn replay_indicator_at(
         &self,
         tf: Timeframe,
@@ -1047,7 +1033,7 @@ impl Engine {
 }
 
 /// Parameters of a mark ([`sandchart_core::marks::ParamValue`]) as the indicator host takes them.
-pub(crate) fn host_params(params: &[(String, marks::ParamValue)]) -> Vec<(String, ParamValue)> {
+pub fn host_params(params: &[(String, marks::ParamValue)]) -> Vec<(String, ParamValue)> {
     params
         .iter()
         .map(|(name, v)| {

@@ -501,18 +501,11 @@ impl View {
             self.put_price(&mut p, "price", Some(a.p));
             Value::Object(p)
         };
-        let (kind, level, points) = match d.shape {
-            Shape::Level { p } => ("level", Some(Some(p)), None),
-            Shape::Trend { a, b, extend_right } => {
-                let line = Level::Line {
-                    a,
-                    b,
-                    extend_left: false,
-                    extend_right,
-                };
-                ("trend", Some(line.at(cut)), Some((a, b, extend_right)))
-            }
-            Shape::Zone { a, b, extend_right } => ("zone", None, Some((a, b, extend_right))),
+        let level = d.shape.level().map(|l| l.at(cut));
+        let (kind, points) = match d.shape {
+            Shape::Level { .. } => ("level", None),
+            Shape::Trend { a, b, extend_right } => ("trend", Some((a, b, extend_right))),
+            Shape::Zone { a, b, extend_right } => ("zone", Some((a, b, extend_right))),
         };
         m.insert("kind".into(), kind.into());
         m.insert("label".into(), json!(d.label));

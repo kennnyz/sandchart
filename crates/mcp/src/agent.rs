@@ -26,7 +26,7 @@ use sandchart_core::replay::{Command, ExitReason};
 use sandchart_core::{Anchor, JS_SAFE_MAX};
 use sandchart_core::{Instrument, Timeframe};
 use sandchart_engine::{
-    Engine, EngineError, MAX_STEP_UNTIL, PAGE, REPLAY_CONTEXT, ReplayState, Until,
+    Engine, EngineError, MAX_STEP_UNTIL, PAGE, REPLAY_CONTEXT, ReplayState, Until, host_params,
 };
 use serde_json::{Value, json};
 
@@ -811,11 +811,7 @@ impl ReplayAgent {
         i: &sandchart_core::marks::ViewIndicator,
         times: &[i64],
     ) -> Result<Vec<(String, Vec<Value>)>, Fail> {
-        let params = i
-            .params
-            .iter()
-            .map(|(k, v)| (k.clone(), host_param(v)))
-            .collect();
+        let params = host_params(&i.params);
         let (at, computed) = self
             .engine
             .replay_indicator_at(tf, &i.module, params, times.len(), s.view.anon)
@@ -1071,16 +1067,6 @@ fn zone_edges(from: &PriceInput, to: &PriceInput, a: i64, b: i64) -> Result<(i64
 
 /// The engine's own refusal of a zone without height, given before any conversion.
 const ZONE_FLAT: &str = "a zone needs two different prices";
-
-/// A mark's parameter as the indicator host takes it.
-fn host_param(v: &MarkParam) -> HostParam {
-    match v {
-        MarkParam::Int(i) => HostParam::Int(*i),
-        MarkParam::Float(f) => HostParam::Float(*f),
-        MarkParam::Bool(b) => HostParam::Boolean(*b),
-        MarkParam::Choice(c) => HostParam::Choice(c.clone()),
-    }
-}
 
 /// A checked host parameter as a mark stores it.
 fn core_param(v: HostParam) -> MarkParam {

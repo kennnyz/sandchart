@@ -833,16 +833,10 @@ impl Shared {
         s.bars(tf).map(Some)
     }
 
-    /// The revealed base candles of the open replay, also once it has caught up (when
-    /// [`Shared::replay_bars`] leaves the chart to the cache). An agent session reads these.
-    pub(crate) fn session_bars(&self) -> Result<ReplayBars, EngineError> {
-        let guard = self.session();
-        let s = guard.as_ref().ok_or_else(no_session)?;
-        s.bars(s.base)
-    }
-
-    /// [`Shared::session_bars`] at `tf`, a timeframe that builds from the base: the revealed
-    /// base candles aggregated (the last bar may be forming), never the cache.
+    /// The revealed bars of the open replay at `tf`, a timeframe that builds from the base
+    /// (the base candles aggregated; the last bar may be forming), also once it has caught up
+    /// (when [`Shared::replay_bars`] leaves the chart to the cache), never the cache. An agent
+    /// session reads these.
     pub(crate) fn session_bars_at(&self, tf: Timeframe) -> Result<ReplayBars, EngineError> {
         let guard = self.session();
         let s = guard.as_ref().ok_or_else(no_session)?;
@@ -1009,10 +1003,15 @@ impl Engine {
                 "a step reveals 1 to {MAX_STEP_UNTIL} bars, not {max_bars}"
             )));
         }
-        let (sid, pair, scale) = self.with_session(|s| match s.caught_up_at {
+        let (sid, pair, scale, base) = self.with_session(|s| match s.caught_up_at {
             _ if s.follows.is_some() => Err(following_error()),
             Some(_) => Err(caught_up_error("steps")),
-            None => Ok((s.id, s.instrument.id.clone(), s.instrument.price_scale)),
+            None => Ok((
+                s.id,
+                s.instrument.id.clone(),
+                s.instrument.price_scale,
+                s.base,
+            )),
         })?;
         let check = match until {
             None => Check::Plain,
@@ -1031,15 +1030,10 @@ impl Engine {
                 }
             }
             Some(Until::Touch { drawing }) => {
-                let target = match self.with_session(|s| Ok(s.drawing(&drawing)))? {
-                    Some(Shape::Level { p }) => Target::Line(Level::Flat { p }),
-                    Some(Shape::Trend { a, b, extend_right }) => Target::Line(Level::Line {
-                        a,
-                        b,
-                        extend_left: false,
-                        extend_right,
-                    }),
+                let shape = self.with_session(|s| Ok(s.drawing(&drawing)))?;
+                let target = match shape {
                     Some(Shape::Zone { a, b, extend_right }) => Target::Zone { a, b, extend_right },
+                    Some(line) => Target::Line(line.level().expect("a level or a trend")),
                     None => {
                         let (key, id) = (pair.clone(), drawing.clone());
                         let level = blocking(&self.shared.store, move |s| {
@@ -1118,7 +1112,7 @@ impl Engine {
                     anon,
                 } => {
                     let (_, computed) = self
-                        .replay_indicator(module, params.clone(), 1, *anon)
+                        .replay_indicator_at(base, module, params.clone(), 1, *anon)
                         .await?;
                     // Computed over this session at this cut, never over another one.
                     self.with_session(|s| match (s.id, s.cut) == (sid, cut) {

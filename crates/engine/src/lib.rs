@@ -33,7 +33,7 @@ pub use alerts::{AlertEvent, MAX_LIVE_STREAMS};
 pub use chart::ChartPage;
 pub use indicators::{
     Computed, FailedIndicator, IndicatorInfo, IndicatorList, IndicatorStats, Inspection, Instance,
-    InstanceResult, MAX_INDICATOR_BARS,
+    InstanceResult, MAX_INDICATOR_BARS, host_params,
 };
 pub use live::{ConnectionState, LiveEvent, LiveHandle};
 pub use replay::{
