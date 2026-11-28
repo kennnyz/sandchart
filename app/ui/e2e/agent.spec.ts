@@ -6,8 +6,11 @@ interface Debug {
   lastBarTime: number | null;
   marks: { drawings: string[]; notes: number; levels: { id: string; y: number }[]; labels: { id: string; x: number; y: number; w: number; h: number }[] };
   noteRowRenders: number;
+  agentAxisPrices: number[];
+  marksLegend: { left: number; top: number; right: number; bottom: number } | null;
+  priceHeight: number;
   plusButton: { x: number; y: number } | null;
-  noteMarkers: { x: number; y: number }[];
+  noteMarkers: { x: number; y: number; focused: boolean }[];
   selectedDrawing: string | null;
   plotWidth: number;
   replayHandles: { stop: { x: number; y: number }; take: { x: number; y: number } } | null;
@@ -432,7 +435,8 @@ test("the agent's level, trend and zone appear on the chart and vanish when it e
   // Not the user's drawings: on the level itself, nothing selects, deletes, undoes, drags or alerts.
   const box = (await page.getByTestId("chart").boundingBox())!;
   const { plotWidth, marks } = await dbg(page);
-  const lx = box.x + plotWidth / 3;
+  // Right of the bar it was drawn at: a level is a ray from there.
+  const lx = box.x + plotWidth - 140;
   const ly = box.y + marks.levels.find((l) => l.id === level)!.y;
   await page.mouse.click(lx, ly);
   await frames(page);
@@ -447,6 +451,11 @@ test("the agent's level, trend and zone appear on the chart and vanish when it e
   await frames(page);
   await expect(page.getByTestId("drawing-menu")).toHaveCount(0);
   await page.keyboard.press("Escape");
+  // Hovering it only says what it is: the agent's, read-only; the cursor stays the plain one.
+  await page.mouse.move(lx + 40, box.y + (await dbg(page)).marks.levels.find((l) => l.id === level)!.y);
+  await expect(page.getByTestId("marks-tip")).toHaveText("Agent's drawing · read-only · support");
+  expect(await page.locator('[data-testid="chart"] canvas').last().evaluate((el) => getComputedStyle(el).cursor)).not.toMatch(/pointer|move|grab/);
+  expect((await dbg(page)).selectedDrawing).toBeNull();
   // The "+" at the level's price offers only the user's own line, never an alert on the agent's.
   const y = box.y + (await dbg(page)).marks.levels.find((l) => l.id === level)!.y;
   await page.mouse.move(lx, y);
@@ -493,7 +502,9 @@ test("the notes list mounts at most 200 rows and draws none again when only the 
   await page.getByTestId("replay-tab-notes").click();
   const rows = page.getByTestId("replay-note-row");
   await expect(rows).toHaveCount(200);
-  await expect(rows.first()).toContainText("note 2000");
+  // A journal: the newest at the bottom, the older ones behind a row at the top.
+  await expect(rows.first()).toContainText("note 1801");
+  await expect(rows.last()).toContainText("note 2000");
   await expect(page.getByTestId("replay-notes-older")).toHaveText("1800 older notes");
   const renders = (await dbg(page)).noteRowRenders;
   // New bars, no new marks: the controller changes several times, the rows stay as they are.
@@ -572,7 +583,7 @@ test("a note in the results list puts its bar in the middle of the chart", async
   await page.getByTestId("replay-tab-notes").click();
   const rows = page.getByTestId("replay-note-row");
   await expect(rows).toHaveCount(2);
-  await expect(rows.first()).toContainText("the second note");
+  await expect(rows.first()).toContainText("the first note");
   await expect(page.getByTestId("replay-tab-notes")).toContainText("2");
   // Pan far into the past, so neither marker is in view.
   const box = (await page.getByTestId("chart").boundingBox())!;
@@ -581,10 +592,144 @@ test("a note in the results list puts its bar in the middle of the chart", async
   await page.mouse.move(box.x + 300 + 900, box.y + 200, { steps: 10 });
   await page.mouse.up();
   await expect.poll(async () => (await dbg(page)).noteMarkers.length).toBe(0);
-  await rows.last().click();
+  await rows.first().click();
   await expect.poll(async () => (await dbg(page)).noteMarkers.length).toBeGreaterThan(0);
   const { noteMarkers, plotWidth } = await dbg(page);
   expect(Math.abs(noteMarkers[0]!.x - plotWidth / 2)).toBeLessThan(20);
+  // The picked note: its row is selected and its marker highlighted, until another is picked.
+  await expect(rows.first()).toHaveAttribute("aria-selected", "true");
+  expect(noteMarkers[0]!.focused).toBe(true);
+  await rows.last().click();
+  await expect(rows.first()).toHaveAttribute("aria-selected", "false");
+  await expect(rows.last()).toHaveAttribute("aria-selected", "true");
+});
+
+test("a long note reads in full in the list and on the marker, and in three lines under the chart", async ({ page }) => {
+  await openChart(page);
+  await watch(page);
+  await page.getByTestId("replay-follow-speed").click();
+  await page.getByTestId("replay-follow-speed-menu").getByRole("menuitemradio", { name: "Live" }).click();
+  const long = `${"The higher timeframe is still ranging and the level held twice; ".repeat(7)}END`;
+  await agent(page, "note", "an earlier note on the same bar");
+  await agent(page, "note", long);
+  const line = page.getByTestId("replay-note");
+  await expect(line).toHaveAttribute("title", long);
+  // Three lines at most, whatever the length.
+  const h = (await line.locator(".replay-note-clamp").boundingBox())!.height;
+  expect(h).toBeLessThanOrEqual(3 * 16 + 1);
+  expect(h).toBeGreaterThan(2 * 16);
+  // The list holds the whole text.
+  await page.getByTestId("replay-tab-notes").click();
+  const cell = page.getByTestId("replay-note-row").last().locator(".replay-note-cell");
+  await expect(cell).toHaveText(long);
+  const cellBox = (await cell.boundingBox())!;
+  expect(cellBox.height).toBeGreaterThan(40);
+  // The marker's tooltip lists both notes of the bar, oldest first, with their whole text.
+  const box = (await page.getByTestId("chart").boundingBox())!;
+  const mk = (await dbg(page)).noteMarkers.at(-1)!;
+  await page.mouse.move(box.x + mk.x, box.y + mk.y);
+  const tip = page.getByTestId("marks-tip");
+  await expect(tip).toHaveAttribute("data-kind", "notes");
+  await expect(tip.getByTestId("marks-tip-note")).toHaveCount(2);
+  await expect(tip.getByTestId("marks-tip-note").first()).toContainText("an earlier note on the same bar");
+  await expect(tip.getByTestId("marks-tip-note").last()).toContainText("END");
+  expect((await tip.boundingBox())!.width).toBeLessThanOrEqual(362);
+});
+
+test("a level starts at the bar the agent drew it at, and its price shows on the axis", async ({ page }) => {
+  await openChart(page);
+  const first = await watch(page);
+  await page.getByTestId("replay-follow-speed").click();
+  await page.getByTestId("replay-follow-speed-menu").getByRole("menuitemradio", { name: "Live" }).click();
+  await agent(page, "step", 10);
+  await expect.poll(() => lastBar(page)).toBe(first + 10 * H);
+  const p = await closeTicks(page);
+  await agent(page, "draw", { shape: "level", p }, "support");
+  await expect.poll(async () => (await dbg(page)).marks.drawings).toEqual(["d1"]);
+  const box = (await page.getByTestId("chart").boundingBox())!;
+  const y = (await dbg(page)).marks.levels[0]!.y;
+  const { plotWidth } = await dbg(page);
+  // Left of its bar there is no line to hover; on it, the read-only hint.
+  await page.mouse.move(box.x + 20, box.y + y);
+  await frames(page);
+  await expect(page.getByTestId("marks-tip")).toHaveCount(0);
+  await page.mouse.move(box.x + plotWidth - 120, box.y + y);
+  await expect(page.getByTestId("marks-tip")).toHaveText("Agent's drawing · read-only · support");
+  // Its price is tagged on the price axis.
+  const priceAxis = page.locator('[data-testid="chart"]');
+  await expect(priceAxis).toBeVisible();
+  expect((await dbg(page)).agentAxisPrices).toEqual([p]);
+});
+
+test("the notes list follows new notes at its end and stays put when scrolled back", async ({ page }) => {
+  await openChart(page);
+  await watch(page);
+  await page.getByTestId("replay-follow-speed").click();
+  await page.getByTestId("replay-follow-speed-menu").getByRole("menuitemradio", { name: "Live" }).click();
+  const many = (from: number, to: number) =>
+    page.evaluate(
+      ([a, b]) => {
+        const ag = (window as unknown as { __sandchartMock: { agent: { note(t: string): void } } }).__sandchartMock.agent;
+        for (let i = a!; i <= b!; i++) ag.note(`note ${i}`);
+      },
+      [from, to],
+    );
+  await many(1, 30);
+  await page.getByTestId("replay-tab-notes").click();
+  const list = page.getByTestId("replay-notes");
+  const atEnd = () => list.evaluate((el) => el.scrollTop + el.clientHeight >= el.scrollHeight - 4);
+  await expect.poll(atEnd).toBe(true);
+  await many(31, 32);
+  await expect(page.getByTestId("replay-note-row").last()).toContainText("note 32");
+  await expect.poll(atEnd).toBe(true);
+  await expect(page.getByTestId("replay-notes-new")).toHaveCount(0);
+  // Scrolled back: it stays, and a row offers the new notes.
+  await list.evaluate((el) => (el.scrollTop = 0));
+  await list.dispatchEvent("scroll");
+  await many(33, 33);
+  await expect(page.getByTestId("replay-notes-new")).toHaveText("New notes ↓");
+  expect(await list.evaluate((el) => el.scrollTop)).toBe(0);
+  await page.getByTestId("replay-notes-new").click();
+  await expect.poll(atEnd).toBe(true);
+  await expect(page.getByTestId("replay-notes-new")).toHaveCount(0);
+});
+
+test("Hide all drawings hides the agent's too, but not its notes", async ({ page }) => {
+  await openChart(page);
+  await watch(page);
+  await page.getByTestId("replay-follow-speed").click();
+  await page.getByTestId("replay-follow-speed-menu").getByRole("menuitemradio", { name: "Live" }).click();
+  await agent(page, "draw", { shape: "level", p: await closeTicks(page) }, "support");
+  await agent(page, "note", "still here");
+  await expect.poll(async () => (await dbg(page)).marks.drawings).toEqual(["d1"]);
+  await page.getByTestId("tool-hide-all").click();
+  await page.getByTestId("visibility-menu-toggle").click();
+  await expect.poll(async () => (await dbg(page)).marks.drawings).toEqual([]);
+  expect((await dbg(page)).marks.notes).toBe(1);
+  await expect(page.getByTestId("replay-note")).toBeVisible();
+  await page.getByTestId("tool-hide-all").click();
+  await page.getByTestId("visibility-menu-toggle").click();
+  await expect.poll(async () => (await dbg(page)).marks.drawings).toEqual(["d1"]);
+});
+
+test("label pills keep clear of the legend with an indicator in its own pane", async ({ page }) => {
+  await page.goto("/?mockLatency=5&mockIndicators=rsi");
+  await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
+  const first = await watch(page);
+  await page.getByTestId("replay-follow-speed").click();
+  await page.getByTestId("replay-follow-speed-menu").getByRole("menuitemradio", { name: "Live" }).click();
+  await agent(page, "step", 4);
+  await expect.poll(() => lastBar(page)).toBe(first + 4 * H);
+  // A zone whose top-left label would sit in the legend: it moves below the legend's box.
+  const p = await closeTicks(page);
+  await agent(page, "draw", { shape: "zone", a: { t: first - 60 * H, p: p * 2 }, b: { t: first - 50 * H, p: p - 20_000 }, extendRight: false }, "demand");
+  await expect.poll(async () => (await dbg(page)).marks.labels.length).toBe(1);
+  const legend = (await page.getByTestId("legend").boundingBox())!;
+  const chart = (await page.getByTestId("chart").boundingBox())!;
+  const label = (await dbg(page)).marks.labels[0]!;
+  expect(chart.y + label.y).toBeGreaterThanOrEqual(legend.y + legend.height);
+  // The own pane's legend is not part of it: the price plot's legend stays at the top.
+  expect((await dbg(page)).marksLegend!.bottom).toBeLessThan((await dbg(page)).priceHeight);
 });
 
 test("a saved file with marks opens with them", async ({ page }) => {

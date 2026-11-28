@@ -500,8 +500,9 @@ export interface Backend {
   /** The agents' replay sessions, the active ones first. */
   agentSessions(): Promise<AgentSession[]>;
   /**
-   * Follows agent session `id` read-only (replacing any open replay), at speed Live; resolves to the
-   * state of its base with every revealed bar. Steps, commands and re-bases are refused while following.
+   * Follows agent session `id` read-only (replacing any open replay): it shows the agent's cut, then
+   * moves at 5 bars per second toward newer ones. Resolves to the state of its base with every
+   * revealed bar. Steps, commands and re-bases are refused while following.
    */
   replayFollow(id: string): Promise<ReplayState>;
   /** Stops following; the session stays open as an ordinary finished replay. */

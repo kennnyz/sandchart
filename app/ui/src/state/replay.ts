@@ -259,7 +259,12 @@ export class ReplayController {
   /** What the session's marks leave on the chart at the shown cut (drawings, notes, indicators); null before the first read. */
   marks: MarksView | null = null;
   /** Which list the results panel shows. */
-  resultsTab: "trades" | "notes" = "trades";
+  resultsTab: "trades" | "notes" | null = null;
+  /**
+   * The note picked in the notes list (its time): the chart highlights its marker and bar until
+   * another is picked or the list closes. A later "seek to this note" can start from it.
+   */
+  focusedNote: number | null = null;
   /** `marksVersion` of `marks`, and of the newest state: they differ until `replayMarks` is read again. */
   private marksHeld: string | null = null;
   private marksWanted: string | null = null;
@@ -739,7 +744,10 @@ export class ReplayController {
     this.marks = marks;
     // The version read with the view: the bars may have moved on since the state that asked.
     this.marksHeld = version;
-    if (marks.notes.length === 0) this.resultsTab = "trades";
+    if (marks.notes.length === 0) {
+      this.resultsTab = null;
+      this.focusedNote = null;
+    }
     this.changed();
   }
 
@@ -757,12 +765,29 @@ export class ReplayController {
     return this.following !== null && this.behind === 0 && st !== "ended" && st !== "failed";
   }
 
+  /** The list the results panel shows: the one picked, else Notes while there are notes and no trades yet. */
+  get shownTab(): "trades" | "notes" {
+    if (!this.marks?.notes.length) return "trades";
+    return this.resultsTab ?? (this.view?.trades.length ? "trades" : "notes");
+  }
+
   setResultsTab(tab: "trades" | "notes"): void {
     if (tab === "notes" && !this.marks?.notes.length) return;
+    // Leaving the notes lets go of the picked one.
+    if (tab === "trades") this.focusedNote = null;
     this.set({ resultsTab: tab });
   }
 
+  /** Picks a note of the list (its time), or none; the chart shows where it is. */
+  focusNote(time: number | null): void {
+    if (this.focusedNote === time) return;
+    this.focusedNote = time;
+    this.changed();
+  }
+
   toggleResults(): void {
+    // Folding the panel closes the list, and lets go of the picked note.
+    if (!this.resultsCollapsed) this.focusedNote = null;
     this.set({ resultsCollapsed: !this.resultsCollapsed });
     try {
       this.storage.setItem(RESULTS_COLLAPSED_KEY, this.resultsCollapsed ? "1" : "0");
@@ -847,7 +872,8 @@ export class ReplayController {
       // Another session: none of the old marks may show, not even until the new ones are read.
       this.marks = null;
       this.marksHeld = null;
-      this.resultsTab = "trades";
+      this.resultsTab = null;
+      this.focusedNote = null;
       this.show(st);
       this.markSaved();
       this.switchTo?.(st.instrument.id, st.tf);
@@ -902,7 +928,8 @@ export class ReplayController {
     this.marks = null;
     this.marksHeld = null;
     this.marksWanted = null;
-    this.resultsTab = "trades";
+    this.resultsTab = null;
+    this.focusedNote = null;
     this.notice = null;
     this.behind = 0;
     this.revertTf = null;

@@ -395,40 +395,71 @@ select:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* The newest note of a replay's marks, one line between the chart and the replay bar. */
+/* The newest note of a replay's marks between the chart and the replay bar: up to three lines. */
 .replay-note {
   flex: none;
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  height: 24px;
-  padding: 0 14px;
+  padding: 4px 14px;
   border-top: 1px solid var(--line);
   background: var(--panel);
   font-size: 12px;
-  white-space: nowrap;
+  line-height: 16px;
+}
+.replay-note-clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
   overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 .replay-note-time,
 .replay-note-sep {
-  flex: none;
   color: var(--muted);
+  white-space: nowrap;
 }
 .replay-note-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
   color: var(--fg);
+}
+/* What of the agent's marks is under the pointer: all notes of a bar, or a drawing's read-only hint. */
+.marks-tip {
+  position: absolute;
+  z-index: 20;
+  max-width: 360px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+.marks-tip-note + .marks-tip-note {
+  margin-top: 6px;
+}
+.marks-tip-time,
+.marks-tip-label {
+  color: var(--muted);
+}
+.marks-tip-time {
+  display: block;
 }
 /* The agent's indicators in the legend: a tag, no actions. */
 .ind-agent {
   color: var(--fg);
 }
-/* Trades | Notes in the results header. */
+/* Trades | Notes, set off from the statistics by a rule, so "Trades" does not read twice. */
 .replay-tabs {
   display: flex;
   gap: 2px;
   margin-left: 8px;
+  padding-right: 10px;
+  margin-right: 6px;
+  border-right: 1px solid var(--line);
 }
 .replay-tab {
   white-space: nowrap;
@@ -443,9 +474,34 @@ select:focus-visible {
 .replay-note-row:hover {
   background: var(--fg-5);
 }
-.replay-note-cell {
-  white-space: normal;
+/* The notes list: every row as tall as its whole text, the list up to 40% of the window. */
+.replay-trades.replay-notes {
+  height: auto;
+  min-height: 120px;
+  max-height: 40vh;
+}
+.replay-trades .replay-note-row td {
+  height: auto;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  vertical-align: top;
+}
+.replay-trades td.replay-note-cell {
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
+  text-overflow: clip;
+}
+.replay-note-row[aria-selected="true"] {
+  background: var(--fg-8);
+}
+/* "New notes" while the list is scrolled back: stays at the bottom of the list's box. */
+.replay-notes-new {
+  position: sticky;
+  bottom: 4px;
+  display: block;
+  margin: 4px auto;
+  border: 1px solid var(--line);
+  background: var(--panel);
 }
 /* News, not trouble (an agent finished its session). */
 .banner.info {
@@ -1398,7 +1454,6 @@ button:disabled {
   text-align: center;
   white-space: nowrap;
 }
-/* How far the watch is behind the agent: room for "−9999 бар." whatever it says. */
 /* Room for "waiting for the agent" / "−9999 бар." whatever it says; narrower in a narrow bar. */
 .replay-behind {
   flex: none;

@@ -1304,15 +1304,18 @@ describe("a replay's marks", () => {
   it("switches the results between trades and notes only when there are notes", async () => {
     const { backend, c } = await watching();
     c.setResultsTab("notes");
-    expect(c.resultsTab).toBe("trades");
+    expect(c.shownTab).toBe("trades");
     backend.agent.note("why I wait");
     await vi.waitFor(() => expect(c.marks?.notes).toHaveLength(1));
+    c.setResultsTab("trades");
+    expect(c.shownTab).toBe("trades");
     c.setResultsTab("notes");
-    expect(c.resultsTab).toBe("notes");
+    expect(c.shownTab).toBe("notes");
     await c.disconnect();
     await c.requestExit();
     expect(c.marks).toBeNull();
-    expect(c.resultsTab).toBe("trades");
+    expect(c.resultsTab).toBeNull();
+    expect(c.shownTab).toBe("trades");
   });
 
   it("says it is waiting for the agent only when it shows everything and the agent goes on", async () => {
@@ -1397,5 +1400,54 @@ describe("a replay's marks across sessions", () => {
     expect(shownMarks).toBeNull();
     expect(c.marks).toEqual({ drawings: [], notes: [], indicators: [] });
     expect(c.noteLine).toBeNull();
+  });
+});
+
+describe("the results panel with an agent's notes", () => {
+  async function watched() {
+    const backend = createMockBackend({ candles: 2000 });
+    const c = new ReplayController(backend, () => undefined);
+    backend.onAgentSession((e) => c.agentEvent(e));
+    const id = backend.agent.begin({ back: 300 });
+    c.pick();
+    await c.follow(id);
+    await c.setFollowSpeed(null);
+    return { backend, c };
+  }
+
+  it("opens on Notes while there are notes and no trades, on Trades once there is a trade, and keeps a pick", async () => {
+    const { backend, c } = await watched();
+    expect(c.shownTab).toBe("trades");
+    backend.agent.note("why I wait");
+    await vi.waitFor(() => expect(c.marks?.notes).toHaveLength(1));
+    expect(c.shownTab).toBe("notes");
+    const close = c.view!.close;
+    backend.agent.open("long", close - 100, close + 100_000);
+    backend.agent.step(1);
+    backend.agent.close();
+    await vi.waitFor(() => expect(c.view!.trades).toHaveLength(1));
+    expect(c.shownTab).toBe("trades");
+    c.setResultsTab("notes");
+    expect(c.shownTab).toBe("notes");
+  });
+
+  it("holds the picked note until another is picked, the list is left or the panel folds", async () => {
+    const { backend, c } = await watched();
+    backend.agent.note("first");
+    backend.agent.step(1);
+    backend.agent.note("second");
+    await vi.waitFor(() => expect(c.marks?.notes).toHaveLength(2));
+    const [a, b] = c.marks!.notes;
+    c.focusNote(a!.time);
+    expect(c.focusedNote).toBe(a!.time);
+    c.focusNote(b!.time);
+    expect(c.focusedNote).toBe(b!.time);
+    c.setResultsTab("trades");
+    expect(c.focusedNote).toBeNull();
+    c.setResultsTab("notes");
+    c.focusNote(a!.time);
+    if (c.resultsCollapsed) c.toggleResults();
+    c.toggleResults();
+    expect(c.focusedNote).toBeNull();
   });
 });

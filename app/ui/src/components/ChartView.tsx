@@ -8,6 +8,7 @@ import { HorizontalLevelIcon } from "../icons";
 import type { PriceScaleMode } from "../chart/scale";
 import type { ChartTheme } from "../chart/theme";
 import { t, useLanguage } from "../i18n";
+import { clip, type MarksHover } from "../chart/marks";
 import { agentStatusText, altShortcutLabel, bannerText, deleteKeyLabel, enterKeyLabel, sourceName } from "../labels";
 import { ChartSession, type SessionState } from "../state/chartSession";
 import { alertKey } from "../chart/drawings/keys";
@@ -61,23 +62,52 @@ export function Loading({ symbol, tf, source }: { symbol: string; tf: string; so
   );
 }
 
-/** The chart column: banner, canvas with legend and states; a `ChartSession` feeds it. */
-/** The legend box the marks' labels keep out of is rounded up to this many CSS px. */
+/** The legend box the marks keep out of is rounded up to this many CSS px. */
 const AVOID_STEP = 40;
+/** A note in the marker tooltip is cut after this many characters. */
+const TOOLTIP_NOTE_CHARS = 600;
 
-/** The newest note at or before the shown cut, one line under the chart; the whole text in its tooltip. */
+/**
+ * The newest note at or before the shown cut, under the chart: up to three lines, then "…"; the
+ * whole text in its tooltip. Its height changes only when its line count does.
+ */
 function NoteLine({ note }: { note: MarkNote }) {
   return (
     <div className="replay-note" data-testid="replay-note" data-time={note.time} title={note.text}>
-      <span className="replay-note-time mono">{fillTime(note.time)}</span>
-      <span className="replay-note-sep">·</span>
-      <span className="replay-note-text" dir="auto">
-        {note.text}
-      </span>
+      <div className="replay-note-clamp">
+        <span className="replay-note-time mono">{fillTime(note.time)}</span>
+        <span className="replay-note-sep"> · </span>
+        <span className="replay-note-text" dir="auto">
+          {note.text}
+        </span>
+      </div>
     </div>
   );
 }
 
+/** What of the agent's marks is under the pointer: every note of that bar (oldest first), or a drawing's read-only hint. */
+function MarksTip({ hover, width }: { hover: MarksHover; width: number }) {
+  const left = Math.max(4, Math.min(hover.x + 12, width - 368));
+  return (
+    <div className="marks-tip" data-testid="marks-tip" data-kind={hover.kind} style={{ left, top: hover.y + 12 }} role="tooltip">
+      {hover.kind === "notes" ? (
+        hover.notes.map((n, i) => (
+          <div key={i} className="marks-tip-note" data-testid="marks-tip-note">
+            <span className="mono marks-tip-time">{fillTime(n.time)}</span>
+            <span dir="auto">{clip(n.text, TOOLTIP_NOTE_CHARS)}</span>
+          </div>
+        ))
+      ) : (
+        <div data-testid="marks-tip-drawing">
+          {t("agent.drawing")}
+          {hover.label ? <span className="marks-tip-label"> · {hover.label}</span> : null}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The chart column: banner, canvas with legend and states; a `ChartSession` feeds it. */
 export function ChartView({ backend, id, tf, theme, priceMode, connection, indicators, drawings, replay, alerts }: ChartViewProps) {
   const lang = useLanguage();
   const hostRef = useRef<HTMLDivElement>(null);
@@ -202,23 +232,25 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
   // The replay's marks: the agent's drawings and notes on the chart, its indicators next to the user's.
   const marks = rp.phase === "on" ? rp.marks : null;
   useEffect(() => {
-    chart?.setMarks(marks ? { drawings: marks.drawings, notes: marks.notes } : null);
-  }, [chart, marks]);
+    chart?.setMarks(marks ? { drawings: marks.drawings, notes: marks.notes, focus: rp.focusedNote } : null);
+  }, [chart, marks, rp.focusedNote]);
   useEffect(() => {
     ind.setAgent(marks?.indicators ?? []);
   }, [ind, marks]);
-  // The marks' label pills keep out of the legend's box: measured after every render while there are marks.
+  // The marks keep out of the legend's box (lines are not drawn in it, labels move below it): measured
+  // after every render while there are agent drawings. Only the price plot's legend counts; an
+  // indicator in its own pane has its legend there.
   useLayoutEffect(() => {
     const host = hostRef.current;
     if (!chart || !host) return;
     // Only labels need it; and with none, no layout read on every render (a crosshair move).
-    if (!marks?.drawings.some((d) => d.label)) {
-      chart.setMarksAvoid(null);
+    if (!marks?.drawings.length) {
+      chart.setMarksLegend(null);
       return;
     }
     const base = host.getBoundingClientRect();
     let box: { left: number; top: number; right: number; bottom: number } | null = null;
-    for (const el of host.querySelectorAll<HTMLElement>('[data-testid="legend"], .ind-legend')) {
+    for (const el of host.querySelectorAll<HTMLElement>('[data-testid="legend"], .ind-legend[data-pane="price"]')) {
       const r = el.getBoundingClientRect();
       if (r.width === 0 || r.height === 0) continue;
       const b = { left: r.left - base.left, top: r.top - base.top, right: r.right - base.left, bottom: r.bottom - base.top };
@@ -229,7 +261,7 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
     // Rounded up to coarse steps: the legend's width moves with the values under the crosshair, and
     // a new box repaints the base layer.
     const up = (v: number) => Math.ceil(v / AVOID_STEP) * AVOID_STEP;
-    chart.setMarksAvoid(box && { left: 0, top: 0, right: up(box.right), bottom: up(box.bottom) });
+    chart.setMarksLegend(box && { left: 0, top: 0, right: up(box.right), bottom: up(box.bottom) });
   });
   useEffect(() => {
     chart?.setReplay(
@@ -252,7 +284,20 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
     return () => chart.onReplayEdit(null);
   }, [chart, rp]);
   // Stable, so the notes list's rows do not render again with every change of the replay.
-  const showNote = useCallback((time: number) => chart?.showTime(time - 1), [chart]);
+  const showNote = useCallback(
+    (time: number) => {
+      rp.focusNote(time);
+      chart?.showTime(time - 1);
+    },
+    [chart, rp],
+  );
+  // What of the agent's marks is under the pointer, for a tooltip (display only: nothing selects).
+  const [marksHover, setMarksHover] = useState<MarksHover | null>(null);
+  useEffect(() => {
+    if (!chart) return;
+    chart.onMarksHover(setMarksHover);
+    return () => chart.onMarksHover(null);
+  }, [chart]);
   const answerStopWatching = useCallback((yes: boolean) => (yes ? void rp.confirm() : rp.cancelConfirm()), [rp]);
   const pickByDate = useCallback(
     (time: number) => {
@@ -697,6 +742,7 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
             {t("drawings.selected", { n: drawings.state.selectionCount })}
           </div>
         )}
+        {marksHover && <MarksTip hover={marksHover} width={hostWidth} />}
         {loading && <Loading symbol={symbol} tf={tfLabel(tf)} source={sourceLabel} />}
       </div>
       {replayView && rp.noteLine && <NoteLine note={rp.noteLine} />}

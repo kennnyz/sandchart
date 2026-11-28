@@ -5,7 +5,7 @@ import type { ToolDef } from "../registry";
 
 type Trend = Extract<DrawingBody, { kind: "trend" }>;
 
-interface TrendGeom {
+export interface TrendGeom {
   ax: number;
   ay: number;
   bx: number;

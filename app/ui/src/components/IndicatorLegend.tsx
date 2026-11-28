@@ -143,7 +143,7 @@ export function IndicatorLegend(props: IndicatorLegendProps) {
   return (
     <>
       {(priceRows.length > 0 || error !== null) && (
-        <div className="ind-legend" style={{ top: PRICE_ROWS_TOP }}>
+        <div className="ind-legend" data-pane="price" style={{ top: PRICE_ROWS_TOP }}>
           {priceRows.map((inst) => (
             <Row key={inst.instance} {...props} inst={inst} action={action} />
           ))}
@@ -158,7 +158,7 @@ export function IndicatorLegend(props: IndicatorLegendProps) {
         const pane = paneOf.get(inst.instance);
         if (pane === undefined) return null;
         return (
-          <div key={inst.instance} className="ind-legend" style={{ top: panes[pane]!.top + PANE_ROWS_INSET }}>
+          <div key={inst.instance} className="ind-legend" data-pane="own" style={{ top: panes[pane]!.top + PANE_ROWS_INSET }}>
             <Row {...props} inst={inst} action={action} />
           </div>
         );

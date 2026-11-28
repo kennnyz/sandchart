@@ -19,7 +19,8 @@ import { alignOffset, hasOwnPane, layoutPanes, overlayRange, paneRange, seriesVa
 import { draw, drawingTag, drawOverlay, plotSize, priceAxisWidth, RenderBuffers, type Crosshair, type FrameInput, type Series } from "./render";
 import { onPlus, paintPlus, plusX } from "./plus";
 import type { IndicatorFrame } from "./renderIndicators";
-import { MarksLayer, type ChartMarks } from "./marks";
+import { recordPills } from "./drawings/label";
+import { AGENT_SLOT, MarksLayer, type ChartMarks, type MarksHover } from "./marks";
 import { drawingCut, ReplayLayer, snapStart, type Level, type ReplayMarks } from "./replay";
 import { autoscale, PriceScale, type PriceScaleMode } from "./scale";
 import { AXIS_FONT, PRICE_AXIS_WIDTH, type ChartTheme } from "./theme";
@@ -178,6 +179,8 @@ export class Chart {
   private readonly replay = new ReplayLayer();
   /** A replay's marks (the agent's drawings and notes): painted only, never input. */
   private readonly marks = new MarksLayer();
+  private marksHoverCb: ((h: MarksHover | null) => void) | null = null;
+  private marksHoverKey = "";
   private replayOn = false;
   private replayEditCb: ((stop: number, take: number) => void) | null = null;
   /** While a replay start is picked: called with the open time of the clicked bar. */
@@ -503,6 +506,9 @@ export class Chart {
 
   setDrawingsHidden(on: boolean): void {
     this.drawings.setHiddenAll(on);
+    // The agent's drawings too (its notes stay).
+    this.marks.setHidden(on);
+    this.invalidate();
   }
 
   /** Undo, redo, delete the selection, cancel, arm the ruler, or edit the text of the selection; false when there was nothing to do. */
@@ -577,9 +583,21 @@ export class Chart {
     this.invalidate();
   }
 
-  /** The HTML legend's box over the plot (CSS px): the marks' label pills keep out of it. */
-  setMarksAvoid(b: Box | null): void {
-    if (this.marks.setAvoid(b)) this.invalidate();
+  /** The HTML legend's box over the plot (CSS px): the marks are not drawn in it and their labels keep out of it. */
+  setMarksLegend(b: Box | null): void {
+    if (this.marks.setLegend(b)) this.invalidate();
+  }
+
+  /** Called with what of the marks is under the pointer (for a tooltip), and null when nothing is; display only. */
+  onMarksHover(cb: ((h: MarksHover | null) => void) | null): void {
+    this.marksHoverCb = cb;
+  }
+
+  private reportMarksHover(h: MarksHover | null): void {
+    const key = h === null ? "" : h.kind === "notes" ? `n${h.x},${h.y},${h.notes.length}` : `d${h.label ?? ""}`;
+    if (key === this.marksHoverKey) return;
+    this.marksHoverKey = key;
+    this.marksHoverCb?.(h);
   }
 
   /** Puts the bar holding `t` in the middle of the plot (a note picked in the results). */
@@ -667,6 +685,7 @@ export class Chart {
     this.lastFrame = null;
     this.needOlderCb = null;
     this.crosshairCb = null;
+    this.marksHoverCb = null;
     this.drawingCommitCb = null;
     this.drawingToolCb = null;
     this.drawingTextCb = null;
@@ -908,7 +927,21 @@ export class Chart {
       drawingTag(this.ctx, f, this.buffers, p, color),
     );
     this.marks.paintBase(this.ctx, coords, this.dpr, this.theme);
+    // The replay's labels (cut tag, trade labels) are recorded, so the marks' labels keep clear of them.
+    const taken: Box[] = [];
+    recordPills(taken);
     this.replay.paintBase(this.ctx, coords, this.dpr, this.theme);
+    recordPills(null);
+    this.marks.paintLabels(this.ctx, coords, this.dpr, this.theme, taken);
+    const agentColor = this.theme.indicatorPalette[AGENT_SLOT] ?? this.theme.fg;
+    const agentPrices = this.marks.axisPrices();
+    for (const p of agentPrices) drawingTag(this.ctx, f, this.buffers, p, agentColor);
+    const dbgMarks = chartDebug();
+    if (dbgMarks) {
+      dbgMarks.agentAxisPrices = agentPrices;
+      dbgMarks.marksLegend = this.marks.legendBox();
+      dbgMarks.priceHeight = coords.priceH;
+    }
     for (const p of this.replay.axisPrices()) drawingTag(this.ctx, f, this.buffers, p, this.theme.muted);
     this.lastFrame = f;
     const debug = chartDebug();
@@ -941,10 +974,10 @@ export class Chart {
     }
     const dbg = chartDebug();
     if (dbg) dbg.crosshair = inPlot ? { x: ch.x, y: ch.y } : null;
+    this.reportMarksHover(inPlot && m ? this.marks.hoverAt(m.x, m.y) : null);
     const octx = this.octx;
     drawOverlay(f, octx, inPlot ? ch : null, this.buffers, () => {
       this.drawings.paintOverlay(octx, this.dpr, this.theme, (p, color) => drawingTag(octx, f, this.buffers, p, color));
-      this.marks.paintOverlay(octx, inPlot ? m : null, plotW, this.dpr, this.theme);
       if (this.pickCb && inPlot && this.crosshairIndex !== null) {
         const x = indexToX(this.view, this.crosshairIndex, plotW);
         this.replay.paintPick(octx, x, plotW, plotH, this.dpr, this.theme);
