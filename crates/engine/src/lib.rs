@@ -37,7 +37,8 @@ pub use indicators::{
 };
 pub use live::{ConnectionState, LiveEvent, LiveHandle};
 pub use replay::{
-    Candidate, MAX_STEP_UNTIL, Mark, REPLAY_CONTEXT, ReplayState, StepOutcome, Stopped, Until,
+    Candidate, FollowStatus, MAX_STEP_UNTIL, Mark, REPLAY_CONTEXT, ReplayState, StepOutcome,
+    Stopped, Until,
 };
 pub use sandchart_store::AgentSessionRow;
 

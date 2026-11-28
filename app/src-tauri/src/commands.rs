@@ -542,8 +542,9 @@ pub async fn replay_unfollow(state: State<'_, AppState>) -> CmdResult<()> {
 pub fn replay_follow_status(state: State<'_, AppState>) -> Option<FollowStatusDto> {
     state
         .engine
-        .replay_follow_behind()
-        .map(|behind| FollowStatusDto { behind })
+        .replay_follow_status()
+        // reworked by the UI task
+        .map(|st| FollowStatusDto { behind: st.behind })
 }
 
 /// Bars per second the followed session moves at (1, 2, 5 or 10); `None` jumps to the agent's cut.

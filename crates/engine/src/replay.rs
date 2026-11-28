@@ -83,44 +83,82 @@ pub(crate) struct Session {
     marks_view: Option<MarksCache>,
 }
 
-/// The agent's row a followed session last matched: what its shown cut moves toward.
+/// The target a watched session's shown cut moves toward: the agent's last confirmed row,
+/// or for a review the session's own full state. Its cut, commands and marks are confirmed:
+/// the shown cut is never set past `cut`.
 pub(crate) struct Follow {
-    row: String,
     cut: i64,
     commands: Vec<Command>,
-    /// The agent's marks, all made at or before `cut`.
+    /// All made at or before `cut`.
     marks: Vec<marks::Mark>,
     caught_up_at: Option<i64>,
-    active: bool,
-    /// The `updated_at` of the last row read, whether it matched or not.
-    updated_at: i64,
-    /// A row failed and the candles past the last good cut were dropped; unfollowing reads
-    /// them from the cache again.
-    dropped: bool,
+    source: Source,
+    /// The shown cut stays where it is until resumed; a row is still read.
+    paused: bool,
+    /// Bumped by every pause, resume, seek and step, so the follow loop drops its beat and
+    /// any hold on a note.
+    control: u64,
+}
+
+/// Where a watched session's target comes from.
+pub(crate) enum Source {
+    /// The agent's row `id`, read while it changes.
+    Row {
+        id: String,
+        active: bool,
+        /// The `updated_at` of the last row read, whether it matched or not.
+        updated_at: i64,
+    },
 }
 
 impl Follow {
     fn of(row: AgentSessionRow) -> Follow {
         Follow {
-            row: row.id,
             cut: row.cut,
             commands: row.commands,
             marks: row.marks,
             caught_up_at: row.caught_up_at,
-            active: row.active,
-            updated_at: row.updated_at,
-            dropped: false,
+            source: Source::Row {
+                id: row.id,
+                active: row.active,
+                updated_at: row.updated_at,
+            },
+            paused: false,
+            control: 0,
+        }
+    }
+
+    /// The session behind the target has ended: the agent's, or a review's (always).
+    fn ended(&self) -> bool {
+        match &self.source {
+            Source::Row { active, .. } => !active,
         }
     }
 }
 
-/// Where a followed session stands, read by the follow loop.
-pub(crate) struct FollowStatus {
-    pub row: String,
-    pub updated_at: i64,
-    pub active: bool,
-    /// The shown cut is not the agent's yet.
+/// Where a watched session stands, read by the follow loop.
+pub(crate) struct LoopStatus {
+    /// The row to read and the `updated_at` last read; `None` for a review.
+    pub row: Option<(String, i64)>,
+    pub ended: bool,
+    /// The shown cut is not the target's yet.
     pub behind: bool,
+    pub paused: bool,
+    pub control: u64,
+}
+
+/// Where the shown cut of a followed or reviewed session stands, for the UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FollowStatus {
+    /// Base bars from the shown cut to the target's cut.
+    pub behind: u32,
+    pub paused: bool,
+    /// A review: no agent behind it, its target is the session's own full state.
+    pub reviewing: bool,
+    /// The shown cut is the session's start.
+    pub at_start: bool,
+    /// The shown cut is the target's cut.
+    pub at_target: bool,
 }
 
 /// The marks view of one session version and the number it is shown with.
@@ -415,6 +453,10 @@ fn no_session() -> EngineError {
     EngineError::Replay("no replay is open".into())
 }
 
+fn not_watched() -> EngineError {
+    EngineError::Replay("this replay is not being watched".into())
+}
+
 fn following_error() -> EngineError {
     EngineError::Replay(
         "this replay follows an agent's session; disconnect to use it yourself".into(),
@@ -610,7 +652,7 @@ impl Session {
             cut: self.cut,
             // A followed session ends where the agent's does, whatever candles it holds.
             at_end: match &self.follows {
-                Some(f) => self.cut == f.cut && (f.caught_up_at.is_some() || !f.active),
+                Some(f) => self.cut == f.cut && (f.caught_up_at.is_some() || f.ended()),
                 None => shown.len() == self.candles.len() && !self.wants_more(),
             },
             caught_up: self.caught_up(),
@@ -700,6 +742,65 @@ impl Session {
         }
         self.version += 1;
         true
+    }
+
+    /// Shows the watched session at `cut`, a base close time from the start to the target's
+    /// cut, and pauses it. Never past the target, so no candle the hash did not confirm is
+    /// shown.
+    fn seek(&mut self, cut: i64) -> Result<(), EngineError> {
+        let (start, base) = (self.start, self.base);
+        let i = self
+            .candles
+            .partition_point(|c| base.close_time(c.open_time) < cut);
+        let on_bar = self
+            .candles
+            .get(i)
+            .is_some_and(|c| base.close_time(c.open_time) == cut);
+        let f = self.follows.as_mut().ok_or_else(not_watched)?;
+        if cut > f.cut {
+            return Err(EngineError::Replay(format!(
+                "the shown cut goes up to {}, where the session stands now; {cut} is after it",
+                f.cut
+            )));
+        }
+        if cut < start {
+            return Err(EngineError::Replay(format!(
+                "the shown cut cannot go before the session's start {start}; {cut} is before it"
+            )));
+        }
+        if !on_bar {
+            return Err(EngineError::Replay(format!(
+                "{cut} is not the close time of a {} bar of the session",
+                base.code()
+            )));
+        }
+        f.paused = true;
+        f.control += 1;
+        self.show(cut);
+        Ok(())
+    }
+
+    /// Shows the watched session one base bar later (`forward`) or earlier, and pauses it.
+    fn step_shown(&mut self, forward: bool) -> Result<(), EngineError> {
+        let target = self.follows.as_ref().ok_or_else(not_watched)?.cut;
+        let n = self.revealed_len();
+        let cut = if forward {
+            if self.cut >= target {
+                return Err(EngineError::Replay(
+                    "the shown cut is at the last bar there is; nothing comes after it yet".into(),
+                ));
+            }
+            self.next_cut()
+        } else {
+            if self.cut <= self.start {
+                return Err(EngineError::Replay(
+                    "the shown cut is at the session's start; nothing comes before it".into(),
+                ));
+            }
+            // The session reveals at least the candle closing at its start, and more here.
+            self.base.close_time(self.candles[n - 2].open_time)
+        };
+        self.seek(cut)
     }
 
     /// The shown cut is the time of a note ([`MarkBody::Note`]).
@@ -1749,7 +1850,7 @@ impl Engine {
         let (mut moved, tail) = match self.shared.session().as_mut() {
             Some(s) => {
                 let moved = s.follows.as_ref().map(|f| f.cut).is_some_and(|c| s.show(c));
-                let tail = s.follows.take().filter(|f| f.dropped).and_then(|_| {
+                let tail = s.follows.take().and_then(|_| {
                     let last = s.candles.last()?.open_time;
                     Some((s.id, s.instrument.id.clone(), s.base, last, s.candles.len()))
                 });
@@ -1788,16 +1889,19 @@ impl Engine {
             .map(|s| s.id)
     }
 
-    /// Where session `sid` stands, `None` once it no longer follows a row.
-    pub(crate) fn follow_status(&self, sid: u64) -> Option<FollowStatus> {
+    /// Where session `sid` stands, `None` once it is no longer watched.
+    pub(crate) fn follow_status(&self, sid: u64) -> Option<LoopStatus> {
         let guard = self.shared.session();
         let s = guard.as_ref().filter(|s| s.id == sid)?;
         let f = s.follows.as_ref()?;
-        Some(FollowStatus {
-            row: f.row.clone(),
-            updated_at: f.updated_at,
-            active: f.active,
+        Some(LoopStatus {
+            row: match &f.source {
+                Source::Row { id, updated_at, .. } => Some((id.clone(), *updated_at)),
+            },
+            ended: f.ended(),
             behind: s.cut != f.cut,
+            paused: f.paused,
+            control: f.control,
         })
     }
 
@@ -1824,24 +1928,62 @@ impl Engine {
             .is_some_and(Session::on_note)
     }
 
-    /// Base bars between the shown cut of a followed session and the agent's cut it moves
-    /// toward (0 when there); `None` when no session is followed.
-    pub fn replay_follow_behind(&self) -> Option<u32> {
+    /// Where the shown cut of the followed or reviewed session stands; `None` when the
+    /// session is neither.
+    pub fn replay_follow_status(&self) -> Option<FollowStatus> {
         let guard = self.shared.session();
         let s = guard.as_ref()?;
         let f = s.follows.as_ref()?;
         let target = revealed(s.base, &s.candles, f.cut).len();
-        Some(u32::try_from(target.saturating_sub(s.revealed_len())).unwrap_or(u32::MAX))
+        Some(FollowStatus {
+            behind: u32::try_from(target.saturating_sub(s.revealed_len())).unwrap_or(u32::MAX),
+            paused: f.paused,
+            reviewing: !matches!(f.source, Source::Row { .. }),
+            at_start: s.cut == s.start,
+            at_target: s.cut == f.cut,
+        })
     }
 
-    /// Moves the shown cut of session `sid` one base bar toward the agent's, or to it with
-    /// `jump`. Returns whether the shown state changed.
+    /// Pauses (`true`) or resumes the shown cut of a followed or reviewed session. Paused, it
+    /// stays where it is while the agent's rows are still read; resumed, it moves on at the
+    /// follow speed. Sends `Changed`.
+    pub fn replay_follow_pause(&self, paused: bool) -> Result<(), EngineError> {
+        self.with_session(|s| {
+            let f = s.follows.as_mut().ok_or_else(not_watched)?;
+            f.paused = paused;
+            f.control += 1;
+            Ok(())
+        })?;
+        self.follow_controlled();
+        Ok(())
+    }
+
+    /// Shows the followed or reviewed session at `cut`, a base close time from its start to
+    /// its target's cut (backwards too), exactly as it stood there, and pauses it. Sends
+    /// `Changed`.
+    pub fn replay_follow_seek(&self, cut: i64) -> Result<(), EngineError> {
+        self.with_session(|s| s.seek(cut))?;
+        self.follow_controlled();
+        Ok(())
+    }
+
+    /// Moves the shown cut of the followed or reviewed session one base bar forward or back
+    /// and pauses it; refused at the target's cut forward and at the start back. Sends
+    /// `Changed`.
+    pub fn replay_follow_step(&self, forward: bool) -> Result<(), EngineError> {
+        self.with_session(|s| s.step_shown(forward))?;
+        self.follow_controlled();
+        Ok(())
+    }
+
+    /// Moves the shown cut of session `sid` one base bar toward the target, or to it with
+    /// `jump`, unless it is paused. Returns whether the shown state changed.
     pub(crate) fn follow_move(&self, sid: u64, jump: bool) -> bool {
         let mut guard = self.shared.session();
         let Some(s) = guard.as_mut().filter(|s| s.id == sid) else {
             return false;
         };
-        let Some(target) = s.follows.as_ref().map(|f| f.cut) else {
+        let Some(target) = s.follows.as_ref().filter(|f| !f.paused).map(|f| f.cut) else {
             return false;
         };
         let cut = if jump || s.cut > target {
@@ -1871,14 +2013,18 @@ impl Engine {
                 .as_mut()
                 .filter(|s| s.id == sid)
                 .and_then(|s| s.follows.as_mut())
+                && let Source::Row { active, .. } = &mut f.source
             {
-                f.active = false;
+                *active = false;
             }
             return Ok(false);
         };
         let Some((instrument, base, start, old, confirmed)) =
             self.shared.session().as_ref().and_then(|s| {
-                let f = s.follows.as_ref().filter(|_| s.id == sid)?;
+                let f = s
+                    .follows
+                    .as_ref()
+                    .filter(|f| s.id == sid && matches!(f.source, Source::Row { .. }))?;
                 // The row's marks are the confirmed target's, and its cut is not before it.
                 let confirmed = f.marks == row.marks && row.cut >= f.cut;
                 Some((
@@ -1971,11 +2117,16 @@ impl Engine {
                 s.sim = None;
                 s.version += 1;
             }
-            if let Some(f) = s.follows.as_mut() {
+            if let Some(Follow {
+                source: Source::Row {
+                    active, updated_at, ..
+                },
+                ..
+            }) = s.follows.as_mut()
+            {
                 // Row metadata, not candle data: an agent that ended still ends here.
-                f.updated_at = row.updated_at;
-                f.active = row.active;
-                f.dropped |= dropped;
+                *updated_at = row.updated_at;
+                *active = row.active;
             }
             return Err(failed);
         }
@@ -1984,7 +2135,18 @@ impl Engine {
             s.sim = None;
             s.version += 1;
         }
-        s.follows = Some(Follow::of(row));
+        // The new target; whether the viewer paused, and where, stays.
+        let Some(f) = s.follows.as_mut() else {
+            return Ok(false);
+        };
+        let next = Follow::of(row);
+        (f.cut, f.commands, f.marks, f.caught_up_at, f.source) = (
+            next.cut,
+            next.commands,
+            next.marks,
+            next.caught_up_at,
+            next.source,
+        );
         let cut = s.cut;
         Ok(s.show(cut))
     }

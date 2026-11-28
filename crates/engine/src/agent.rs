@@ -54,6 +54,9 @@ pub(crate) struct FollowHub {
     /// [`sandchart_core::marks::check_all`] runs over a followed row's marks.
     #[cfg(test)]
     pub(crate) marks_checks: std::sync::atomic::AtomicU64,
+    /// Turns of the follow loop for one session.
+    #[cfg(test)]
+    pub(crate) turns: std::sync::atomic::AtomicU64,
 }
 
 impl Default for FollowHub {
@@ -67,6 +70,8 @@ impl Default for FollowHub {
             reads: Default::default(),
             #[cfg(test)]
             marks_checks: Default::default(),
+            #[cfg(test)]
+            turns: Default::default(),
         }
     }
 }
@@ -176,6 +181,12 @@ impl Engine {
         self.follow.wake.notify_one();
     }
 
+    /// The viewer paused, resumed, sought or stepped: the shown state or its status changed.
+    pub(crate) fn follow_controlled(&self) {
+        self.follow.send(FollowEvent::Changed);
+        self.follow.wake.notify_one();
+    }
+
     /// The follow stopped; `moved` says the shown state changed with it.
     pub(crate) fn follow_stopped(&self, moved: bool) {
         if moved {
@@ -211,7 +222,11 @@ impl Engine {
         }
     }
 
-    /// Follows session `sid` until it no longer follows a row (unfollowed or replaced).
+    /// Follows session `sid` until it is no longer watched (unfollowed, replaced or closed).
+    ///
+    /// A followed row is checked every [`FOLLOW_CHECK`], paused or not, since the target
+    /// moves on. The shown cut moves only while not paused. A review has no row: with the
+    /// shown cut paused or at its target the loop waits for a wake-up, with no timer.
     async fn follow_session(&self, sid: u64) {
         let hub = &self.follow;
         // `None`: the first check reads the row, so a write since the follow began counts.
@@ -225,10 +240,18 @@ impl Engine {
         let mut tick: Option<(Instant, Duration)> = None;
         // A paced move landed on a note: no move before this time, at the speed it began at.
         let mut hold: Option<(Instant, u32)> = None;
+        // The viewer's last pause, resume, seek or step that this loop has seen.
+        let mut control = None;
         loop {
+            #[cfg(test)]
+            hub.turns.fetch_add(1, Ordering::SeqCst);
             let wake = hub.wake.notified();
             let now = Instant::now();
-            if now >= check_at {
+            let Some(st) = self.follow_status(sid) else {
+                return;
+            };
+            let polls = st.row.is_some();
+            if polls && now >= check_at {
                 check_at = now + FOLLOW_CHECK;
                 match self.follow_check(sid, &mut seen, &mut failing).await {
                     Checked::Same => {}
@@ -241,8 +264,8 @@ impl Engine {
                     }
                     Checked::Failed(e) => {
                         (changed_at, stale) = (now, false);
-                        // The last good cut at once: a paced move after the failure would
-                        // read as news and clear its banner.
+                        // The last good cut at once (unless paused): a paced move after the
+                        // failure would read as news and clear its banner.
                         hold = None;
                         if self.follow_move(sid, true) {
                             hub.send(FollowEvent::Changed);
@@ -254,17 +277,27 @@ impl Engine {
             let Some(st) = self.follow_status(sid) else {
                 return;
             };
-            if !st.active && !ended {
+            // A pause, resume, seek or step ends a hold and starts a new beat.
+            if control != Some(st.control) {
+                control = Some(st.control);
+                (tick, hold) = (None, None);
+            }
+            if polls && st.ended && !ended {
                 ended = true;
                 hub.send(FollowEvent::Ended);
             }
             // Not while the shown cut still plays toward the agent's: those moves would clear
             // the banner.
-            if st.active && !stale && !st.behind && now.duration_since(changed_at) >= FOLLOW_STALE {
+            if polls
+                && !st.ended
+                && !stale
+                && (!st.behind || st.paused)
+                && now.duration_since(changed_at) >= FOLLOW_STALE
+            {
                 stale = true;
                 hub.send(FollowEvent::Stale);
             }
-            tick = match (st.behind, hub.speed()) {
+            tick = match (st.behind && !st.paused, hub.speed()) {
                 (false, _) => None,
                 (true, None) => {
                     hold = None;
@@ -295,8 +328,18 @@ impl Engine {
                     }
                 }
             };
-            let next = tick.map_or(check_at, |(at, _)| at.min(check_at));
-            let _ = tokio::time::timeout_at(next, wake).await;
+            let next = match (tick, polls) {
+                (Some((at, _)), true) => Some(at.min(check_at)),
+                (Some((at, _)), false) => Some(at),
+                (None, true) => Some(check_at),
+                (None, false) => None,
+            };
+            match next {
+                Some(at) => {
+                    let _ = tokio::time::timeout_at(at, wake).await;
+                }
+                None => wake.await,
+            }
         }
     }
 
@@ -323,7 +366,10 @@ impl Engine {
         let Some(st) = self.follow_status(sid) else {
             return Checked::Gone;
         };
-        let row = match blocking(&self.shared.store, move |s| s.agent_session(&st.row)).await {
+        let Some((id, updated_at)) = st.row else {
+            return Checked::Gone;
+        };
+        let row = match blocking(&self.shared.store, move |s| s.agent_session(&id)).await {
             Ok(row) => row,
             Err(e) => {
                 eprintln!("cannot read the followed agent session: {e}");
@@ -331,7 +377,7 @@ impl Engine {
             }
         };
         *seen = Some(version);
-        if row.as_ref().map(|r| r.updated_at) == Some(st.updated_at) {
+        if row.as_ref().map(|r| r.updated_at) == Some(updated_at) {
             return Checked::Same;
         }
         match self.follow_apply(sid, row).await {

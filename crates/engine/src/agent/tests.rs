@@ -593,13 +593,18 @@ async fn shown_cut_moves_at_the_follow_speed_and_trades_appear_with_their_bar() 
     assert_eq!(count(&drain(&mut rx), &FollowEvent::Changed), 19);
 }
 
+/// The base bars the shown cut is behind its target, `None` when nothing is watched.
+fn behind(app: &Engine) -> Option<u32> {
+    app.replay_follow_status().map(|st| st.behind)
+}
+
 #[tokio::test(start_paused = true)]
 async fn behind_counts_the_base_bars_to_the_agents_cut_while_paced() {
     let t = setup();
     t.begin().await;
-    assert_eq!(t.app.replay_follow_behind(), None);
+    assert_eq!(behind(&t.app), None);
     t.app.replay_follow("a").await.unwrap();
-    assert_eq!(t.app.replay_follow_behind(), Some(0));
+    assert_eq!(behind(&t.app), Some(0));
     t.app.replay_follow_speed(Some(5)).unwrap();
     let mut rx = t.app.follow_events();
     let _run = t.follow_loop();
@@ -609,12 +614,12 @@ async fn behind_counts_the_base_bars_to_the_agents_cut_while_paced() {
     let mut seen = Vec::new();
     while seen.last() != Some(&0) {
         assert_eq!(rx.recv().await.unwrap(), FollowEvent::Changed);
-        seen.push(t.app.replay_follow_behind().unwrap());
+        seen.push(behind(&t.app).unwrap());
     }
     assert_eq!(seen, [5, 4, 3, 2, 1, 0]);
     t.assert_same();
     t.app.replay_unfollow();
-    assert_eq!(t.app.replay_follow_behind(), None);
+    assert_eq!(behind(&t.app), None);
 }
 
 /// A fresh follow shows the agent's cut at once, then plays its next steps at 5 bars a
@@ -1540,3 +1545,5 @@ mod marks {
         assert!(took < Duration::from_millis(budget), "{took:?}");
     }
 }
+
+mod review;
