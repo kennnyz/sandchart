@@ -500,10 +500,15 @@ pub async fn replay_follow(state: State<'_, AppState>, id: String) -> CmdResult<
     Ok(to_replay_state_dto(st)?)
 }
 
-/// Stops following; the session stays open as an ordinary finished replay.
+/// Stops following; the session stays open as an ordinary finished replay. On the blocking
+/// pool: after a failed row the engine reads the candles past the agent's cut from the cache again.
 #[tauri::command]
-pub fn replay_unfollow(state: State<'_, AppState>) {
-    state.engine.replay_unfollow();
+pub async fn replay_unfollow(state: State<'_, AppState>) -> CmdResult<()> {
+    blocking(&state, |e| {
+        e.replay_unfollow();
+        Ok(())
+    })
+    .await
 }
 
 /// Bars per second the followed session moves at (1, 2, 5 or 10); `None` jumps to the agent's cut.
