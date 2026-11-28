@@ -344,7 +344,9 @@ sandchart-mcp --replay-agent --data-dir <folder>
 
 ### Anonymized sessions
 
-`replay_begin` anonymizes by default (`anonymize` is `true`), so that the agent cannot recognize the market from memory:
+`replay_begin` anonymizes by default (`anonymize` is `true`). Anonymization keeps the pair, the dates and the price level out of the answers, so that the agent cannot read the market off them. In a session where the agent names the pair and the start itself it still knows them; only a [preset session](#running-an-agent) keeps them from the model altogether. Even then the shape of a well-known move can be recognized (see [the guarantee](#what-the-agent-cannot-see-and-where-that-guarantee-ends)).
+
+An anonymized answer has:
 
 - **The pair is never named** in an answer, and **the session id is not shown** (it holds the clock at the start, which could date the session). A process runs one session, so the agent needs no id.
 - **Prices are an index**: the close of the bar at the start is `100.0000`, every other price is scaled to it and written as a string with four decimals, such as `"98.5000"`. The agent sends stop and take as index strings too. One index step (`0.0001`) is one millionth of the first price.
@@ -355,7 +357,7 @@ sandchart-mcp --replay-agent --data-dir <folder>
 - **Marker text with digits is withheld** (a text such as `"low 61443.01"` could carry a real price). The texts of `builtin.setups` (`PB`, `SW`, `PB+SW`) are kept.
 - **Error messages are plain**: an engine message that could carry a time, a price or the pair is replaced by `the replay refused this request; the details are hidden in an anonymized session, and replay_status shows where the session is`.
 
-With `"anonymize": false` prices are ticks at the pair's `priceScale` with a `<field>Decimal` next to each, times are Unix milliseconds, `replay_begin` also returns the `instrument` and the `sessionId`, and an open trade shows `"side": "long"` (in an anonymized answer it reads `"buy"`). The answers below are anonymized.
+With `"anonymize": false` prices are ticks at the pair's `priceScale` with a `<field>Decimal` next to each, times are Unix milliseconds, `replay_begin` also returns the `instrument` and the `sessionId`, and an open trade shows `"side": "long"` (in an anonymized answer it reads `"buy"`). The bars of `replay_status` are the exception: they always come as decimal strings, with an ISO time as the label (`2026-06-01T07:00Z`) and the volume as a decimal at the pair's `qtyScale`, not as ticks with a `<field>Decimal`. The answers below are anonymized.
 
 ### Tools of the mode
 
@@ -363,24 +365,24 @@ Inputs follow the rules above: camelCase, and an unknown field is an error.
 
 #### replay_begin
 
-Starts the replay of a pair, stepping the base timeframe from `start`. That bar and up to 500 bars before it are revealed. It first stores the pair's closed bars from the start up to now in the local cache (the same paging as `get_candles`), so that the app can rebuild the session from its own cache. One session at a time.
+Starts the replay of a pair, stepping the base timeframe from `start`. That bar and up to 500 bars before it are revealed. It first stores the pair's closed bars from the start up to now in the local cache (the same paging as `get_candles`), so that the app can rebuild the session from its own cache. One session at a time. On a server started with a [preset session](#running-an-agent) it takes no arguments at all: any of the six fields below is refused with `this server's session is preset by its owner; call replay_begin with no arguments`.
 
 | Input | |
 | --- | --- |
 | `source` | Default `binance`. |
-| `symbol` | The pair, e.g. `"BTCUSDT"`. |
-| `base` | The step timeframe: one of `1m 3m 5m 15m 30m 1h 2h 4h 6h 8h 12h 1d 3d 1w 1M`. |
-| `start` | Open time (Unix ms) of the first bar of the replay. |
+| `symbol` | The pair, e.g. `"BTCUSDT"`. Required. |
+| `base` | The step timeframe: one of `1m 3m 5m 15m 30m 1h 2h 4h 6h 8h 12h 1d 3d 1w 1M`. Required. |
+| `start` | Open time (Unix ms) of the first bar of the replay. Required. |
 | `anonymize` | Default `true`. |
 | `allowShort` | Default `false`: sell trades are refused. |
 
 ```json
-{ "symbol": "BTCUSDT", "base": "1h", "start": 1795762800000 }
+{ "symbol": "BTCUSDT", "base": "1h", "start": 1780297200000 }
 ```
 
 ```json
 { "base": "1h", "anonymized": true, "allowShort": false,
-  "state": { "cut": "bar 0, Fri 07:00 UTC", "close": "100.0000", "openTrade": null, "closedTrades": 0,
+  "state": { "cut": "bar 0, Mon 07:00 UTC", "close": "100.0000", "openTrade": null, "closedTrades": 0,
              "stats": { "count": 0, "wins": 0, "losses": 0, "winRate": 0.0, "totalR": 0.0, "averageR": 0.0,
                         "profitFactor": null, "maxDrawdownR": 0.0, "longestLosingStreak": 0 },
              "caughtUp": false } }
@@ -403,7 +405,7 @@ Reveals the next bars. Without `until` it reveals `bars` bars (default 1); with 
 
 ```json
 { "stopped": "candidate", "bars": 9, "newerError": null,
-  "state": { "cut": "bar 9, Fri 16:00 UTC", "close": "101.2400", "openTrade": null, "closedTrades": 0, "stats": { "...": "..." }, "caughtUp": false } }
+  "state": { "cut": "bar 9, Mon 16:00 UTC", "close": "101.2400", "openTrade": null, "closedTrades": 0, "stats": { "...": "..." }, "caughtUp": false } }
 ```
 
 `stopped` says why the step ended: `candidate` (the condition held), `tradeClosed` (the open trade exited on the last bar), `maxBars` (all `bars` were revealed), `caughtUp` (the replay reached real time and its backtest ended) or `atEnd` (no bar is left to reveal; if newer bars could not be loaded, `newerError` says so and the next step tries again). `bars` is how many bars this step revealed.
@@ -425,8 +427,8 @@ Opens a trade at the last revealed close, with a stop and a take, both required.
 
 ```json
 { "applied": { "stop": "100.4000", "take": "102.8000" },
-  "state": { "cut": "bar 9, Fri 16:00 UTC", "close": "101.2400",
-             "openTrade": { "side": "buy", "entry": "bar 9, Fri 16:00 UTC", "entryPrice": "101.2400",
+  "state": { "cut": "bar 9, Mon 16:00 UTC", "close": "101.2400",
+             "openTrade": { "side": "buy", "entry": "bar 9, Mon 16:00 UTC", "entryPrice": "101.2400",
                             "initialStop": "100.4000", "stop": "100.4000", "take": "102.8000",
                             "exit": null, "exitPrice": null, "reason": "open", "ambiguous": false, "r": 0.0 },
              "closedTrades": 0, "stats": { "...": "..." }, "caughtUp": false } }
@@ -462,7 +464,7 @@ Closes the open trade at the last revealed close. No input.
 ```
 
 ```json
-{ "state": { "cut": "bar 14, Fri 21:00 UTC", "close": "102.1000", "openTrade": null, "closedTrades": 1, "stats": { "...": "..." }, "caughtUp": false } }
+{ "state": { "cut": "bar 14, Mon 21:00 UTC", "close": "102.1000", "openTrade": null, "closedTrades": 1, "stats": { "...": "..." }, "caughtUp": false } }
 ```
 
 #### replay_status
@@ -481,8 +483,8 @@ The session's state, the last revealed bars, indicators computed over the reveal
 ```json
 { "state": { "...": "..." },
   "bars": [
-    { "label": "bar 13, Fri 20:00 UTC", "open": "101.9000", "high": "102.3000", "low": "101.7000", "close": "102.0000", "volume": "0.84" },
-    { "label": "bar 14, Fri 21:00 UTC", "open": "102.0000", "high": "102.2000", "low": "101.8000", "close": "102.1000", "volume": "1.12" }
+    { "label": "bar 13, Mon 20:00 UTC", "open": "101.9000", "high": "102.3000", "low": "101.7000", "close": "102.0000", "volume": "0.84" },
+    { "label": "bar 14, Mon 21:00 UTC", "open": "102.0000", "high": "102.2000", "low": "101.8000", "close": "102.1000", "volume": "1.12" }
   ],
   "indicators": [ { "module": "builtin.ema", "series": [ { "id": "ema", "values": [101.31, 101.38] } ] } ],
   "levels": [ { "id": "hline-1", "kind": "hline", "level": "103.5000" } ] }
@@ -518,8 +520,8 @@ Ends the session and returns its trades and statistics in R. The process can the
 
 ```json
 { "trades": [
-    { "side": "buy", "entry": "bar 9, Fri 16:00 UTC", "entryPrice": "101.2400", "initialStop": "100.4000", "stop": "101.2400",
-      "take": "102.8000", "exit": "bar 14, Fri 21:00 UTC", "exitPrice": "102.1000", "reason": "manual", "ambiguous": false, "r": 1.02 }
+    { "side": "buy", "entry": "bar 9, Mon 16:00 UTC", "entryPrice": "101.2400", "initialStop": "100.4000", "stop": "101.2400",
+      "take": "102.8000", "exit": "bar 14, Mon 21:00 UTC", "exitPrice": "102.1000", "reason": "manual", "ambiguous": false, "r": 1.02 }
   ],
   "stats": { "count": 1, "wins": 1, "losses": 0, "winRate": 1.0, "totalR": 1.02, "averageR": 1.02,
              "profitFactor": null, "maxDrawdownR": 0.0, "longestLosingStreak": 0 } }
@@ -548,7 +550,7 @@ A step also stops when the open trade exits, and at the `bars` cap (default 1, a
 | Bars per `replay_step` | 5000 (`bars must be 1 to 5000, not 6000`) |
 | Bars per `replay_status` | 200 (`lastBars must be 1 to 200, not 201`) |
 | Indicators per `replay_status` | 5 (`at most 5 indicators, not 6`) |
-| Span stored by `replay_begin` | 60 pages of 1000 bars (60 000 bars) from the start to now. A longer one is refused with the earliest start that fits: `a replay stores at most 60000 1h bars from its start to now; the earliest start that fits is <time>` |
+| Span stored by `replay_begin` | 60 pages of 1000 bars (60 000 bars) from the start to now. A longer one is refused with the earliest start that fits: `a replay stores at most 60000 1h bars from its start to now; the earliest start that fits is <Unix ms>` |
 | Trades | Longs only, unless `replay_begin` was called with `allowShort`: `this session takes longs only; replay_begin with allowShort to allow shorts`. The flag cannot change during a session |
 | Replay file | The limits of [Replay](replay.md#limits) |
 
@@ -560,21 +562,40 @@ That is a guarantee of this mode, not of the machine:
 
 - **An agent that also has a shell or file access can read the SQLite file**, and the cache holds later bars (`replay_begin` stores the span up to now). Give a session agent no shell, no file tools and no other MCP servers; [Running an agent](#running-an-agent) shows how.
 - **Horizontal lines you drew are shown** in `levels`, even if you drew them knowing later bars, since a line without a time cannot be placed on the timeline. **Trend lines with an anchor at or after the cut are left out**, and appear once the cut has passed their last anchor.
-- **Anonymization hides the symbol, the dates and the price level, not the shape of a move.** A well-known crash or rally can still be recognized from its bars. For a session that is meant to measure skill, pick a span after the model's training cutoff.
+- **Anonymization keeps the pair, the dates and the price level out of the answers, not the shape of a move.** Unless the session is preset, the agent passes `symbol` and `start` itself and so knows both. Only a preset session keeps them from the model altogether, and even then a well-known crash or rally can be recognized from its bars. For a session that is meant to measure skill, use a preset session on a span after the model's training cutoff.
 
 ### Running an agent
+
+**Recommended: a preset session.** The owner fixes the pair, the timeframe and the start on the command line, so the model never learns the pair or the date, and cannot allow shorts or turn anonymizing off:
+
+```sh
+sandchart-mcp --replay-agent --pair <source>/<symbol> --base <timeframe> --start <unix ms> [--no-anonymize] [--allow-short]
+```
+
+| Flag | What it does |
+| --- | --- |
+| `--pair <source>/<symbol>` | The pair, e.g. `binance/BTCUSDT`. |
+| `--base <timeframe>` | The step timeframe, one of `1m 3m 5m 15m 30m 1h 2h 4h 6h 8h 12h 1d 3d 1w 1M`. |
+| `--start <unix ms>` | The open time of a stored closed bar of that timeframe. |
+| `--no-anonymize` | Show the pair, dates and prices to the agent. Without it the session is anonymized. |
+| `--allow-short` | Allow sell trades. Without it the session takes longs only. |
+
+`--pair`, `--base` and `--start` go together, the other two need them, and all five need `--replay-agent`; a wrong combination or value stops the server at start with a message (`a preset session needs --pair, --base and --start together; missing: --start`). With a preset, `replay_begin` takes no arguments (any field is refused, see above), and after `replay_end` another `replay_begin` starts the same session again. In an anonymized preset session, a `replay_begin` that cannot start says only `the preset session cannot start: its pair is unknown`, `... its start is not a stored bar of its timeframe`, `... its span is longer than this server loads` or `... its candles could not be loaded`; the detail goes to the server's stderr.
+
+**Simple mode:** `sandchart-mcp --replay-agent` without a preset. The agent chooses the pair, the timeframe and the start in `replay_begin` itself, so it knows them, and anonymizing only hides them from the answers.
 
 Claude Code can run a session headless, with its tools limited to this server. Write the server's settings to `agent.json`:
 
 ```json
-{ "mcpServers": { "sandchart": { "command": "sandchart-mcp", "args": ["--replay-agent"] } } }
+{ "mcpServers": { "sandchart": { "command": "sandchart-mcp",
+  "args": ["--replay-agent", "--pair", "binance/BTCUSDT", "--base", "1h", "--start", "1780297200000"] } } }
 ```
 
 Write what the agent should do to `prompt.md` (an example is below), then run:
 
 ```sh
 claude -p "$(cat prompt.md)" --mcp-config agent.json --strict-mcp-config \
-  --tools "" --allowedTools "mcp__sandchart__replay_*" --max-turns 300
+  --tools "" --allowedTools "mcp__sandchart__replay_*" --max-budget-usd 5
 ```
 
 | Flag | What it does |
@@ -583,22 +604,22 @@ claude -p "$(cat prompt.md)" --mcp-config agent.json --strict-mcp-config \
 | `--strict-mcp-config` | Uses only that file: the agent gets none of your other MCP servers, including the full `sandchart` server with `get_candles`. |
 | `--tools ""` | Turns off Claude Code's built-in tools (shell, files, web), so there is no way to read the SQLite file. |
 | `--allowedTools "mcp__sandchart__replay_*"` | Lets the agent call the session tools without asking each time. |
-| `--max-turns 300` | Ends the run after 300 turns, so that a stuck agent stops. |
+| `--max-budget-usd 5` | The most the run may spend on API calls (it works with `-p` only). It ends a stuck run. |
 
-A starting prompt:
+A starting prompt. It names no pair and no date:
 
 ```text
 You are a discretionary trader replaying past market data. Trade longs only.
-Start with replay_begin (symbol ETHUSDT, base 1h, start 1795762800000). Use replay_step
-with until on the module builtin.setups to skip to candidate bars, then look at the
-situation with replay_status (the last 60 bars, an EMA and the levels) before you decide.
+Call replay_begin with no arguments. Use replay_step with until on the module
+builtin.setups to skip to candidate bars, then look at the situation with
+replay_status (the last 60 bars, an EMA and the levels) before you decide.
 Open a trade only when you would take it, and always set a stop and a take. Manage the
 trade with replay_edit_trade or replay_close_trade. When the data ends or you have made
 about twenty decisions, call replay_save with the path /Users/me/Desktop/agent-run-1.replay
 and then replay_end, and report the result in R.
 ```
 
-Open the app, start a replay and press **Watch agent** to follow the session while it runs. Other MCP clients work too if they can be restricted to this server's tools, with no shell, no file tools and no other servers; the flags above are Claude Code's way to do that.
+In simple mode, start the prompt with the pair instead: `Start with replay_begin (symbol ETHUSDT, base 1h, start 1780297200000).` Open the app, start a replay and press **Watch agent** to follow the session while it runs. Other MCP clients work too if they can be restricted to this server's tools, with no shell, no file tools and no other servers; the flags above are Claude Code's way to do that.
 
 ## Working next to the app
 

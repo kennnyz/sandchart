@@ -181,7 +181,7 @@ Three banners say what is happening with the session:
 
 - **The agent finished the session**: the agent ended it. What you see is its final state.
 - **No update from the agent for a minute**: the session is active but has not changed for 60 seconds, for instance because the agent is stopped or waiting.
-- **Cannot show the agent's session**, in the engine's words, such as `cannot show the agent's session: its candles differ from this cache`: the app's cached candles are not the ones the agent traded on, so it shows an error instead of numbers from other candles. The chart stays at the last state that matched.
+- **The engine's own message**, such as `cannot show the agent's session: its candles differ from this cache` (**Cannot show the agent's session** when the engine sends no text): the app's cached candles are not the ones the agent traded on, so it shows an error instead of numbers from other candles. The chart stays at the last state that matched.
 
 The results are the same simulation as a manual replay, with the agent's commands in order, so a `.replay` file saved from a watched session (or by the agent with `replay_save`) opens with the same trades and numbers. In an anonymized session the agent sees index prices and bar numbers; you see the real chart.
 
