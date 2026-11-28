@@ -939,6 +939,8 @@ impl Engine {
             marks_view: None,
         };
         *self.shared.session() = Some(session);
+        // The last session's mark indicator results go with it.
+        self.indicators.clear_mark_memo();
         let _ = self.load_newer().await;
         self.replay_state(base, 0, 0)
     }
@@ -1629,6 +1631,8 @@ impl Engine {
         let state = session.state(base, 0, 0)?;
         js_safe(&state)?;
         *self.shared.session() = Some(session);
+        // The last session's mark indicator results go with it.
+        self.indicators.clear_mark_memo();
         Ok(state)
     }
 
@@ -1652,6 +1656,7 @@ impl Engine {
     /// Closes the session; live updates of its instrument flow again.
     pub fn replay_exit(&self) {
         *self.shared.session() = None;
+        self.indicators.clear_mark_memo();
     }
 
     /// Opens row `id` as the app's session, read-only: candles from the cache, the row's
@@ -1727,6 +1732,8 @@ impl Engine {
         let state = session.state(base, 0, 0)?;
         js_safe(&state)?;
         *self.shared.session() = Some(session);
+        // The last session's mark indicator results go with it.
+        self.indicators.clear_mark_memo();
         self.follow_started();
         Ok(state)
     }

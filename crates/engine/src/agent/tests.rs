@@ -1351,6 +1351,29 @@ mod marks {
         assert_eq!(checks(), 1);
     }
 
+    fn memo_held(e: &Engine) -> bool {
+        e.indicators.mark_memo_held()
+    }
+
+    /// The results of the last session do not outlive it: an exit or a new session clears
+    /// them.
+    #[tokio::test]
+    async fn mark_indicator_results_go_with_their_session() {
+        let t = setup();
+        t.begin().await;
+        t.agent.replay_mark(sma(3)).await.unwrap();
+        t.agent.replay_mark_indicators(TF, 0).await.unwrap();
+        assert!(memo_held(&t.agent));
+        t.agent.replay_exit();
+        assert!(!memo_held(&t.agent), "cleared by the exit");
+        t.begin().await;
+        t.agent.replay_mark(sma(3)).await.unwrap();
+        t.agent.replay_mark_indicators(TF, 0).await.unwrap();
+        assert!(memo_held(&t.agent));
+        t.begin().await;
+        assert!(!memo_held(&t.agent), "cleared when a session replaces it");
+    }
+
     #[tokio::test]
     async fn mark_indicators_are_computed_once_per_change_of_the_session() {
         let t = setup();
@@ -1494,9 +1517,8 @@ mod marks {
         assert_eq!(t.app_state().marks_version, t.agent_state().marks_version);
     }
 
-    /// Run with `cargo test --release -p sandchart-engine -- --ignored publishing_`.
+    /// The budget is 50 ms in a release build; a debug build gets ten times that.
     #[tokio::test]
-    #[ignore]
     async fn publishing_2000_marks_stays_under_50_ms() {
         let t = setup();
         t.begin().await;
@@ -1514,6 +1536,7 @@ mod marks {
         t.publish().await;
         let took = at.elapsed();
         println!("publishing 2000 marks took {took:?}");
-        assert!(took < Duration::from_millis(50), "{took:?}");
+        let budget = if cfg!(debug_assertions) { 500 } else { 50 };
+        assert!(took < Duration::from_millis(budget), "{took:?}");
     }
 }

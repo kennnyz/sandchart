@@ -212,6 +212,19 @@ struct MarkMemoKey {
     modules: Vec<Option<[u8; 32]>>,
 }
 
+impl Service {
+    /// Forgets the results of [`Engine::replay_mark_indicators`]: the session they were
+    /// computed for ended or was replaced.
+    pub(crate) fn clear_mark_memo(&self) {
+        *guard(&self.mark_memo) = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_memo_held(&self) -> bool {
+        guard(&self.mark_memo).is_some()
+    }
+}
+
 fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
