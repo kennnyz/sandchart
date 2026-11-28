@@ -172,6 +172,8 @@ pub struct SaveInput {
 
 pub const SHORTS_REFUSED: &str =
     "this session takes longs only; replay_begin with allowShort to allow shorts";
+pub const PRESET_SHORTS_REFUSED: &str =
+    "this session takes longs only; its owner did not allow shorts";
 pub const NO_TRADE: &str = "no trade is open; replay_open_trade opens one";
 pub const TRADE_OPEN: &str = "a trade is already open; replay_close_trade closes it first";
 const HIDDEN: &str = "the replay refused this request; the details are hidden in an \

@@ -57,7 +57,14 @@ fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Args, Str
             .and_then(|v| v.into_string().ok())
             .ok_or_else(|| what.to_owned())
     };
+    let mut seen: Vec<String> = Vec::new();
     while let Some(arg) = args.next() {
+        if let Some(flag) = arg.to_str().filter(|f| f.starts_with("--")) {
+            if seen.iter().any(|f| f == flag) {
+                return Err(format!("{flag} is given twice; give it once"));
+            }
+            seen.push(flag.to_owned());
+        }
         match arg.to_str() {
             Some("-h" | "--help") => return Ok(Args::Help),
             Some("-V" | "--version") => return Ok(Args::Version),
@@ -297,5 +304,19 @@ mod tests {
             err(&["--replay-agent", "--pair"]),
             "--pair needs <source>/<symbol>"
         );
+        assert_eq!(
+            err(&[&["--replay-agent", "--pair", "binance/ETHUSDT"], &pair[..]].concat()),
+            "--pair is given twice; give it once"
+        );
+        assert_eq!(
+            err(&["--replay-agent", "--replay-agent"]),
+            "--replay-agent is given twice; give it once"
+        );
+        for bad in ["-1", "+5", "1.5", "", "99999999999999999999"] {
+            assert_eq!(
+                with("--start", bad),
+                format!("--start must be a time in Unix milliseconds, not {bad:?}")
+            );
+        }
     }
 }

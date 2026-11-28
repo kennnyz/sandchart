@@ -25,9 +25,9 @@ use sandchart_engine::{
 use serde_json::{Value, json};
 
 use crate::agent_wire::{
-    BeginInput, EditInput, NO_TRADE, OpenInput, SHORTS_REFUSED, SaveInput, SideInput, StatusInput,
-    StepInput, UntilInput, View, aligned, check_levels, engine_message, rounding, step_failed,
-    stopped_name,
+    BeginInput, EditInput, NO_TRADE, OpenInput, PRESET_SHORTS_REFUSED, SHORTS_REFUSED, SaveInput,
+    SideInput, StatusInput, StepInput, UntilInput, View, aligned, check_levels, engine_message,
+    rounding, step_failed, stopped_name,
 };
 use crate::{
     Sandchart, ToolResult, capped, check_name, check_scale, indicator_params, ok, timeframe,
@@ -114,9 +114,11 @@ impl Preset {
         }
         check_name("the source of --pair", source)?;
         check_name("the symbol of --pair", symbol)?;
-        let start = start
-            .parse()
-            .map_err(|_| format!("--start must be a time in Unix milliseconds, not {start:?}"))?;
+        let bad_start = || format!("--start must be a time in Unix milliseconds, not {start:?}");
+        if start.is_empty() || !start.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(bad_start());
+        }
+        let start = start.parse().map_err(|_| bad_start())?;
         Ok(Preset {
             source: source.to_owned(),
             symbol: symbol.to_owned(),
@@ -148,6 +150,8 @@ struct Session {
     instrument: Instrument,
     view: View,
     allow_short: bool,
+    /// Preset by the owner: the agent cannot begin it any other way.
+    preset: bool,
 }
 
 /// Why the span of a session could not be stored.
@@ -379,7 +383,13 @@ impl ReplayAgent {
             Ok(v) => v,
             Err(e) => {
                 self.engine.replay_exit();
-                return Err(e);
+                return Err(match (hide, e) {
+                    (false, e) => e,
+                    (true, Fail::Said(m)) => refuse("its candles could not be loaded", m),
+                    (true, Fail::Engine(e)) => {
+                        refuse("its candles could not be loaded", e.to_string())
+                    }
+                });
             }
         };
         let mut out = json!({
@@ -428,6 +438,7 @@ impl ReplayAgent {
             },
             instrument,
             allow_short,
+            preset: self.preset.is_some(),
         })
     }
 
@@ -501,6 +512,7 @@ impl ReplayAgent {
         let side = match p.side {
             SideInput::Buy => Side::Long,
             SideInput::Sell if s.allow_short => Side::Short,
+            SideInput::Sell if s.preset => return Err(PRESET_SHORTS_REFUSED.into()),
             SideInput::Sell => return Err(SHORTS_REFUSED.into()),
         };
         self.check_price_scale(s, p.price_scale)?;

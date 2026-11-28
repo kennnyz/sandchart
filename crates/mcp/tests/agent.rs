@@ -648,7 +648,13 @@ async fn save_refuses_relative_paths_and_overwrite() {
 fn leaves(v: &Value, strings: &mut Vec<String>, ints: &mut Vec<i64>) {
     match v {
         Value::String(s) => strings.push(s.clone()),
-        Value::Number(n) => ints.extend(n.as_i64()),
+        Value::Number(n) => {
+            ints.extend(n.as_i64());
+            // A time sent as a float still is a time.
+            if let Some(f) = n.as_f64().filter(|f| f.abs() >= 1e9) {
+                ints.push(f as i64);
+            }
+        }
         Value::Array(a) => a.iter().for_each(|x| leaves(x, strings, ints)),
         Value::Object(o) => {
             for (k, x) in o {
@@ -672,6 +678,7 @@ fn assert_hidden(text: &str, candles: &[Candle]) {
         .collect();
     let decimals: Vec<String> = ticks.iter().map(|&t| price(t)).collect();
     for i in &ints {
+        // A Unix time in seconds or milliseconds, such as the session's start.
         assert!(i.abs() < 1_000_000_000, "a time in {text}");
         assert!(!ticks.contains(i), "a tick {i} in {text}");
     }
@@ -1580,7 +1587,7 @@ async fn preset_allow_short_and_no_anonymize_are_honoured() {
         .await;
     assert_eq!(
         e,
-        "this session takes longs only; replay_begin with allowShort to allow shorts"
+        "this session takes longs only; its owner did not allow shorts"
     );
 }
 
@@ -1598,4 +1605,41 @@ async fn begin_again_after_end_restarts_the_preset() {
     let rows = h.engine.agent_sessions().await.unwrap();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows.iter().filter(|r| r.active).count(), 1);
+}
+
+/// The store refuses every agent session row, with a message that names the pair and a
+/// time, as a failing write could.
+fn refuse_agent_rows(h: &Harness) {
+    let conn = rusqlite::Connection::open(h.dir.path().join("sandchart.db")).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER no_agent_rows BEFORE INSERT ON agent_sessions \
+         BEGIN SELECT RAISE(ABORT, 'BTCUSDT at 1700000000000 refused'); END;",
+    )
+    .unwrap();
+}
+
+/// The session started in the engine, but its row could not be written: in a preset
+/// anonymized session that is worded like the other begin failures, and nothing stays open.
+#[tokio::test]
+async fn a_preset_begin_that_cannot_be_published_is_anonymized() {
+    let p = preset("binance/BTCUSDT", START, true, false);
+    let h = preset_harness(history(40), now_after(40), Some(p)).await;
+    refuse_agent_rows(&h);
+    let e = h.fail("replay_begin", json!({})).await;
+    assert_eq!(
+        e,
+        "the preset session cannot start: its candles could not be loaded"
+    );
+    let e = h.fail("replay_status", json!({})).await;
+    assert_eq!(e, "no replay session is running; replay_begin starts one");
+    // Without a preset the detail is shown.
+    let h = harness(history(40), now_after(40)).await;
+    refuse_agent_rows(&h);
+    let e = h
+        .fail(
+            "replay_begin",
+            json!({ "symbol": "BTCUSDT", "base": "1h", "start": START }),
+        )
+        .await;
+    assert_contains(&e, "BTCUSDT at 1700000000000 refused");
 }
