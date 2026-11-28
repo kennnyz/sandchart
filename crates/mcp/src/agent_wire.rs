@@ -11,7 +11,7 @@ use sandchart_core::alert::Level;
 use sandchart_core::position::Side;
 use sandchart_core::replay::{ExitReason, Trade};
 use sandchart_core::{Timeframe, format_scaled};
-use sandchart_engine::{Computed, EngineError, ReplayState, Stopped};
+use sandchart_engine::{Candidate, Computed, EngineError, ReplayState, Stopped};
 use sandchart_indicators::{MarkerShape, Meta, SeriesData};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -152,6 +152,9 @@ pub struct StatusInput {
     pub last_bars: Option<u32>,
     /// Up to 5 indicators computed over the revealed bars: {"module": id, "params": {...}}.
     pub indicators: Option<Vec<IndicatorSpec>>,
+    /// Only the bars revealed since the last replay_status of this session (still at most
+    /// lastBars); default false.
+    pub new_only: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -424,36 +427,61 @@ impl View {
         Some(Value::Object(m))
     }
 
-    /// One indicator's output over the bars of `times`: values per bar, oldest first (as
-    /// the module returned them; in an anonymized session it ran on index prices), and
-    /// markers by bar. In an anonymized session marker texts that hold a digit are left out.
-    pub fn indicator(&self, meta: &Meta, times: &[i64], computed: Computed) -> Value {
-        let series: Vec<Value> = computed
-            .series
-            .into_iter()
-            .map(|s| {
-                match s.data {
-                    SeriesData::Values(v) => json!({
-                        "id": s.id,
-                        "values": v.into_iter().map(|x| x.is_finite().then_some(x)).collect::<Vec<_>>(),
-                    }),
-                    SeriesData::Markers(marks) => json!({
-                        "id": s.id,
-                        "markers": marks.into_iter().map(|m| {
-                            let text = m.text.filter(|t| {
-                                self.anon.is_none() || !t.bytes().any(|b| b.is_ascii_digit())
-                            });
-                            json!({
-                                "bar": times.get(m.index as usize).map_or(Value::Null, |&t| self.bar(t)),
-                                "shape": m.shape,
-                                "text": text,
-                            })
-                        }).collect::<Vec<_>>(),
-                    }),
+    /// One indicator's output over the bars of `times` (in an anonymized session it ran on
+    /// index prices): its marker series by bar, for the answer's `indicators`, and its
+    /// value series, one value per bar of `times` (`null` where the module has none), for
+    /// the bars' `ind`.
+    pub fn indicator(
+        &self,
+        meta: &Meta,
+        times: &[i64],
+        computed: Computed,
+    ) -> (Value, Vec<(String, Vec<Value>)>) {
+        let (mut markers, mut values) = (Vec::new(), Vec::new());
+        for s in computed.series {
+            match s.data {
+                SeriesData::Values(v) => {
+                    let at = |i: usize| v.get(i).copied().filter(|x| x.is_finite());
+                    values.push((s.id, (0..times.len()).map(|i| json!(at(i))).collect()));
                 }
-            })
-            .collect();
-        json!({ "module": meta.id, "series": series })
+                SeriesData::Markers(marks) => markers.push(json!({
+                    "id": s.id,
+                    "markers": marks.into_iter().map(|m| json!({
+                        "bar": times.get(m.index as usize).map_or(Value::Null, |&t| self.bar(t)),
+                        "shape": m.shape,
+                        "text": self.marker_text(m.text),
+                    })).collect::<Vec<_>>(),
+                })),
+            }
+        }
+        (json!({ "module": meta.id, "series": markers }), values)
+    }
+
+    /// A marker's text; in an anonymized session one with a digit is left out, as it could
+    /// carry a real price or time.
+    fn marker_text(&self, text: Option<String>) -> Option<String> {
+        text.filter(|t| self.anon.is_none() || !t.bytes().any(|b| b.is_ascii_digit()))
+    }
+
+    /// What made a step stop at the bar that closes at `cut`: the markers on it, or the
+    /// level of the touched `drawing` there.
+    pub fn candidate(&self, c: &Candidate, cut: i64, drawing: Option<&str>) -> Value {
+        let mut m = Map::new();
+        m.insert("bar".into(), self.bar(open_of_close(self.base, cut)));
+        match c {
+            Candidate::Markers(marks) => {
+                let marks: Vec<Value> = marks
+                    .iter()
+                    .map(|k| json!({ "shape": k.shape, "text": self.marker_text(k.text.clone()) }))
+                    .collect();
+                m.insert("markers".into(), marks.into());
+            }
+            Candidate::Touch { level } => {
+                m.insert("drawing".into(), drawing.into());
+                self.put_price(&mut m, "level", Some(*level));
+            }
+        }
+        Value::Object(m)
     }
 }
 

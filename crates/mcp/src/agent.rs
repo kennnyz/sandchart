@@ -9,7 +9,7 @@
 //! anonymized session from engine errors as well.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -50,6 +50,8 @@ pub const AGENT_TOOLS: [&str; 8] = [
 const MAX_BEGIN_PAGES: usize = 60;
 /// Most indicators one `replay_status` computes.
 const MAX_STATUS_INDICATORS: usize = 5;
+/// Most closed trades one `replay_status` lists.
+const MAX_STATUS_TRADES: usize = 20;
 /// Length of a calendar-month bar when judging how far back the context reaches.
 const MONTH_MS: i64 = 31 * 24 * 60 * 60 * 1000;
 
@@ -157,6 +159,9 @@ struct Session {
     allow_short: bool,
     /// Preset by the owner: the agent cannot begin it any other way.
     preset: bool,
+    /// Index of the last base bar the previous `replay_status` showed, -1 before the first;
+    /// `newOnly` shows the bars after it.
+    seen: AtomicI64,
 }
 
 /// Why the span of a session could not be stored.
@@ -479,6 +484,7 @@ impl ReplayAgent {
             instrument,
             allow_short,
             preset: self.preset.is_some(),
+            seen: AtomicI64::new(-1),
         })
     }
 
@@ -503,6 +509,10 @@ impl ReplayAgent {
             }
             Some(UntilInput::Touch(t)) => Some(Until::Touch { drawing: t.drawing }),
         };
+        let drawing = match &until {
+            Some(Until::Touch { drawing }) => Some(drawing.clone()),
+            _ => None,
+        };
         let before = self
             .engine
             .replay_state(s.view.base, u32::MAX, u32::MAX)?
@@ -526,12 +536,16 @@ impl ReplayAgent {
             }
         };
         let (st, close) = self.snapshot(s, 0)?;
-        Ok(json!({
+        let mut out = json!({
             "stopped": stopped_name(o.stopped),
             "bars": o.bars,
             "newerError": st.newer_error.as_deref().map(|e| s.view.newer_error(e)),
             "state": s.view.state(&st, close),
-        }))
+        });
+        if let Some(c) = &o.candidate {
+            out["candidate"] = s.view.candidate(c, o.cut, drawing.as_deref());
+        }
+        Ok(out)
     }
 
     /// Prices must be in the session's terms: index strings when anonymized, else ticks at
@@ -638,19 +652,49 @@ impl ReplayAgent {
         for spec in specs {
             resolved.push(indicator_params(&self.engine, &spec.module, spec.params).await?);
         }
-        let (st, close) = self.snapshot(s, n)?;
+        // With newOnly, the bars after the last one the previous status showed.
+        let current = i64::from(
+            self.engine
+                .replay_state(s.view.base, u32::MAX, u32::MAX)?
+                .current,
+        );
+        let seen = s.seen.load(Ordering::SeqCst);
+        let (shown, omitted) = match p.new_only.unwrap_or(false) && seen >= 0 {
+            true => {
+                let new = usize::try_from(current - seen).unwrap_or(0);
+                (new.min(n), new.saturating_sub(n))
+            }
+            false => (n, 0),
+        };
+        let (st, close) = self.snapshot(s, shown)?;
         let (scale, qty) = (s.instrument.price_scale, s.instrument.qty_scale);
-        let bars = bar_summary(&st.bars, n, scale, qty, s.view.anon.as_ref());
+        let summary = bar_summary(&st.bars, shown, scale, qty, s.view.anon.as_ref());
         let times: Vec<i64> = st.bars.iter().map(|c| c.open_time).collect();
+        let mut bars: Vec<Value> = summary.iter().map(|b| json!(b)).collect();
         let mut indicators = Vec::new();
+        let mut asked: Vec<String> = Vec::new();
         for (meta, params) in resolved {
             let (at, computed) = self
                 .engine
                 .replay_indicator(&meta.id, params, times.len(), s.view.anon)
                 .await?;
             aligned(&meta.id, &at, &times)?;
-            indicators.push(s.view.indicator(&meta, &times, computed));
+            let (entry, values) = s.view.indicator(&meta, &times, computed);
+            indicators.push(entry);
+            // A module asked for again is keyed `<id>#2`, `<id>#3`, in the order asked.
+            asked.push(meta.id.clone());
+            let key = match asked.iter().filter(|m| **m == meta.id).count() {
+                1 => meta.id.clone(),
+                k => format!("{}#{k}", meta.id),
+            };
+            for (series, per_bar) in values {
+                for (bar, v) in bars.iter_mut().zip(per_bar) {
+                    bar["ind"][&key][&series] = v;
+                }
+            }
         }
+        let trades: Vec<Value> = closed_trades(&st).map(|t| s.view.trade(t)).collect();
+        s.seen.store(current, Ordering::SeqCst);
         let levels: Vec<Value> = self
             .engine
             .replay_drawing_levels()
@@ -658,12 +702,17 @@ impl ReplayAgent {
             .iter()
             .filter_map(|(id, level)| s.view.level(id, level, st.cut))
             .collect();
-        Ok(json!({
+        let mut out = json!({
             "state": s.view.state(&st, close),
             "bars": bars,
             "indicators": indicators,
             "levels": levels,
-        }))
+            "trades": trades,
+        });
+        if omitted > 0 {
+            out["omittedBars"] = omitted.into();
+        }
+        Ok(out)
     }
 
     /// Writes the session's file. An anonymized answer leaves out its size, which hints
@@ -690,6 +739,13 @@ impl ReplayAgent {
         *slot = None;
         Ok(json!({ "trades": trades, "stats": st.stats }))
     }
+}
+
+/// The last [`MAX_STATUS_TRADES`] closed trades of `st`, oldest first.
+fn closed_trades(st: &ReplayState) -> impl Iterator<Item = &sandchart_core::replay::Trade> {
+    let closed: Vec<_> = st.trades.iter().filter(|t| t.reason.is_closed()).collect();
+    let skip = closed.len().saturating_sub(MAX_STATUS_TRADES);
+    closed.into_iter().skip(skip)
 }
 
 /// Runs `f` on the open session, refusing when there is none, and replies for it.
@@ -734,8 +790,10 @@ impl ReplayAgent {
     }
 
     #[tool(
-        description = "Opens a trade at the last revealed close with a stop and a take \
-                       (both required). Returns the levels as applied to the price grid.",
+        description = "Opens a trade with a stop and a take, filled at the close of the last \
+                       revealed bar. From the next bar a stop or take fills at its level, or at \
+                       the bar's open when the bar opens beyond it; a bar that touches both \
+                       counts as the stop. Returns the levels as applied.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     async fn replay_open_trade(&self, Parameters(p): Parameters<OpenInput>) -> ToolResult {

@@ -613,6 +613,260 @@ async fn a_marker_stop_is_on_a_bar_the_status_marks() {
     }
 }
 
+/// `ind` of every bar in `status`, by key and series, oldest first.
+fn ind(status: &Value, key: &str, series: &str) -> Vec<Value> {
+    status["bars"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["ind"][key][series].clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn status_puts_indicator_values_on_their_bars() {
+    let h = harness(history(80), now_after(80)).await;
+    h.begin(false).await;
+    h.call("replay_step", json!({ "bars": 40 })).await;
+    let indicators = json!([
+        { "module": "builtin.ema", "params": { "period": 5 } },
+        { "module": "builtin.ema", "params": { "period": 10 } },
+        { "module": "builtin.bollinger" },
+        { "module": "builtin.setups", "params": { "ema": 5, "lookback": 3 } }
+    ]);
+    let five = h
+        .call(
+            "replay_status",
+            json!({ "lastBars": 5, "indicators": indicators }),
+        )
+        .await;
+    let three = h
+        .call(
+            "replay_status",
+            json!({ "lastBars": 3, "indicators": indicators }),
+        )
+        .await;
+    assert!(!five.to_string().contains("\"values\""), "{five}");
+    let bar = &five["bars"][4];
+    let keys: Vec<&String> = bar["ind"].as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["builtin.bollinger", "builtin.ema", "builtin.ema#2"]);
+    for series in ["basis", "upper", "lower"] {
+        assert!(bar["ind"]["builtin.bollinger"][series].is_f64(), "{series}");
+    }
+    assert_ne!(
+        bar["ind"]["builtin.ema"]["ema"],
+        bar["ind"]["builtin.ema#2"]["ema"]
+    );
+    // The same bar has the same values whatever the window.
+    for (key, series) in [
+        ("builtin.ema", "ema"),
+        ("builtin.ema#2", "ema"),
+        ("builtin.bollinger", "upper"),
+    ] {
+        assert_eq!(
+            ind(&five, key, series)[2..],
+            ind(&three, key, series)[..],
+            "{key}"
+        );
+    }
+    assert_eq!(five["bars"][2]["label"], three["bars"][0]["label"]);
+    // Markers stay with their module, labelled by bar.
+    let setups = &five["indicators"][3];
+    assert_eq!(setups["module"], "builtin.setups");
+    assert!(setups["series"][0]["markers"].is_array(), "{setups}");
+    assert_eq!(five["indicators"][0]["series"], json!([]));
+}
+
+#[tokio::test]
+async fn a_candidate_stop_says_what_fired() {
+    let flat = |i: usize, low: i64| Candle {
+        open_time: T0 + i as i64 * H,
+        open: 6_144_401,
+        high: 6_144_501,
+        low,
+        close: 6_144_401,
+        volume: 100_000_000,
+    };
+    // Bar 5 sweeps the lows before it, also in index terms.
+    let candles: Vec<Candle> = (0..CONTEXT + 41)
+        .map(|i| {
+            flat(
+                i,
+                if i == CONTEXT + 5 {
+                    6_100_000
+                } else {
+                    6_144_301
+                },
+            )
+        })
+        .collect();
+    let until = json!({ "bars": 20, "until": { "marker": {
+        "module": "builtin.setups", "params": { "lookback": 3, "pullback": false } } } });
+    for anonymize in [false, true] {
+        let h = harness(candles.clone(), now_after(40)).await;
+        h.begin(anonymize).await;
+        let stepped = h.call("replay_step", until.clone()).await;
+        assert_eq!(stepped["stopped"], "candidate");
+        let bar = match anonymize {
+            false => json!(START + 5 * H),
+            true => json!("bar 5, Sun 03:00 UTC"),
+        };
+        assert_eq!(
+            stepped["candidate"],
+            json!({ "bar": bar, "markers": [{ "shape": "up", "text": "SW" }] })
+        );
+        let next = h.call("replay_step", json!({ "bars": 2 })).await;
+        assert_eq!(next["stopped"], "maxBars");
+        assert!(next.get("candidate").is_none(), "{next}");
+    }
+    // A touch names the drawing and its level at the bar.
+    let candles = history(40);
+    let hline = candles[CONTEXT + 30].close;
+    for anonymize in [false, true] {
+        let h = harness(candles.clone(), now_after(40)).await;
+        h.begin(anonymize).await;
+        let until = json!({ "bars": 40, "until": { "touch": { "drawing": "hline-1" } } });
+        let stepped = h.call("replay_step", until).await;
+        assert_eq!(stepped["stopped"], "candidate", "{stepped}");
+        let c = &stepped["candidate"];
+        assert_eq!(c["drawing"], "hline-1");
+        // The bar that closes at the cut: its label, or its open time.
+        let cut = &stepped["state"]["cut"];
+        let bar = match anonymize {
+            true => cut.clone(),
+            false => json!(cut.as_i64().unwrap() - H),
+        };
+        assert_eq!(c["bar"], bar);
+        match anonymize {
+            false => {
+                assert_eq!(c["level"], hline);
+                assert_eq!(c["levelDecimal"], price(hline));
+            }
+            true => assert!(
+                c["level"].is_string() && c.get("levelDecimal").is_none(),
+                "{c}"
+            ),
+        }
+    }
+}
+
+#[tokio::test]
+async fn new_only_shows_the_bars_since_the_last_status() {
+    let h = harness(history(80), now_after(80)).await;
+    h.begin(false).await;
+    let first = h
+        .call("replay_status", json!({ "newOnly": true, "lastBars": 4 }))
+        .await;
+    assert_eq!(
+        first["bars"].as_array().unwrap().len(),
+        4,
+        "the first call is a plain one"
+    );
+    h.call("replay_step", json!({ "bars": 3 })).await;
+    let new = h
+        .call(
+            "replay_status",
+            json!({ "newOnly": true, "indicators": [{ "module": "builtin.ema", "params": { "period": 5 } }] }),
+        )
+        .await;
+    let labels: Vec<Value> = new["bars"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["label"].clone())
+        .collect();
+    let opens: Vec<i64> = (1..=3).map(|i| START + i * H).collect();
+    let want: Vec<Value> = opens.iter().map(|&t| json!(iso(t))).collect();
+    assert_eq!(labels, want);
+    assert!(new.get("omittedBars").is_none(), "{new}");
+    assert!(new["bars"][2]["ind"]["builtin.ema"]["ema"].is_f64());
+    let none = h.call("replay_status", json!({ "newOnly": true })).await;
+    assert_eq!(none["bars"], json!([]));
+    h.call("replay_step", json!({ "bars": 50 })).await;
+    let capped = h
+        .call("replay_status", json!({ "newOnly": true, "lastBars": 10 }))
+        .await;
+    assert_eq!(capped["bars"].as_array().unwrap().len(), 10);
+    assert_eq!(capped["omittedBars"], 40);
+    assert_eq!(capped["bars"][9]["label"], json!(iso(START + 53 * H)));
+    // A plain status counts as a look too.
+    h.call("replay_step", json!({ "bars": 2 })).await;
+    h.call("replay_status", json!({ "lastBars": 1 })).await;
+    let none = h.call("replay_status", json!({ "newOnly": true })).await;
+    assert_eq!(none["bars"], json!([]));
+    // A new session starts with no last look.
+    h.call("replay_end", json!({})).await;
+    h.begin(false).await;
+    let fresh = h
+        .call("replay_status", json!({ "newOnly": true, "lastBars": 5 }))
+        .await;
+    assert_eq!(fresh["bars"].as_array().unwrap().len(), 5);
+}
+
+/// `2026-06-01T08:00Z` for a time in milliseconds, as the plain bar summary labels it.
+fn iso(ms: i64) -> String {
+    let days = ms.div_euclid(86_400_000);
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    let min = ms.rem_euclid(86_400_000) / 60_000;
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}Z", min / 60, min % 60)
+}
+
+#[tokio::test]
+async fn status_lists_the_closed_trades_as_replay_end_does() {
+    let h = harness(history(80), now_after(80)).await;
+    let st = h.begin(true).await["state"].clone();
+    for _ in 0..21 {
+        h.call(
+            "replay_open_trade",
+            json!({ "side": "buy", "stop": "50", "take": "200" }),
+        )
+        .await;
+        h.call("replay_step", json!({})).await;
+        h.call("replay_close_trade", json!({})).await;
+    }
+    h.call("replay_open_trade", open_args(&st, "buy", 500, 2000))
+        .await;
+    let status = h.call("replay_status", json!({ "lastBars": 1 })).await;
+    let trades = status["trades"].as_array().unwrap();
+    assert_eq!(trades.len(), 20, "the last 20");
+    assert_eq!(status["state"]["closedTrades"], 21);
+    assert!(status["state"]["openTrade"].is_object());
+    let ended = h.call("replay_end", json!({})).await;
+    let all = ended["trades"].as_array().unwrap();
+    assert_eq!(all.len(), 22, "replay_end has the open one too");
+    assert_eq!(trades[..], all[1..21]);
+    assert_eq!(trades[19]["side"], "buy");
+    assert_eq!(trades[19]["reason"], "manual");
+    assert!(trades[19]["entryPrice"].is_string(), "{}", trades[19]);
+}
+
+#[tokio::test]
+async fn open_trade_describes_the_fills() {
+    let h = harness(history(5), now_after(5)).await;
+    let tools = h.client.list_all_tools().await.unwrap();
+    let open = tools
+        .iter()
+        .find(|t| t.name == "replay_open_trade")
+        .unwrap();
+    let text = open.description.clone().unwrap();
+    for fact in [
+        "close of the last revealed bar",
+        "at the bar's open when the bar opens beyond it",
+        "counts as the stop",
+    ] {
+        assert_contains(&text, fact);
+    }
+}
+
 #[tokio::test]
 async fn second_begin_is_refused() {
     let h = harness(history(40), now_after(40)).await;
@@ -859,6 +1113,10 @@ async fn anonymized_answers_hide_symbol_times_and_prices() {
         ("replay_edit_trade", json!({ "take": "250" })),
         ("replay_edit_trade", json!({ "stop": "200" })),
         ("replay_step", json!({ "bars": 40 })),
+        (
+            "replay_status",
+            json!({ "newOnly": true, "lastBars": 10, "indicators": indicators }),
+        ),
         ("replay_close_trade", json!({})),
         ("replay_edit_trade", json!({ "stop": "90" })),
         (
@@ -878,6 +1136,7 @@ async fn anonymized_answers_hide_symbol_times_and_prices() {
             "replay_status",
             json!({ "lastBars": 200, "indicators": indicators }),
         ),
+        ("replay_status", json!({ "newOnly": true })),
         ("replay_step", json!({ "bars": 6000 })),
         ("replay_step", json!({ "bars": 5000 })),
         (
@@ -891,8 +1150,8 @@ async fn anonymized_answers_hide_symbol_times_and_prices() {
     for (name, args) in calls {
         answers.push(h.raw(name, args).await.1);
     }
-    assert_eq!(answers.len(), 21);
-    assert_eq!(answers[19], json!({ "path": saved }).to_string());
+    assert_eq!(answers.len(), 23);
+    assert_eq!(answers[21], json!({ "path": saved }).to_string());
     for a in &answers {
         assert_hidden(a, &candles);
     }
@@ -901,6 +1160,10 @@ async fn anonymized_answers_hide_symbol_times_and_prices() {
     assert_contains(&all, "\"stopped\":\"caughtUp\"");
     assert_contains(&all, "\"kind\":\"hline\"");
     assert_contains(&all, "\"bar\":\"bar ");
+    assert_contains(&all, "\"trades\":[{");
+    assert_contains(&all, "\"ind\":{");
+    assert_contains(&all, "\"omittedBars\"");
+    assert_contains(&all, "\"candidate\":{");
 
     // No number is of the real magnitudes: the price, the volume or the real MACD.
     let real_price = 61_443.01;
@@ -927,9 +1190,9 @@ async fn anonymized_answers_hide_symbol_times_and_prices() {
             json!({ "lastBars": 50, "indicators": [{ "module": "builtin.macd" }] }),
         )
         .await;
-    let real_macd = median_abs(&plain["indicators"][0]);
+    let real_macd = median_abs(&plain, "builtin.macd");
     let anon: Value = serde_json::from_str(&answers[1]).unwrap();
-    let anon_macd = median_abs(&anon["indicators"][3]);
+    let anon_macd = median_abs(&anon, "builtin.macd");
     assert!(real_macd > 20.0, "{real_macd}");
     let expected = real_macd * 100.0 / (candles[CONTEXT].close as f64 / 100.0);
     assert!(
@@ -953,18 +1216,13 @@ fn all_numbers(v: &Value, out: &mut Vec<f64>) {
     }
 }
 
-/// The median absolute value of every series of one indicator's output.
-fn median_abs(indicator: &Value) -> f64 {
+/// The median absolute value of every series of indicator `key` over the bars of `status`.
+fn median_abs(status: &Value, key: &str) -> f64 {
     let mut all = Vec::new();
-    for s in indicator["series"].as_array().unwrap() {
-        all.extend(
-            s["values"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(Value::as_f64)
-                .map(f64::abs),
-        );
+    for b in status["bars"].as_array().unwrap() {
+        for v in b["ind"][key].as_object().unwrap().values() {
+            all.extend(v.as_f64().map(f64::abs));
+        }
     }
     assert!(!all.is_empty());
     all.sort_by(f64::total_cmp);
@@ -1173,6 +1431,19 @@ async fn script(h: &Harness, anonymize: bool, catch_up: bool) -> Run {
         )
         .await);
     say(h.raw("replay_step", json!({ "bars": 40 })).await);
+    let new = say(h
+        .raw(
+            "replay_status",
+            json!({ "newOnly": true, "lastBars": 10, "indicators": indicators }),
+        )
+        .await);
+    assert_eq!(new["omittedBars"], 30, "{new}");
+    say(h
+        .raw(
+            "replay_status",
+            json!({ "newOnly": true, "indicators": indicators }),
+        )
+        .await);
     say(h
         .raw(
             "replay_status",
@@ -1203,6 +1474,12 @@ async fn script(h: &Harness, anonymize: bool, catch_up: bool) -> Run {
             .raw("replay_step", json!({ "bars": 12, "until": marker }))
             .await);
     }
+    say(h
+        .raw(
+            "replay_status",
+            json!({ "newOnly": true, "indicators": indicators }),
+        )
+        .await);
     let st3 = say(h.raw("replay_status", json!({ "lastBars": 1 })).await)["state"].clone();
     say(h
         .raw("replay_open_trade", open_args(&st3, "buy", 985, 1030))
@@ -1341,7 +1618,12 @@ async fn no_answer_depends_on_bars_after_the_cut() {
         // The longer exchange's bars after the cut did reach the cache.
         assert!(newest(&stored(&b).await) > START + LAST as i64 * H);
         assert_same(&ra, &rb, &what);
-        assert_contains(&ra.answers.join("\n"), "\"stopped\":\"caughtUp\"");
+        let all = ra.answers.join("\n");
+        assert_contains(&all, "\"stopped\":\"caughtUp\"");
+        // The script reaches the new fields: a candidate, closed trades, values on bars.
+        assert_contains(&all, "\"candidate\":{");
+        assert_contains(&all, "\"trades\":[{");
+        assert_contains(&all, "\"ind\":{");
     }
 }
 
@@ -1578,9 +1860,7 @@ async fn scale_free_indicator_values_match_the_plain_session() {
     let h = harness(candles, now_after(80)).await;
     let rsi = json!({ "lastBars": 60, "indicators": [{ "module": "builtin.rsi" }] });
     let values = |v: &Value| -> Vec<f64> {
-        v["indicators"][0]["series"][0]["values"]
-            .as_array()
-            .unwrap()
+        ind(v, "builtin.rsi", "rsi")
             .iter()
             .filter_map(Value::as_f64)
             .collect()
@@ -1676,6 +1956,10 @@ async fn preset_session_runs_and_never_names_the_pair() {
         ("replay_open_trade", open_args(&st, "buy", 990, 1010)),
         ("replay_edit_trade", json!({ "take": "250" })),
         ("replay_step", json!({ "bars": 40 })),
+        (
+            "replay_status",
+            json!({ "newOnly": true, "lastBars": 10, "indicators": indicators }),
+        ),
         ("replay_close_trade", json!({})),
         (
             "replay_step",
@@ -1701,6 +1985,7 @@ async fn preset_session_runs_and_never_names_the_pair() {
     }
     let all = seen.join("\n");
     assert_contains(&all, "\"stopped\":\"caughtUp\"");
+    assert_contains(&all, "\"candidate\":{");
     for text in &seen {
         assert_hidden(text, &candles);
     }
