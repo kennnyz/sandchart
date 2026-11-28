@@ -357,7 +357,7 @@ An anonymized answer has:
 - **Marker text with digits is withheld** (a text such as `"low 61443.01"` could carry a real price). The texts of `builtin.setups` (`PB`, `SW`, `PB+SW`) are kept.
 - **Error messages are plain**: an engine message that could carry a time, a price or the pair is replaced by `the replay refused this request; the details are hidden in an anonymized session, and replay_status shows where the session is`.
 
-With `"anonymize": false` prices are ticks at the pair's `priceScale` with a `<field>Decimal` next to each, times are Unix milliseconds, `replay_begin` also returns the `instrument` and the `sessionId`, and and a trade's `side` reads `"buy"` or `"sell"`, as the agent sends it, in every session. The bars of `replay_status` are the exception: they always come as decimal strings, with an ISO time as the label (`2026-06-01T07:00Z`) and the volume as a decimal at the pair's `qtyScale`, not as ticks with a `<field>Decimal`. The answers below are anonymized.
+With `"anonymize": false` prices are ticks at the pair's `priceScale` with a `<field>Decimal` next to each, times are Unix milliseconds, `replay_begin` also returns the `instrument` and the `sessionId`, and a trade's `side` reads `"buy"` or `"sell"`, as the agent sends it, in every session. The bars of `replay_status` are the exception: they always come as decimal strings, with an ISO time as the label (`2026-06-01T07:00Z`) and the volume as a decimal at the pair's `qtyScale`, not as ticks with a `<field>Decimal`. The answers below are anonymized.
 
 ### Tools of the mode
 
