@@ -273,6 +273,21 @@ pub(crate) async fn indicator_params(
     Ok((meta, params))
 }
 
+/// One installed indicator as `list_indicators` (and the agent's `replay_indicators`) shows
+/// it: id, name, parameters with their kind, range and default, and output series.
+pub(crate) fn indicator_json(i: &sandchart_engine::IndicatorInfo) -> Value {
+    json!({
+        "id": i.meta.id,
+        "name": i.meta.name,
+        "version": i.meta.version,
+        "description": i.meta.description,
+        "builtin": i.builtin,
+        "repaints": i.repaints,
+        "params": i.meta.params,
+        "series": i.meta.series,
+    })
+}
+
 impl Sandchart {
     pub fn new(engine: Arc<Engine>) -> Self {
         Self {
@@ -458,22 +473,7 @@ impl Sandchart {
     )]
     async fn list_indicators(&self) -> ToolResult {
         let list = self.engine.indicators().await;
-        let indicators: Vec<Value> = list
-            .indicators
-            .iter()
-            .map(|i| {
-                json!({
-                    "id": i.meta.id,
-                    "name": i.meta.name,
-                    "version": i.meta.version,
-                    "description": i.meta.description,
-                    "builtin": i.builtin,
-                    "repaints": i.repaints,
-                    "params": i.meta.params,
-                    "series": i.meta.series,
-                })
-            })
-            .collect();
+        let indicators: Vec<Value> = list.indicators.iter().map(indicator_json).collect();
         ok(json!({ "indicators": indicators, "failed": list.failed, "error": list.error }))
     }
 

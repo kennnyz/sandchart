@@ -314,6 +314,7 @@ async fn agent_mode_lists_only_session_tools() {
     tools.sort_by(|a, b| a.name.cmp(&b.name));
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
     assert_eq!(names, AGENT_TOOLS);
+    assert_eq!(AGENT_TOOLS.len(), 14);
     for t in &tools {
         let d = t.description.as_deref().unwrap_or_default();
         assert!(!d.is_empty() && d.len() < 300, "{}: {d:?}", t.name);
@@ -888,10 +889,17 @@ async fn second_begin_is_refused() {
 #[tokio::test]
 async fn step_before_begin_is_refused() {
     let h = harness(history(40), now_after(40)).await;
-    for tool in AGENT_TOOLS.iter().filter(|t| **t != "replay_begin") {
+    // The list of indicators needs no session.
+    h.call("replay_indicators", json!({})).await;
+    let needs = |t: &&&str| !["replay_begin", "replay_indicators"].contains(*t);
+    for tool in AGENT_TOOLS.iter().filter(needs) {
         let args = match *tool {
             "replay_open_trade" => json!({ "side": "buy", "stop": "99", "take": "101" }),
             "replay_save" => json!({ "path": "/tmp/x.replay" }),
+            "replay_draw" => json!({ "kind": "level", "price": "99" }),
+            "replay_erase" | "replay_indicator_off" => json!({ "id": "d1" }),
+            "replay_note" => json!({ "text": "waiting" }),
+            "replay_indicator_on" => json!({ "module": "builtin.ema" }),
             _ => json!({}),
         };
         let e = h.fail(tool, args).await;
@@ -1149,6 +1157,59 @@ async fn anonymized_answers_hide_symbol_times_and_prices() {
         ("replay_save", json!({ "path": saved })),
         ("replay_end", json!({})),
     ];
+    // The marks of a second session: drawn, listed and shown.
+    let marks = [
+        (
+            "replay_begin",
+            json!({ "symbol": "BTCUSDT", "base": "1h", "start": START }),
+        ),
+        ("replay_step", json!({ "bars": 4 })),
+        (
+            "replay_draw",
+            json!({ "kind": "level", "price": "99", "label": "floor" }),
+        ),
+        (
+            "replay_draw",
+            json!({ "kind": "trend", "from": { "bar": 1, "price": "99" }, "to": { "bar": 4, "price": "101" } }),
+        ),
+        (
+            "replay_draw",
+            json!({ "kind": "zone", "from": { "bar": -5, "price": "98" }, "to": { "bar": 2, "price": "102" } }),
+        ),
+        (
+            "replay_draw",
+            json!({ "kind": "zone", "from": { "bar": -5, "price": "98" }, "to": { "bar": 9, "price": "102" } }),
+        ),
+        ("replay_draw", json!({ "kind": "level", "price": "100001" })),
+        ("replay_erase", json!({ "id": "d2" })),
+        ("replay_erase", json!({ "id": "d9" })),
+        ("replay_note", json!({ "text": "a floor under the range" })),
+        ("replay_note", json!({ "text": "" })),
+        ("replay_indicators", json!({})),
+        ("replay_indicator_on", json!({ "module": "builtin.macd" })),
+        (
+            "replay_indicator_on",
+            json!({ "module": "builtin.ema", "params": { "period": 0 } }),
+        ),
+        (
+            "replay_status",
+            json!({ "lastBars": 20, "indicators": indicators }),
+        ),
+        (
+            "replay_step",
+            json!({ "bars": 20, "until": { "touch": { "drawing": "d1" } } }),
+        ),
+        ("replay_indicator_off", json!({ "id": "i1" })),
+        ("replay_status", json!({ "newOnly": true })),
+    ];
+    let mut mark_answers = Vec::new();
+    for (name, args) in marks {
+        mark_answers.push(without_labels(&h.raw(name, args).await.1));
+    }
+    for a in &mark_answers {
+        assert_hidden(a, &candles);
+    }
+    assert_contains(&mark_answers.join("\n"), "\"drawings\":[{");
     for (name, args) in calls {
         answers.push(h.raw(name, args).await.1);
     }
@@ -1453,6 +1514,63 @@ async fn script(h: &Harness, anonymize: bool, catch_up: bool) -> Run {
         )
         .await);
     say(h.raw("replay_close_trade", json!({})).await);
+    // Marks: each kind of drawing, an erase, a note, an indicator on and off, the list, and a
+    // status after each.
+    let marks = [
+        ("replay_draw", draw_level(anonymize, level(&st2, 995))),
+        (
+            "replay_draw",
+            draw_span(
+                anonymize,
+                "trend",
+                (1, level(&st2, 990)),
+                (3, level(&st2, 1005)),
+            ),
+        ),
+        (
+            "replay_draw",
+            draw_span(
+                anonymize,
+                "zone",
+                (-3, level(&st2, 985)),
+                (2, level(&st2, 1010)),
+            ),
+        ),
+        (
+            "replay_draw",
+            draw_span(
+                anonymize,
+                "trend",
+                (1, level(&st2, 990)),
+                (500, level(&st2, 1005)),
+            ),
+        ),
+        ("replay_erase", json!({ "id": "d2" })),
+        (
+            "replay_note",
+            json!({ "text": "range between the level and the zone" }),
+        ),
+        ("replay_indicators", json!({})),
+        (
+            "replay_indicator_on",
+            json!({ "module": "builtin.ema", "params": { "period": 5 } }),
+        ),
+        (
+            "replay_indicator_on",
+            json!({ "module": "builtin.bollinger" }),
+        ),
+        ("replay_indicator_off", json!({ "id": "i1" })),
+    ];
+    for (name, args) in marks {
+        say(h.raw(name, args).await);
+        say(h.raw("replay_status", json!({ "lastBars": 3 })).await);
+    }
+    say(h
+        .raw(
+            "replay_step",
+            json!({ "bars": 8, "until": { "touch": { "drawing": "d1" } } }),
+        )
+        .await);
     say(h
         .raw(
             "replay_step",
@@ -1626,6 +1744,10 @@ async fn no_answer_depends_on_bars_after_the_cut() {
         assert_contains(&all, "\"candidate\":{");
         assert_contains(&all, "\"trades\":[{");
         assert_contains(&all, "\"ind\":{");
+        assert_contains(&all, "\"drawings\":[{");
+        assert_contains(&all, "\"activeIndicators\":[{");
+        let file: Value = serde_json::from_slice(&ra.file).unwrap();
+        assert_eq!(file["version"], 3, "the saved file has the marks");
     }
 }
 
@@ -2253,4 +2375,652 @@ async fn a_preset_begin_that_cannot_be_published_is_anonymized() {
         )
         .await;
     assert_contains(&e, "BTCUSDT at 1700000000000 refused");
+}
+
+// ---- Marks: drawings, notes and indicators of the agent's own (agent marks plan, task 3) ----
+
+/// The input coordinate of bar `n` (0 is the bar at the start): its number when anonymized,
+/// else its open time.
+fn bar_at(anonymize: bool, n: i64) -> Value {
+    match anonymize {
+        true => json!(n),
+        false => json!(START + n * H),
+    }
+}
+
+/// `args` with the pair's priceScale when prices are ticks.
+fn scaled(anonymize: bool, mut args: Value) -> Value {
+    if !anonymize {
+        args["priceScale"] = json!(2);
+    }
+    args
+}
+
+fn draw_level(anonymize: bool, price: Value) -> Value {
+    scaled(anonymize, json!({ "kind": "level", "price": price }))
+}
+
+fn draw_span(anonymize: bool, kind: &str, from: (i64, Value), to: (i64, Value)) -> Value {
+    scaled(
+        anonymize,
+        json!({ "kind": kind,
+                "from": { "bar": bar_at(anonymize, from.0), "price": from.1 },
+                "to": { "bar": bar_at(anonymize, to.0), "price": to.1 } }),
+    )
+}
+
+/// `text` with the labels of the agent's drawings left out: they are the agent's own input,
+/// shown back as written, not something the server tells it.
+fn without_labels(text: &str) -> String {
+    fn strip(v: &mut Value, in_drawing: bool) {
+        match v {
+            Value::Object(o) => {
+                if in_drawing {
+                    o.remove("label");
+                }
+                for (k, x) in o.iter_mut() {
+                    strip(x, in_drawing || k == "drawing" || k == "drawings");
+                }
+            }
+            Value::Array(a) => a.iter_mut().for_each(|x| strip(x, in_drawing)),
+            _ => {}
+        }
+    }
+    match serde_json::from_str::<Value>(text) {
+        Ok(mut v) => {
+            strip(&mut v, false);
+            v.to_string()
+        }
+        Err(_) => text.to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn replay_indicators_lists_the_modules_with_their_params_and_pane() {
+    let h = harness(history(5), now_after(5)).await;
+    let got = h.call("replay_indicators", json!({})).await;
+    let list = got["indicators"].as_array().unwrap();
+    let find = |id: &str| list.iter().find(|i| i["id"] == id).unwrap().clone();
+    let ema = find("builtin.ema");
+    assert_eq!(ema["pane"], "price");
+    assert_eq!(ema["name"], "EMA");
+    assert_eq!(ema["params"][0]["id"], "period");
+    assert_eq!(
+        ema["params"][0]["kind"],
+        json!({ "int": { "min": 1, "max": 1000 } })
+    );
+    assert_eq!(ema["series"][0]["id"], "ema");
+    assert_eq!(find("builtin.rsi")["pane"], "own");
+    assert_eq!(find("builtin.setups")["series"][0]["kind"], "markers");
+}
+
+#[tokio::test]
+async fn draw_erase_note_and_indicators_happy_path() {
+    for anonymize in [false, true] {
+        let h = harness(history(40), now_after(40)).await;
+        let st = h.begin(anonymize).await["state"].clone();
+        h.call("replay_step", json!({ "bars": 3 })).await;
+        let mut lv = draw_level(anonymize, level(&st, 990));
+        lv["label"] = json!("support");
+        let d1 = h.call("replay_draw", lv).await;
+        assert_eq!(d1["id"], "d1");
+        let d = &d1["drawing"];
+        assert_eq!(
+            (d["id"].clone(), d["kind"].clone()),
+            (json!("d1"), json!("level"))
+        );
+        assert_eq!(d["label"], "support");
+        assert_eq!(d["since"], bar_at(anonymize, 3));
+        match anonymize {
+            true => assert_eq!(d["level"], "99.0000"),
+            false => {
+                let p = history(40)[CONTEXT].close * 990 / 1000;
+                assert_eq!(
+                    (d["level"].clone(), d["levelDecimal"].clone()),
+                    (json!(p), json!(price(p)))
+                );
+            }
+        }
+        let d2 = h
+            .call(
+                "replay_draw",
+                draw_span(
+                    anonymize,
+                    "trend",
+                    (1, level(&st, 995)),
+                    (3, level(&st, 1000)),
+                ),
+            )
+            .await;
+        assert_eq!(d2["id"], "d2");
+        assert_eq!(d2["drawing"]["kind"], "trend");
+        assert_eq!(d2["drawing"]["extend"], true);
+        assert_eq!(d2["drawing"]["from"]["bar"], bar_at(anonymize, 1));
+        assert!(
+            !d2["drawing"]["level"].is_null(),
+            "a trend has a level at the cut"
+        );
+        let mut zone = draw_span(
+            anonymize,
+            "zone",
+            (0, level(&st, 980)),
+            (2, level(&st, 1010)),
+        );
+        zone["extend"] = json!(false);
+        let d3 = h.call("replay_draw", zone).await;
+        assert_eq!(d3["drawing"]["extend"], false);
+        assert!(d3["drawing"].get("level").is_none(), "a zone has no level");
+        let left = h.call("replay_erase", json!({ "id": "d2" })).await;
+        let ids: Vec<&Value> = left["drawings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| &d["id"])
+            .collect();
+        assert_eq!(ids, [&json!("d1"), &json!("d3")]);
+        let noted = h
+            .call("replay_note", json!({ "text": "holding above support" }))
+            .await;
+        let cut = h.call("replay_status", json!({ "lastBars": 1 })).await["state"]["cut"].clone();
+        assert_eq!(noted, json!({ "ok": true, "bar": cut, "notes": 1 }));
+        let on = h
+            .call(
+                "replay_indicator_on",
+                json!({ "module": "builtin.ema", "params": { "period": 5 } }),
+            )
+            .await;
+        assert_eq!(
+            on,
+            json!({ "id": "i1", "active": [{ "id": "i1", "module": "builtin.ema", "params": { "period": 5 } }] })
+        );
+        let status = h.call("replay_status", json!({ "lastBars": 3 })).await;
+        assert_eq!(
+            status["state"]["marks"],
+            json!({ "drawings": 2, "notes": 1, "indicators": 1 })
+        );
+        assert_eq!(status["drawings"].as_array().unwrap().len(), 2);
+        assert_eq!(status["activeIndicators"], on["active"]);
+        assert!(status["bars"][2]["ind"]["i1"]["ema"].is_f64(), "{status}");
+        assert!(
+            !status.to_string().contains("holding above"),
+            "a note is not echoed"
+        );
+        let off = h.call("replay_indicator_off", json!({ "id": "i1" })).await;
+        assert_eq!(off, json!({ "active": [] }));
+        // The app reads them from the row.
+        let row = h.engine.agent_sessions().await.unwrap().remove(0);
+        assert_eq!(
+            row.marks.len(),
+            7,
+            "three draws, an erase, a note, on and off"
+        );
+    }
+}
+
+#[tokio::test]
+async fn status_shows_active_indicators_without_being_asked() {
+    for anonymize in [false, true] {
+        let h = harness(history(40), now_after(40)).await;
+        h.begin(anonymize).await;
+        h.call("replay_indicator_on", json!({ "module": "builtin.rsi" }))
+            .await;
+        h.call(
+            "replay_indicator_on",
+            json!({ "module": "builtin.ema", "params": { "period": 9 } }),
+        )
+        .await;
+        h.call("replay_step", json!({ "bars": 2 })).await;
+        let st = h
+            .call(
+                "replay_status",
+                json!({ "lastBars": 4, "indicators": [{ "module": "builtin.ema", "params": { "period": 9 } }] }),
+            )
+            .await;
+        // Asked for and switched on: the same values under both keys.
+        assert_eq!(ind(&st, "i2", "ema"), ind(&st, "builtin.ema", "ema"));
+        assert!(ind(&st, "i1", "rsi").iter().all(Value::is_f64));
+        let ids: Vec<&Value> = st["activeIndicators"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| &i["id"])
+            .collect();
+        assert_eq!(ids, [&json!("i1"), &json!("i2")]);
+    }
+}
+
+#[tokio::test]
+async fn more_than_five_indicators_in_one_answer_is_refused() {
+    let h = harness(history(40), now_after(40)).await;
+    h.begin(true).await;
+    for _ in 0..3 {
+        h.call("replay_indicator_on", json!({ "module": "builtin.sma" }))
+            .await;
+    }
+    let three = json!([{ "module": "builtin.ema" }, { "module": "builtin.rsi" }, { "module": "builtin.macd" }]);
+    let e = h
+        .fail("replay_status", json!({ "indicators": three }))
+        .await;
+    assert_eq!(
+        e,
+        "at most 5 indicators in one answer: 3 are on, 3 were asked for"
+    );
+    let two = json!([{ "module": "builtin.ema" }, { "module": "builtin.rsi" }]);
+    h.call("replay_status", json!({ "indicators": two })).await;
+}
+
+#[tokio::test]
+async fn drawing_a_bar_that_is_not_revealed_is_refused() {
+    for anonymize in [false, true] {
+        let h = harness(history(40), now_after(40)).await;
+        let st = h.begin(anonymize).await["state"].clone();
+        h.call("replay_step", json!({ "bars": 3 })).await;
+        let mut bars = vec![
+            bar_at(anonymize, 4),
+            bar_at(anonymize, -501),
+            bar_at(anonymize, 40),
+        ];
+        if !anonymize {
+            bars.push(json!(START + H / 2));
+        }
+        for bar in bars {
+            for kind in ["trend", "zone"] {
+                let args = scaled(
+                    anonymize,
+                    json!({ "kind": kind, "from": { "bar": bar_at(anonymize, 1), "price": level(&st, 990) },
+                            "to": { "bar": bar, "price": level(&st, 1010) } }),
+                );
+                let e = h.fail("replay_draw", args).await;
+                assert_eq!(e, "a bar must be one of the revealed bars", "{kind} {bar}");
+            }
+        }
+        // Bar 3, the current one, is revealed.
+        h.call(
+            "replay_draw",
+            draw_span(
+                anonymize,
+                "trend",
+                (1, level(&st, 990)),
+                (3, level(&st, 1010)),
+            ),
+        )
+        .await;
+    }
+}
+
+/// Neither a price out of range nor a bar off the revealed ones gets an answer that depends
+/// on the reference price, for any kind of drawing.
+#[tokio::test]
+async fn a_drawing_price_out_of_range_gets_one_answer_whatever_the_price() {
+    let prices = ["0", "0.0000", "100000.0001", "123456789.5", "999999999999"];
+    let bars = [4, 1_000_001, -1_000_001, i64::MAX, i64::MIN];
+    let mut runs = Vec::new();
+    for d in [1, 122_886] {
+        let h = harness(divided(history(40), d), now_after(40)).await;
+        h.begin(true).await;
+        h.call("replay_step", json!({ "bars": 3 })).await;
+        let mut answers = Vec::new();
+        for p in prices {
+            answers.push(
+                h.raw("replay_draw", json!({ "kind": "level", "price": p }))
+                    .await,
+            );
+            for kind in ["trend", "zone"] {
+                let from = json!({ "kind": kind, "from": { "bar": 1, "price": p }, "to": { "bar": 2, "price": "100" } });
+                let to = json!({ "kind": kind, "from": { "bar": 1, "price": "90" }, "to": { "bar": 2, "price": p } });
+                answers.push(h.raw("replay_draw", from).await);
+                answers.push(h.raw("replay_draw", to).await);
+            }
+        }
+        for b in bars {
+            for kind in ["trend", "zone"] {
+                let args = json!({ "kind": kind, "from": { "bar": 1, "price": "90" }, "to": { "bar": b, "price": "110" } });
+                answers.push(h.raw("replay_draw", args).await);
+            }
+        }
+        runs.push(answers);
+    }
+    assert_eq!(runs[0], runs[1]);
+    for (failed, text) in &runs[0] {
+        assert!(*failed, "{text}");
+        assert!(
+            text == "a level must be between 0.0001 and 100000.0000"
+                || text == "a bar must be one of the revealed bars",
+            "{text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn mark_validation_says_what_to_fix() {
+    let h = harness(history(40), now_after(40)).await;
+    let st = h.begin(true).await["state"].clone();
+    let cases = [
+        (
+            json!({ "kind": "level", "price": "99", "from": { "bar": 0, "price": "99" } }),
+            "a level takes a price, and no from, to or extend",
+        ),
+        (
+            json!({ "kind": "level", "price": "99", "extend": false }),
+            "a level takes a price, and no from, to or extend",
+        ),
+        (
+            json!({ "kind": "level" }),
+            "a level takes a price, and no from, to or extend",
+        ),
+        (
+            json!({ "kind": "trend", "price": "99" }),
+            "a trend takes from and to, and no price",
+        ),
+        (
+            json!({ "kind": "zone", "from": { "bar": 0, "price": "99" } }),
+            "a zone takes from and to, and no price",
+        ),
+        (
+            json!({ "kind": "level", "price": "99", "priceScale": 2 }),
+            "priceScale is not used in an anonymized session: prices are index values",
+        ),
+        (
+            json!({ "kind": "level", "price": 9900 }),
+            "price must be an index value as a string, like \"98.5000\", in an anonymized session",
+        ),
+        (
+            json!({ "kind": "level", "price": "99.12345" }),
+            "price must be an index value with at most 4 decimals, like \"98.5000\", not \"99.12345\"",
+        ),
+    ];
+    for (args, want) in cases {
+        assert_eq!(h.fail("replay_draw", args.clone()).await, want, "{args}");
+    }
+    let e = h
+        .fail("replay_draw", json!({ "kind": "circle", "price": "99" }))
+        .await;
+    assert_contains(&e, "unknown variant `circle`");
+    let e = h
+        .fail("replay_note", json!({ "text": "x", "bar": 1 }))
+        .await;
+    assert_contains(&e, "unknown field `bar`");
+    let _ = st;
+    // Plain: ticks with the pair's scale.
+    let h = harness(history(40), now_after(40)).await;
+    h.begin(false).await;
+    let e = h
+        .fail(
+            "replay_draw",
+            json!({ "kind": "level", "price": 6_000_000 }),
+        )
+        .await;
+    assert_eq!(e, "priceScale is required with ticks: the pair's is 2");
+    let e = h
+        .fail(
+            "replay_draw",
+            json!({ "kind": "level", "price": "99", "priceScale": 2 }),
+        )
+        .await;
+    assert_eq!(e, "price must be integer ticks at the pair's priceScale 2");
+}
+
+/// Every refusal of the marks' own rules reaches the agent in full, the same in both modes
+/// (none of them carries a price or a time).
+#[tokio::test]
+async fn mark_refusals_are_anonymized() {
+    let mut texts = Vec::new();
+    for anonymize in [false, true] {
+        let h = harness(history(40), now_after(40)).await;
+        let st = h.begin(anonymize).await["state"].clone();
+        h.call("replay_step", json!({ "bars": 3 })).await;
+        let mut got = Vec::new();
+        for i in 0..30 {
+            h.call("replay_draw", draw_level(anonymize, level(&st, 900 + i)))
+                .await;
+        }
+        got.push(
+            h.fail("replay_draw", draw_level(anonymize, level(&st, 950)))
+                .await,
+        );
+        h.call("replay_erase", json!({ "id": "d30" })).await;
+        for _ in 0..5 {
+            h.call("replay_indicator_on", json!({ "module": "builtin.sma" }))
+                .await;
+        }
+        got.push(
+            h.fail("replay_indicator_on", json!({ "module": "builtin.sma" }))
+                .await,
+        );
+        got.push(h.fail("replay_erase", json!({ "id": "d99" })).await);
+        got.push(h.fail("replay_erase", json!({ "id": "d30" })).await);
+        got.push(h.fail("replay_indicator_off", json!({ "id": "i9" })).await);
+        got.push(
+            h.fail(
+                "replay_draw",
+                draw_span(
+                    anonymize,
+                    "trend",
+                    (2, level(&st, 990)),
+                    (2, level(&st, 1010)),
+                ),
+            )
+            .await,
+        );
+        got.push(
+            h.fail(
+                "replay_draw",
+                draw_span(
+                    anonymize,
+                    "zone",
+                    (1, level(&st, 990)),
+                    (2, level(&st, 990)),
+                ),
+            )
+            .await,
+        );
+        got.push(
+            h.fail("replay_note", json!({ "text": "x".repeat(501) }))
+                .await,
+        );
+        got.push(h.fail("replay_note", json!({ "text": "" })).await);
+        let mut long = draw_level(anonymize, level(&st, 950));
+        long["label"] = json!("y".repeat(41));
+        got.push(h.fail("replay_draw", long).await);
+        got.push(
+            h.fail("replay_indicator_on", json!({ "module": "builtin.nope" }))
+                .await,
+        );
+        got.push(
+            h.fail(
+                "replay_indicator_on",
+                json!({ "module": "builtin.ema", "params": { "period": 0 } }),
+            )
+            .await,
+        );
+        got.push(
+            h.fail(
+                "replay_indicator_on",
+                json!({ "module": "builtin.ema", "params": { "nope": 1 } }),
+            )
+            .await,
+        );
+        got.push(
+            h.fail(
+                "replay_step",
+                json!({ "until": { "touch": { "drawing": "d30" } } }),
+            )
+            .await,
+        );
+        texts.push(got);
+    }
+    let want = [
+        "at most 30 drawings at a time; erase one first",
+        "at most 5 indicators at a time; switch one off first",
+        "no drawing d99 to erase",
+        "no drawing d30 to erase",
+        "no indicator i9 to switch off",
+        "a trend line needs two points at different times",
+        "a zone needs two different prices",
+        "a note needs 1 to 500 bytes of text, not 501",
+        "a note needs 1 to 500 bytes of text, not 0",
+        "a label needs 1 to 40 bytes, not 41",
+        "no indicator \"builtin.nope\"; available: builtin.sma, builtin.ema, builtin.bollinger, builtin.rsi, builtin.macd, builtin.setups",
+        "parameter \"period\" of builtin.ema: the integer 0 does not fit an integer in 1..=1000",
+        "builtin.ema has no parameter \"nope\"; its parameters are: period, source",
+        "drawing d30 does not exist",
+    ];
+    assert_eq!(texts[0], want);
+    assert_eq!(texts[1], want);
+}
+
+#[tokio::test]
+async fn until_touch_takes_a_session_drawing() {
+    for anonymize in [false, true] {
+        let h = harness(history(40), now_after(40)).await;
+        h.begin(anonymize).await;
+        // The owner's hline-1 at the same price as the agent's d1: they stop on one bar.
+        let levels = h.call("replay_status", json!({ "lastBars": 1 })).await["levels"].clone();
+        let hline = levels
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["id"] == "hline-1")
+            .unwrap()["level"]
+            .clone();
+        h.call("replay_draw", draw_level(anonymize, hline.clone()))
+            .await;
+        let until = |d: &str| json!({ "bars": 40, "until": { "touch": { "drawing": d } } });
+        let mine = h.call("replay_step", until("d1")).await;
+        assert_eq!(mine["stopped"], "candidate", "{mine}");
+        assert_eq!(mine["candidate"]["drawing"], "d1");
+        assert_eq!(mine["candidate"]["level"], hline);
+        h.call("replay_end", json!({})).await;
+        h.begin(anonymize).await;
+        let owners = h.call("replay_step", until("hline-1")).await;
+        assert_eq!(owners["candidate"]["bar"], mine["candidate"]["bar"]);
+    }
+}
+
+#[tokio::test]
+async fn a_mark_that_stood_but_failed_to_publish_says_so() {
+    let stands = "; the change stands, and replay_status shows where the session is";
+    for anonymize in [false, true] {
+        let h = harness(history(40), now_after(40)).await;
+        let st = h.begin(anonymize).await["state"].clone();
+        refuse_agent_rows(&h);
+        let calls = [
+            ("replay_draw", draw_level(anonymize, level(&st, 990))),
+            ("replay_note", json!({ "text": "waiting for a pullback" })),
+            ("replay_indicator_on", json!({ "module": "builtin.ema" })),
+            ("replay_indicator_off", json!({ "id": "i1" })),
+            ("replay_erase", json!({ "id": "d1" })),
+        ];
+        for (name, args) in calls {
+            let e = h.fail(name, args).await;
+            assert!(e.ends_with(stands), "{name}: {e}");
+            assert_eq!(anonymize, !e.contains("BTCUSDT"), "{e}");
+        }
+        let marks =
+            h.call("replay_status", json!({ "lastBars": 1 })).await["state"]["marks"].clone();
+        assert_eq!(marks, json!({ "drawings": 0, "notes": 1, "indicators": 0 }));
+    }
+}
+
+#[tokio::test]
+async fn saved_file_with_marks_is_version_3_and_run_replay_gives_equal_stats() {
+    let h = harness(history(40), now_after(40)).await;
+    let st = h.begin(true).await["state"].clone();
+    h.call("replay_draw", draw_level(true, level(&st, 990)))
+        .await;
+    h.call("replay_note", json!({ "text": "buying the support" }))
+        .await;
+    h.call("replay_indicator_on", json!({ "module": "builtin.ema" }))
+        .await;
+    h.call("replay_open_trade", open_args(&st, "buy", 995, 1003))
+        .await;
+    h.call("replay_step", json!({ "bars": 20 })).await;
+    let now = h.call("replay_status", json!({ "lastBars": 1 })).await["state"].clone();
+    if now["openTrade"].is_object() {
+        h.call("replay_close_trade", json!({})).await;
+    }
+    let path = h.dir.path().join("marks.replay");
+    h.call("replay_save", json!({ "path": path.to_str().unwrap() }))
+        .await;
+    let ended = h.call("replay_end", json!({})).await;
+    let file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(file["version"], 3);
+    assert_eq!(file["marks"].as_array().unwrap().len(), 3);
+
+    let other = tempfile::tempdir().unwrap();
+    let engine = Engine::open_secondary(other.path(), None, vec![]).unwrap();
+    let (server_io, client_io) = tokio::io::duplex(1 << 20);
+    tokio::spawn(async move {
+        let running = Sandchart::new(Arc::new(engine))
+            .serve(server_io)
+            .await
+            .unwrap();
+        let _ = running.waiting().await;
+    });
+    let client = ().serve(client_io).await.unwrap();
+    let args = json!({ "path": path.to_str().unwrap() });
+    let r = client
+        .call_tool(
+            CallToolRequestParams::new("run_replay")
+                .with_arguments(args.as_object().cloned().unwrap()),
+        )
+        .await
+        .unwrap();
+    let got = r.structured_content.unwrap();
+    assert_eq!(got["stats"], ended["stats"]);
+    assert_eq!(got["stats"]["count"], 1);
+}
+
+#[tokio::test]
+async fn preset_session_marks_never_name_the_pair() {
+    let candles = history(40);
+    let p = preset("binance/BTCUSDT", START, true, false);
+    let h = preset_harness(candles.clone(), now_after(40), Some(p)).await;
+    let st = h.call("replay_begin", json!({})).await["state"].clone();
+    let mut seen = Vec::new();
+    for t in h.client.list_all_tools().await.unwrap() {
+        seen.push(t.description.clone().unwrap_or_default().to_string());
+        seen.push(Value::Object((*t.input_schema).clone()).to_string());
+    }
+    seen.push(h.client.peer_info().unwrap().instructions.clone().unwrap());
+    h.call("replay_step", json!({ "bars": 3 })).await;
+    let mut lv = draw_level(true, level(&st, 990));
+    lv["label"] = json!("support");
+    let calls = [
+        ("replay_indicators", json!({})),
+        ("replay_draw", lv),
+        (
+            "replay_draw",
+            draw_span(true, "trend", (1, level(&st, 995)), (3, level(&st, 1001))),
+        ),
+        (
+            "replay_draw",
+            draw_span(true, "zone", (-2, level(&st, 980)), (2, level(&st, 1010))),
+        ),
+        ("replay_erase", json!({ "id": "d2" })),
+        ("replay_erase", json!({ "id": "d2" })),
+        ("replay_note", json!({ "text": "range" })),
+        (
+            "replay_indicator_on",
+            json!({ "module": "builtin.ema", "params": { "period": 5 } }),
+        ),
+        ("replay_status", json!({ "lastBars": 10 })),
+        (
+            "replay_step",
+            json!({ "bars": 5, "until": { "touch": { "drawing": "d1" } } }),
+        ),
+        ("replay_indicator_off", json!({ "id": "i1" })),
+        (
+            "replay_draw",
+            draw_span(true, "trend", (1, level(&st, 995)), (90, level(&st, 1001))),
+        ),
+        ("replay_status", json!({ "newOnly": true })),
+    ];
+    for (name, args) in calls {
+        seen.push(without_labels(&h.raw(name, args).await.1));
+    }
+    for text in &seen {
+        assert_hidden(text, &candles);
+    }
+    assert_contains(&seen.join("\n"), "\"drawings\":[{");
 }

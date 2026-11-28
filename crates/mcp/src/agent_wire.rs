@@ -8,6 +8,7 @@
 
 use sandchart_core::agent::{Anon, INDEX_SCALE, Round};
 use sandchart_core::alert::Level;
+use sandchart_core::marks::{Shape, ViewDrawing, ViewIndicator};
 use sandchart_core::position::Side;
 use sandchart_core::replay::{ExitReason, Trade};
 use sandchart_core::{Timeframe, format_scaled};
@@ -173,6 +174,72 @@ pub struct SaveInput {
     pub path: String,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum DrawKind {
+    Level,
+    Trend,
+    Zone,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PointInput {
+    /// A revealed bar: its number when anonymized (0 is the bar at the start), else its open
+    /// time in Unix ms.
+    pub bar: i64,
+    /// An index string like "98.5000" when anonymized, else ticks.
+    pub price: PriceInput,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DrawInput {
+    /// level, trend or zone.
+    pub kind: DrawKind,
+    /// The price of a level.
+    pub price: Option<PriceInput>,
+    /// The first point of a trend or a zone.
+    pub from: Option<PointInput>,
+    /// The second point of a trend or a zone.
+    pub to: Option<PointInput>,
+    /// A trend or a zone goes on to the right; default true.
+    pub extend: Option<bool>,
+    /// A short label, 1 to 40 bytes.
+    pub label: Option<String>,
+    /// The pair's priceScale; required with ticks, not given in an anonymized session.
+    pub price_scale: Option<u8>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IdInput {
+    /// The id the tool that made it returned, e.g. "d3" or "i1".
+    pub id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NoteInput {
+    /// 1 to 500 bytes: what you see and why you act or wait.
+    pub text: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IndicatorOnInput {
+    /// Indicator module id, as replay_indicators lists it, e.g. "builtin.ema".
+    pub module: String,
+    /// Parameter values by parameter id; missing ones take their default.
+    pub params: Option<Map<String, Value>>,
+}
+
+/// The one refusal of a bar that is not revealed: the same in every session, so it says
+/// nothing about the times or the prices of the pair.
+pub const BAR_REFUSED: &str = "a bar must be one of the revealed bars";
+/// Most bars a bar number may be away from the start (a month walk is bounded by it).
+const MAX_BAR_NUMBER: i64 = 1_000_000;
+
 pub const SHORTS_REFUSED: &str =
     "this session takes longs only; replay_begin with allowShort to allow shorts";
 pub const PRESET_SHORTS_REFUSED: &str =
@@ -192,12 +259,25 @@ const NEWER_FAILED: &str = "newer bars could not be loaded; the next replay_step
 
 /// Engine messages that name no time, price or pair, so they reach an anonymized agent
 /// as they are.
-const SAFE_PREFIXES: [&str; 5] = [
+const SAFE_PREFIXES: [&str; 17] = [
     "the replay has caught up with real time",
     "the replay changed while it",
     "a step can stop at a touch",
     "drawing ",
     "the line does not fit",
+    // The rules of marks (`marks::check`): counts, lengths, ids and the agent's own names.
+    "a session holds at most",
+    "at most 30 drawings at a time",
+    "at most 5 indicators at a time",
+    "a new drawing gets the id",
+    "a new indicator gets the id",
+    "a label needs 1 to",
+    "a note needs 1 to",
+    "no drawing ",
+    "no indicator ",
+    "a trend line needs two points",
+    "a zone needs two different prices",
+    "parameter ",
 ];
 
 /// A failed step for the agent: the engine's error worded for the session, and whether
@@ -238,6 +318,17 @@ pub fn aligned(module: &str, at: &[i64], times: &[i64], computed: &Computed) -> 
 /// What the agent reads for an engine error. The simulation's trade rules become plain
 /// advice; in an anonymized session anything else that may carry a time, a price or the
 /// pair is replaced by a notice.
+/// A refused mark for the agent: an anchor the engine finds off the revealed bars (it names
+/// the time) becomes [`BAR_REFUSED`] in every session; anything else as [`engine_message`].
+pub fn mark_message(e: &EngineError, anon: bool) -> String {
+    match e {
+        EngineError::Replay(m) if m.starts_with("point a: ") || m.starts_with("point b: ") => {
+            BAR_REFUSED.into()
+        }
+        _ => engine_message(e, anon),
+    }
+}
+
 pub fn engine_message(e: &EngineError, anon: bool) -> String {
     let msg = e.to_string();
     let rule = msg
@@ -284,6 +375,8 @@ pub struct View {
     pub anon: Option<Anon>,
     pub base: Timeframe,
     pub price_scale: u8,
+    /// The session's start: the close of bar 0, the bar revealed at the begin.
+    pub start: i64,
 }
 
 /// The open time of the base bar that closes at `t`.
@@ -364,6 +457,99 @@ impl View {
     }
 
     /// A trade; its side is `buy` or `sell`, as the agent sends it.
+    /// The open time of the bar the agent named: by number when anonymized (as the labels
+    /// count them), else its open time as given. Whether it is a revealed bar is the
+    /// engine's check.
+    pub fn bar_open(&self, bar: i64) -> Result<i64, String> {
+        if self.anon.is_none() {
+            return Ok(bar);
+        }
+        if bar.unsigned_abs() > MAX_BAR_NUMBER.unsigned_abs() {
+            return Err(BAR_REFUSED.into());
+        }
+        if let Some(ms) = self.base.fixed_ms() {
+            return (bar - 1)
+                .checked_mul(ms)
+                .and_then(|d| self.start.checked_add(d))
+                .ok_or_else(|| BAR_REFUSED.to_owned());
+        }
+        // Calendar months: walk the buckets, as the labels count them.
+        let mut cur = self.start;
+        for _ in bar..1 {
+            cur = self.base.bucket_start(cur - 1);
+        }
+        for _ in 1..bar {
+            cur = self.base.bucket_end(cur);
+        }
+        Ok(cur)
+    }
+
+    /// A bar by its open time in the agent's input terms: its number when anonymized (the
+    /// integer of its label), else the time.
+    pub fn bar_number(&self, open_time: i64) -> Value {
+        if self.anon.is_none() {
+            return open_time.into();
+        }
+        if let Some(ms) = self.base.fixed_ms() {
+            return ((open_time - self.start).div_euclid(ms) + 1).into();
+        }
+        let (mut n, mut cur) = (1i64, self.start);
+        if open_time >= self.start {
+            while self.base.bucket_end(cur) <= open_time {
+                cur = self.base.bucket_end(cur);
+                n += 1;
+            }
+        } else {
+            while cur > open_time {
+                cur = self.base.bucket_start(cur - 1);
+                n -= 1;
+            }
+        }
+        n.into()
+    }
+
+    /// A drawing of the session at `cut`: its kind, label and points in the agent's terms,
+    /// the level at the cut of a level or a trend (`null` where a trend has none), and the
+    /// bar it was drawn on.
+    pub fn drawing(&self, d: &ViewDrawing, cut: i64) -> Value {
+        let mut m = Map::new();
+        m.insert("id".into(), d.id.as_str().into());
+        let point = |a: sandchart_core::Anchor| {
+            let mut p = Map::new();
+            p.insert("bar".into(), self.bar_number(a.t));
+            self.put_price(&mut p, "price", Some(a.p));
+            Value::Object(p)
+        };
+        let (kind, level, points) = match d.shape {
+            Shape::Level { p } => ("level", Some(Some(p)), None),
+            Shape::Trend { a, b, extend_right } => {
+                let line = Level::Line {
+                    a,
+                    b,
+                    extend_left: false,
+                    extend_right,
+                };
+                ("trend", Some(line.at(cut)), Some((a, b, extend_right)))
+            }
+            Shape::Zone { a, b, extend_right } => ("zone", None, Some((a, b, extend_right))),
+        };
+        m.insert("kind".into(), kind.into());
+        m.insert("label".into(), json!(d.label));
+        if let Some(level) = level {
+            self.put_price(&mut m, "level", level);
+        }
+        if let Some((a, b, extend)) = points {
+            m.insert("from".into(), point(a));
+            m.insert("to".into(), point(b));
+            m.insert("extend".into(), extend.into());
+        }
+        m.insert(
+            "since".into(),
+            self.bar_number(open_of_close(self.base, d.since)),
+        );
+        Value::Object(m)
+    }
+
     pub fn trade(&self, t: &Trade) -> Value {
         if self.anon.is_none() {
             let mut v = wire::trade(t, self.price_scale);
@@ -407,6 +593,14 @@ impl View {
         m.insert("closedTrades".into(), closed.into());
         m.insert("stats".into(), json!(st.stats));
         m.insert("caughtUp".into(), st.caught_up.into());
+        m.insert(
+            "marks".into(),
+            json!({
+                "drawings": st.marks.drawings.len(),
+                "notes": st.marks.notes.len(),
+                "indicators": st.marks.indicators.len(),
+            }),
+        );
         Value::Object(m)
     }
 
@@ -497,6 +691,16 @@ impl View {
         }
         Value::Object(m)
     }
+}
+
+/// An indicator the session switched on: its id, module and parameters by id.
+pub fn active_indicator(i: &ViewIndicator) -> Value {
+    let params: Map<String, Value> = i
+        .params
+        .iter()
+        .map(|(k, v)| (k.clone(), json!(v)))
+        .collect();
+    json!({ "id": i.id, "module": i.module, "params": params })
 }
 
 pub fn side_name(s: Side) -> &'static str {

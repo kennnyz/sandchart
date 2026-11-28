@@ -15,7 +15,10 @@ use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
+use sandchart_core::Anchor;
+use sandchart_core::agent::Round;
 use sandchart_core::agent::{Anon, MAX_SUMMARY_BARS, bar_summary};
+use sandchart_core::marks::{MarkBody, MarksView, ParamValue as MarkParam, Shape};
 use sandchart_core::position::Side;
 use sandchart_core::replay::{Command, ExitReason};
 use sandchart_core::{Instrument, Timeframe};
@@ -24,22 +27,31 @@ use sandchart_engine::{
 };
 use serde_json::{Value, json};
 
+use sandchart_indicators::{Pane, ParamValue as HostParam};
+
 use crate::agent_wire::{
-    BeginInput, EditInput, NO_TRADE, OpenInput, PRESET_SHORTS_REFUSED, SHORTS_REFUSED, SaveInput,
-    SideInput, StatusInput, StepInput, UntilInput, View, aligned, check_levels, command_stood,
-    engine_message, rounding, step_failed, stopped_name,
+    BeginInput, DrawInput, DrawKind, EditInput, IdInput, IndicatorOnInput, NO_TRADE, NoteInput,
+    OpenInput, PRESET_SHORTS_REFUSED, PointInput, PriceInput, SHORTS_REFUSED, SaveInput, SideInput,
+    StatusInput, StepInput, UntilInput, View, active_indicator, aligned, check_levels,
+    command_stood, engine_message, mark_message, rounding, step_failed, stopped_name,
 };
 use crate::{
-    Sandchart, ToolResult, capped, check_name, check_scale, indicator_params, ok, timeframe,
-    write_replay,
+    Sandchart, ToolResult, capped, check_name, check_scale, indicator_json, indicator_params, ok,
+    timeframe, write_replay,
 };
 
 /// The tools of the replay agent mode, sorted.
-pub const AGENT_TOOLS: [&str; 8] = [
+pub const AGENT_TOOLS: [&str; 14] = [
     "replay_begin",
     "replay_close_trade",
+    "replay_draw",
     "replay_edit_trade",
     "replay_end",
+    "replay_erase",
+    "replay_indicator_off",
+    "replay_indicator_on",
+    "replay_indicators",
+    "replay_note",
     "replay_open_trade",
     "replay_save",
     "replay_status",
@@ -67,7 +79,9 @@ replay_status shows the last bars, indicators and drawing levels; replay_end fin
 Results are in R (the trade's gain over its initial risk). In an anonymized session prices \
 are index values where the session's first price is 100.0000 (send them as strings like \
 \"98.5000\") and bars are labelled by number. Trades are longs (buy) only unless the session \
-allows shorts. Nothing here can see bars that are not revealed yet."
+allows shorts. Nothing here can see bars that are not revealed yet. You can mark levels, trend \
+lines and zones, leave notes and switch indicators on; whoever watches the session sees them. \
+Mark prices as levels instead of quoting numbers in notes."
         )
     };
 }
@@ -480,6 +494,7 @@ impl ReplayAgent {
                 anon,
                 base,
                 price_scale: instrument.price_scale,
+                start: st.cut,
             },
             instrument,
             allow_short,
@@ -646,16 +661,23 @@ impl ReplayAgent {
             )
             .into());
         }
+        let head = self.engine.replay_state(s.view.base, u32::MAX, u32::MAX)?;
+        let active = head.marks.indicators;
+        if active.len() + specs.len() > MAX_STATUS_INDICATORS {
+            return Err(format!(
+                "at most {MAX_STATUS_INDICATORS} indicators in one answer: {} are on, {} were \
+                 asked for",
+                active.len(),
+                specs.len()
+            )
+            .into());
+        }
         let mut resolved = Vec::new();
         for spec in specs {
             resolved.push(indicator_params(&self.engine, &spec.module, spec.params).await?);
         }
         // With newOnly, the bars after the last one the previous status showed.
-        let current = i64::from(
-            self.engine
-                .replay_state(s.view.base, u32::MAX, u32::MAX)?
-                .current,
-        );
+        let current = i64::from(head.current);
         let seen = s.seen.load(Ordering::SeqCst);
         let (shown, omitted) = match p.new_only.unwrap_or(false) && seen >= 0 {
             true => {
@@ -691,6 +713,32 @@ impl ReplayAgent {
                 }
             }
         }
+        // The session's own indicators, keyed by their id, on the same (index) bars.
+        for i in &active {
+            let params = i
+                .params
+                .iter()
+                .map(|(k, v)| (k.clone(), host_param(v)))
+                .collect();
+            let (at, computed) = self
+                .engine
+                .replay_indicator(&i.module, params, times.len(), s.view.anon)
+                .await?;
+            aligned(&i.module, &at, &times, &computed)?;
+            let meta = self.meta(&i.module).await?;
+            let (_, values) = s.view.indicator(&meta, &times, computed);
+            for (series, per_bar) in values {
+                for (bar, v) in bars.iter_mut().zip(per_bar) {
+                    bar["ind"][&i.id][&series] = v;
+                }
+            }
+        }
+        let drawings: Vec<Value> = st
+            .marks
+            .drawings
+            .iter()
+            .map(|d| s.view.drawing(d, st.cut))
+            .collect();
         let trades: Vec<Value> = closed_trades(&st).map(|t| s.view.trade(t)).collect();
         let levels: Vec<Value> = self
             .engine
@@ -704,12 +752,138 @@ impl ReplayAgent {
             "bars": bars,
             "indicators": indicators,
             "levels": levels,
+            "drawings": drawings,
+            "activeIndicators": active.iter().map(active_indicator).collect::<Vec<_>>(),
             "trades": trades,
         });
         if omitted > 0 {
             out["omittedBars"] = omitted.into();
         }
         Ok((out, current))
+    }
+
+    /// The meta of an installed module.
+    async fn meta(&self, module: &str) -> Result<sandchart_indicators::Meta, Fail> {
+        let list = self.engine.indicators().await;
+        list.indicators
+            .iter()
+            .find(|i| i.meta.id == module)
+            .map(|i| i.meta.clone())
+            .ok_or_else(|| Fail::Said(format!("no indicator {module:?}")))
+    }
+
+    /// Appends a mark at the cut and publishes the session; a refusal is worded for the
+    /// session, and a publish that fails after the mark stood says that it stands.
+    async fn mark(&self, s: &Session, body: MarkBody) -> Result<Option<String>, Fail> {
+        let id = self
+            .engine
+            .replay_mark(body)
+            .await
+            .map_err(|e| Fail::Said(mark_message(&e, s.view.anon.is_some())))?;
+        self.publish_stood(s).await?;
+        Ok(id)
+    }
+
+    /// The session's marks at its cut.
+    fn marks(&self, s: &Session) -> Result<(i64, MarksView), Fail> {
+        let st = self.engine.replay_state(s.view.base, u32::MAX, u32::MAX)?;
+        Ok((st.cut, st.marks))
+    }
+
+    /// A price the agent gave for a mark, rounded to the nearest tick.
+    fn mark_price(&self, s: &Session, what: &str, p: &PriceInput) -> Result<i64, Fail> {
+        Ok(s.view.ticks(what, p, Round::Nearest)?)
+    }
+
+    fn point(&self, s: &Session, what: &str, p: &PointInput) -> Result<Anchor, Fail> {
+        let p_ticks = self.mark_price(s, what, &p.price)?;
+        Ok(Anchor {
+            t: s.view.bar_open(p.bar)?,
+            p: p_ticks,
+        })
+    }
+
+    async fn draw(&self, s: &Session, p: DrawInput) -> Answer {
+        self.check_price_scale(s, p.price_scale)?;
+        let extend = p.extend.unwrap_or(true);
+        let shape = match (p.kind, &p.price, &p.from, &p.to) {
+            (DrawKind::Level, Some(price), None, None) if p.extend.is_none() => Shape::Level {
+                p: self.mark_price(s, "price", price)?,
+            },
+            (DrawKind::Level, ..) => {
+                return Err("a level takes a price, and no from, to or extend".into());
+            }
+            (kind, None, Some(from), Some(to)) => {
+                let (a, b) = (self.point(s, "from", from)?, self.point(s, "to", to)?);
+                match kind {
+                    DrawKind::Trend => Shape::Trend {
+                        a,
+                        b,
+                        extend_right: extend,
+                    },
+                    _ => Shape::Zone {
+                        a,
+                        b,
+                        extend_right: extend,
+                    },
+                }
+            }
+            (DrawKind::Trend, ..) => return Err("a trend takes from and to, and no price".into()),
+            (DrawKind::Zone, ..) => return Err("a zone takes from and to, and no price".into()),
+        };
+        let body = MarkBody::Draw {
+            id: String::new(),
+            shape,
+            label: p.label,
+        };
+        let id = self.mark(s, body).await?.unwrap_or_default();
+        let (cut, view) = self.marks(s)?;
+        let drawing = view
+            .drawings
+            .iter()
+            .find(|d| d.id == id)
+            .map_or(Value::Null, |d| s.view.drawing(d, cut));
+        Ok(json!({ "id": id, "drawing": drawing }))
+    }
+
+    async fn erase(&self, s: &Session, p: IdInput) -> Answer {
+        self.mark(s, MarkBody::Erase { id: p.id }).await?;
+        let (cut, view) = self.marks(s)?;
+        let drawings: Vec<Value> = view
+            .drawings
+            .iter()
+            .map(|d| s.view.drawing(d, cut))
+            .collect();
+        Ok(json!({ "drawings": drawings }))
+    }
+
+    async fn note(&self, s: &Session, p: NoteInput) -> Answer {
+        self.mark(s, MarkBody::Note { text: p.text }).await?;
+        let (cut, view) = self.marks(s)?;
+        Ok(json!({ "ok": true, "bar": s.view.close_time(cut), "notes": view.notes.len() }))
+    }
+
+    async fn indicator_on(&self, s: &Session, p: IndicatorOnInput) -> Answer {
+        let (meta, params) = indicator_params(&self.engine, &p.module, p.params).await?;
+        let body = MarkBody::IndicatorOn {
+            id: String::new(),
+            module: meta.id,
+            params: params
+                .into_iter()
+                .map(|(k, v)| (k, core_param(v)))
+                .collect(),
+        };
+        let id = self.mark(s, body).await?.unwrap_or_default();
+        let (_, view) = self.marks(s)?;
+        let active: Vec<Value> = view.indicators.iter().map(active_indicator).collect();
+        Ok(json!({ "id": id, "active": active }))
+    }
+
+    async fn indicator_off(&self, s: &Session, p: IdInput) -> Answer {
+        self.mark(s, MarkBody::IndicatorOff { id: p.id }).await?;
+        let (_, view) = self.marks(s)?;
+        let active: Vec<Value> = view.indicators.iter().map(active_indicator).collect();
+        Ok(json!({ "active": active }))
     }
 
     /// Writes the session's file. An anonymized answer leaves out its size, which hints
@@ -735,6 +909,26 @@ impl ReplayAgent {
         let trades: Vec<Value> = st.trades.iter().map(|t| s.view.trade(t)).collect();
         *slot = None;
         Ok(json!({ "trades": trades, "stats": st.stats }))
+    }
+}
+
+/// A mark's parameter as the indicator host takes it.
+fn host_param(v: &MarkParam) -> HostParam {
+    match v {
+        MarkParam::Int(i) => HostParam::Int(*i),
+        MarkParam::Float(f) => HostParam::Float(*f),
+        MarkParam::Bool(b) => HostParam::Boolean(*b),
+        MarkParam::Choice(c) => HostParam::Choice(c.clone()),
+    }
+}
+
+/// A checked host parameter as a mark stores it.
+fn core_param(v: HostParam) -> MarkParam {
+    match v {
+        HostParam::Int(i) => MarkParam::Int(i),
+        HostParam::Float(f) => MarkParam::Float(f),
+        HostParam::Boolean(b) => MarkParam::Bool(b),
+        HostParam::Choice(c) => MarkParam::Choice(c),
     }
 }
 
@@ -846,6 +1040,72 @@ impl ReplayAgent {
     )]
     async fn replay_save(&self, Parameters(p): Parameters<SaveInput>) -> ToolResult {
         with_session!(self, |s| self.save(s, p))
+    }
+
+    #[tool(
+        description = "The indicators the session can switch on or compute: id, name, pane \
+                       (price or own), parameters with their kind, default and range or \
+                       choices, and output series.",
+        annotations(read_only_hint = true)
+    )]
+    async fn replay_indicators(&self) -> ToolResult {
+        let list = self.engine.indicators().await;
+        let indicators: Vec<Value> = list
+            .indicators
+            .iter()
+            .map(|i| {
+                let mut v = indicator_json(i);
+                let price = i.meta.series.iter().all(|s| s.pane == Pane::Price);
+                v["pane"] = if price { "price" } else { "own" }.into();
+                v
+            })
+            .collect();
+        ok(json!({ "indicators": indicators }))
+    }
+
+    #[tool(
+        description = "Switches an indicator on for the session: whoever watches sees it, and \
+                       replay_status shows its values on every bar under the returned id. At \
+                       most 5 at a time.",
+        annotations(read_only_hint = false, destructive_hint = false)
+    )]
+    async fn replay_indicator_on(&self, Parameters(p): Parameters<IndicatorOnInput>) -> ToolResult {
+        with_session!(self, |s| self.indicator_on(s, p))
+    }
+
+    #[tool(
+        description = "Switches off an indicator replay_indicator_on switched on.",
+        annotations(read_only_hint = false, destructive_hint = false)
+    )]
+    async fn replay_indicator_off(&self, Parameters(p): Parameters<IdInput>) -> ToolResult {
+        with_session!(self, |s| self.indicator_off(s, p))
+    }
+
+    #[tool(
+        description = "Draws a level (price), a trend line or a zone (from and to, each a \
+                       revealed bar and a price) on the chart, with an optional label; at \
+                       most 30 at a time. Returns its id and the drawing as applied.",
+        annotations(read_only_hint = false, destructive_hint = false)
+    )]
+    async fn replay_draw(&self, Parameters(p): Parameters<DrawInput>) -> ToolResult {
+        with_session!(self, |s| self.draw(s, p))
+    }
+
+    #[tool(
+        description = "Erases a drawing replay_draw made; returns the drawings left.",
+        annotations(read_only_hint = false, destructive_hint = false)
+    )]
+    async fn replay_erase(&self, Parameters(p): Parameters<IdInput>) -> ToolResult {
+        with_session!(self, |s| self.erase(s, p))
+    }
+
+    #[tool(
+        description = "Leave a short note on the current bar: what you see and why you act or \
+                       wait. Mark prices as levels instead of quoting numbers.",
+        annotations(read_only_hint = false, destructive_hint = false)
+    )]
+    async fn replay_note(&self, Parameters(p): Parameters<NoteInput>) -> ToolResult {
+        with_session!(self, |s| self.note(s, p))
     }
 
     #[tool(
