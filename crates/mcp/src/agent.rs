@@ -235,6 +235,19 @@ impl ReplayAgent {
         }
     }
 
+    /// Ends the open session, if any: its row is marked ended and the engine leaves it.
+    /// `main` calls it once the client is gone (it closed stdin, a budget cap, a crash), so
+    /// a session not ended with `replay_end` does not stay active.
+    pub async fn shutdown(&self) -> Result<(), String> {
+        let mut guard = self.session.lock().await;
+        let Some(s) = guard.take() else {
+            return Ok(());
+        };
+        let ended = self.engine.agent_end(&s.id).await;
+        self.engine.replay_exit();
+        ended.map_err(crate::err)
+    }
+
     /// Every tool result passes here. An engine error is worded for the session; an
     /// anonymized answer that names the pair is withheld (it would be a bug).
     fn reply(shown: Option<&Shown>, r: Answer) -> ToolResult {

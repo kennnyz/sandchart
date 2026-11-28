@@ -161,11 +161,17 @@ async fn run(dirs: Dirs) -> Result<(), String> {
     let started = |e| format!("the MCP session did not start: {e}");
     let failed = |e| format!("the MCP session failed: {e}");
     if dirs.replay_agent {
-        let service = ReplayAgent::with_preset(engine, dirs.preset)
+        let agent = ReplayAgent::with_preset(engine, dirs.preset);
+        let service = agent
+            .clone()
             .serve(rmcp::transport::stdio())
             .await
             .map_err(started)?;
-        service.waiting().await.map_err(failed)?;
+        // However the connection ended, a session left open is ended for the app.
+        let waited = service.waiting().await;
+        let ended = agent.shutdown().await;
+        waited.map_err(failed)?;
+        ended.map_err(|e| format!("the replay session could not be ended: {e}"))?;
     } else {
         let service = Sandchart::new(engine)
             .serve(rmcp::transport::stdio())

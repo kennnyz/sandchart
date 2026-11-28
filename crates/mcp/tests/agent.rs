@@ -150,6 +150,8 @@ struct Harness {
     dir: tempfile::TempDir,
     engine: Arc<Engine>,
     clock: Arc<AtomicI64>,
+    /// The server, as `main` keeps it to end the session after the client is gone.
+    agent: ReplayAgent,
 }
 
 /// The agent server over an exchange serving `candles`, with the clock at `now`, the
@@ -221,6 +223,7 @@ async fn preset_harness(candles: Vec<Candle>, now: i64, preset: Option<Preset>) 
     engine.save_drawing(line("trend-late", late)).await.unwrap();
     let (server_io, client_io) = tokio::io::duplex(1 << 22);
     let server = ReplayAgent::with_preset(Arc::clone(&engine), preset);
+    let agent = server.clone();
     tokio::spawn(async move {
         let running = server.serve(server_io).await.unwrap();
         let _ = running.waiting().await;
@@ -232,6 +235,7 @@ async fn preset_harness(candles: Vec<Candle>, now: i64, preset: Option<Preset>) 
         dir,
         engine,
         clock,
+        agent,
     }
 }
 
@@ -407,6 +411,34 @@ async fn begin_step_open_close_end_happy_path() {
     assert!(!rows[0].active);
     // The process is free for a new session.
     h.begin(true).await;
+}
+
+/// A client that goes away without replay_end (a budget cap, a crash) leaves no active
+/// row: the server ends the session when the connection closes.
+#[tokio::test]
+async fn a_session_ends_when_its_client_disconnects() {
+    let h = harness(history(40), now_after(40)).await;
+    h.begin(true).await;
+    h.call("replay_step", json!({ "bars": 3 })).await;
+    assert!(h.engine.agent_sessions().await.unwrap()[0].active);
+    let Harness {
+        client,
+        engine,
+        agent,
+        ..
+    } = h;
+    client.cancel().await.unwrap();
+    agent.shutdown().await.unwrap();
+    let rows = engine.agent_sessions().await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(!rows[0].active);
+    assert!(
+        engine
+            .replay_state(sandchart_core::Timeframe::H1, 0, 0)
+            .is_err()
+    );
+    // Nothing open: a second call does nothing.
+    agent.shutdown().await.unwrap();
 }
 
 #[tokio::test]
