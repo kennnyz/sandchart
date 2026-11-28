@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { Anchor, Drawing } from "../../backend/types";
 import { PriceScale } from "../scale";
+import { countingArray } from "./testReads";
 import { Coords } from "./geometry";
 import type { ToolId } from "./registry";
 import { DrawingState, HISTORY_LIMIT, type DrawingChange } from "./state";
@@ -480,50 +481,28 @@ describe("a drawing the engine stored differently", () => {
   });
 });
 
-/**
- * Elements the array scans run by `fn` look at (includes, indexOf, find, findIndex, some, every,
- * filter): a count of work, not a time, so the machine's load cannot change it. Lookups in a Set
- * or a Map count nothing.
- */
-function scanned(fn: () => void): number {
-  let n = 0;
-  const methods = ["includes", "indexOf", "find", "findIndex", "some", "every", "filter"] as const;
-  const spies = methods.map((m) => {
-    const orig = Array.prototype[m] as (...a: unknown[]) => unknown;
-    return vi.spyOn(Array.prototype, m).mockImplementation(function (this: unknown[], ...a: unknown[]) {
-      n += this.length;
-      return orig.apply(this, a);
-    } as never);
-  });
-  try {
-    fn();
-  } finally {
-    for (const s of spies) s.mockRestore();
-  }
-  return n;
-}
 
 describe("DrawingState with many drawings", () => {
   it("keeps selection checks constant-time with 2000 selected", () => {
-    /** Array elements looked at by 50 hit-test passes over `n` selected drawings, plus a lookup of each by id. */
-    const work = (n: number) => {
-      const { s } = setup();
-      const list = Array.from({ length: n }, (_, i) => stored(`d${i}`, i, i));
-      s.reset(list);
-      s.setSelection(list.map((d) => d.id));
-      let hits = 0;
-      const looked = scanned(() => {
-        // A hit test asks every drawing whether it is selected, on every pointer move.
-        for (let move = 0; move < 50; move++) for (const d of list) if (s.isSelected(d.id)) hits++;
-        for (const d of list) s.byId(d.id);
-      });
-      expect(hits).toBe(50 * n);
-      expect(s.selectedDrawings()).toHaveLength(n);
-      return looked;
-    };
-    // A set and a map look at nothing per check; a scan of the selection per check would look at
-    // 50 * n * n / 2 elements (100 million at 2000).
-    expect(work(500)).toBe(0);
-    expect(work(2000)).toBe(0);
+    const { s } = setup();
+    const n = 2000;
+    const list = Array.from({ length: n }, (_, i) => stored(`d${i}`, i, i));
+    s.reset(list);
+    s.setSelection(list.map((d) => d.id));
+    // Every read of the drawings or the selection is counted, in any kind of loop.
+    const count = { reads: 0 };
+    s.drawings = countingArray(s.drawings, count);
+    const st = s as unknown as { picked: readonly string[] };
+    st.picked = countingArray(st.picked, count);
+    let hits = 0;
+    // A hit test asks every drawing whether it is selected, on every pointer move.
+    for (let move = 0; move < 50; move++) for (const d of list) if (s.isSelected(d.id)) hits++;
+    for (const d of list) s.byId(d.id);
+    expect(hits).toBe(50 * n);
+    // A set and a map read nothing per check; a scan of the selection per check would read
+    // 50 * n * n / 2 elements (100 million).
+    expect(count.reads).toBe(0);
+    expect(s.selectedDrawings()).toHaveLength(n);
+    expect(count.reads).toBeLessThanOrEqual(2 * n);
   });
 });

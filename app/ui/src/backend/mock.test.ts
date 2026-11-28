@@ -524,6 +524,7 @@ describe("mock alerts", () => {
     }
 
     it("a failed row while behind shows the last good cut at once, then no more moves", async () => {
+      vi.useFakeTimers();
       const { b, events } = await followed(1);
       b.agent.step(10);
       await vi.waitFor(() => expect(events).toContain("changed"));
@@ -532,8 +533,10 @@ describe("mock alerts", () => {
       b.agent.corrupt();
       expect(events).toEqual(["changed", "failed"]);
       expect((await b.replayFollowStatus())!.behind).toBe(0);
-      await new Promise((r) => setTimeout(r, 1200));
+      // More than a beat at 1 bar a second: nothing moves any more.
+      await vi.advanceTimersByTimeAsync(1_200);
       expect(events).toEqual(["changed", "failed"]);
+      vi.useRealTimers();
     });
 
     it("at Live a stale held while behind is sent when the jump catches up", async () => {

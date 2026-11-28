@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Drawing, DrawingBody } from "../../backend/types";
 import { PriceScale } from "../scale";
+import { countingArray } from "./testReads";
 import { dark } from "../theme";
 import type { Viewport } from "../viewport";
 import { Coords } from "./geometry";
@@ -566,49 +567,27 @@ describe("⌘ snapping and handles", () => {
   });
 });
 
-/**
- * Elements the array scans run by `fn` look at (includes, indexOf, find, findIndex, some, every,
- * filter): a count of work, not a time, so the machine's load cannot change it. Lookups in a Set
- * or a Map count nothing.
- */
-function scanned(fn: () => void): number {
-  let n = 0;
-  const methods = ["includes", "indexOf", "find", "findIndex", "some", "every", "filter"] as const;
-  const spies = methods.map((m) => {
-    const orig = Array.prototype[m] as (...a: unknown[]) => unknown;
-    return vi.spyOn(Array.prototype, m).mockImplementation(function (this: unknown[], ...a: unknown[]) {
-      n += this.length;
-      return orig.apply(this, a);
-    } as never);
-  });
-  try {
-    fn();
-  } finally {
-    for (const s of spies) s.mockRestore();
-  }
-  return n;
-}
 
 describe("many selected drawings", () => {
   it("hit-tests 2000 selected drawings in about linear time", () => {
-    /** Array elements looked at by 200 pointer moves over `n` selected drawings (each checks every drawing's selection twice). */
-    const work = (n: number) => {
-      const l = layer();
-      const list = Array.from({ length: n }, (_, i) => drawing({ kind: "hline", p: 1_000 + i * 4 }));
-      l.setDrawings(list);
-      l.state.setSelection(list.map((d) => d.id));
-      l.paintBase(ctx, coords(), 1, dark, () => {});
-      const looked = scanned(() => {
-        for (let i = 0; i < 200; i++) l.pointerMove(5 + (i % 100), 5, false);
-      });
-      expect(l.state.selection).toHaveLength(n);
-      return looked;
-    };
-    const small = work(500);
-    const big = work(2000);
-    // Four times the drawings: at most about four times the work. A scan of the selection per
-    // drawing would be sixteen times as much.
-    expect(big).toBeLessThanOrEqual(4 * small + 4 * 200);
+    const n = 2000;
+    const moves = 200;
+    const l = layer();
+    const list = Array.from({ length: n }, (_, i) => drawing({ kind: "hline", p: 1_000 + i * 4 }));
+    l.setDrawings(list);
+    l.state.setSelection(list.map((d) => d.id));
+    l.paintBase(ctx, coords(), 1, dark, () => {});
+    // Every read of the drawings or the selection is counted, in any kind of loop.
+    const count = { reads: 0 };
+    l.state.drawings = countingArray(l.state.drawings, count);
+    const st = l.state as unknown as { picked: readonly string[] };
+    st.picked = countingArray(st.picked, count);
+    for (let i = 0; i < moves; i++) l.pointerMove(5 + (i % 100), 5, false);
+    expect(l.state.selection).toHaveLength(n);
+    // A few passes over the drawings per move; a scan of the selection per drawing would read
+    // n * n per move (4 million).
+    expect(count.reads).toBeLessThanOrEqual(moves * 4 * n);
+    expect(count.reads).toBeGreaterThan(0);
   });
 });
 
