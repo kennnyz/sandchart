@@ -202,12 +202,12 @@ fn migrations_go_down_and_up() {
     {
         let mut store = Store::open(&path).unwrap();
         store.upsert_instruments(&[instrument("BTCUSDT")]).unwrap();
-        assert_eq!(table_count(&path), 8);
+        assert_eq!(table_count(&path), 9);
         store.migrate_down_to(0).unwrap();
         assert_eq!(table_count(&path), 0);
     }
     let store = Store::open(&path).unwrap();
-    assert_eq!(table_count(&path), 8);
+    assert_eq!(table_count(&path), 9);
     assert_eq!(store.instrument(&id("BTCUSDT")).unwrap(), None);
 }
 
@@ -242,7 +242,7 @@ fn indicator_migration_goes_down_to_1_and_up_again() {
         assert_eq!(rusqlite_count(&path), 4);
     }
     let store = Store::open(&path).unwrap();
-    assert_eq!(rusqlite_count(&path), 8);
+    assert_eq!(rusqlite_count(&path), 9);
     assert!(store.indicator_modules().unwrap().is_empty());
 }
 
@@ -320,7 +320,7 @@ fn drawing_migration_goes_down_to_2_and_up_again() {
         assert_eq!(store.indicator_modules().unwrap().len(), 1);
     }
     let store = Store::open(&path).unwrap();
-    assert_eq!(rusqlite_count(&path), 8);
+    assert_eq!(rusqlite_count(&path), 9);
     assert!(store.drawings(&id("BTCUSDT")).unwrap().is_empty());
 }
 
@@ -561,7 +561,7 @@ fn alert_migration_goes_down_to_3_and_up_again() {
         assert_eq!(rows, 1);
     }
     let store = Store::open(&path).unwrap();
-    assert_eq!(rusqlite_count(&path), 8);
+    assert_eq!(rusqlite_count(&path), 9);
     assert!(store.alerts().unwrap().is_empty());
 }
 
@@ -828,7 +828,7 @@ fn two_processes_opening_an_old_file_migrate_it_once() {
     let version: u32 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
 }
 
 #[test]
@@ -861,7 +861,7 @@ fn a_second_process_never_migrates_an_older_apps_database() {
             err,
             StoreError::SchemaTooOld {
                 found: 3,
-                supported: 5
+                supported: 6
             }
         ),
         "{err:?}"
