@@ -303,3 +303,33 @@ fn summary_anon_hides_times_and_prices() {
         }
     }
 }
+
+#[test]
+fn summary_anon_of_fewer_bars_keeps_the_newest() {
+    let start = 1_780_300_800_000; // 2026-06-01T08:00Z, a Monday
+    let h4 = 14_400_000;
+    let a = Anon::new(6_144_301, start, Timeframe::H4, 1000).unwrap();
+    let candles: Vec<Candle> = (0..6)
+        .map(|i| Candle {
+            open_time: start + i * h4,
+            open: 6_144_301,
+            high: 6_144_301 + 5000 * i,
+            low: 6_144_301 - 100,
+            close: 6_144_301 + 77,
+            volume: 1370,
+        })
+        .collect();
+    let bars = bar_summary(&candles, 2, 2, 3, Some(&a));
+    let got: Vec<(&str, &str)> = bars
+        .iter()
+        .map(|b| (b.label.as_str(), b.high.as_str()))
+        .collect();
+    // Highs 61643.01 and 61693.01 against the reference 61443.01, computed by hand.
+    assert_eq!(
+        got,
+        [
+            ("bar 5, Tue 00:00 UTC", "100.3255"),
+            ("bar 6, Tue 04:00 UTC", "100.4069")
+        ]
+    );
+}

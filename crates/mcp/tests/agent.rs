@@ -534,6 +534,30 @@ async fn stop_above_entry_for_a_buy_is_refused() {
     assert_contains(&e, "a buy needs its stop below the entry");
 }
 
+/// On a coarse grid a level can round onto the entry tick itself; the refusal states the
+/// levels as applied, so the agent sees why.
+#[tokio::test]
+async fn a_level_that_rounds_onto_the_entry_is_refused_with_the_applied_values() {
+    let candles = divided(history(40), 122_886);
+    // A price of 0.50: one tick is 2.0000 in index terms.
+    assert_eq!(candles[CONTEXT].close, 50);
+    let h = harness(candles, now_after(40)).await;
+    h.begin(true).await;
+    // The take 100.9 is 50.45 ticks, the nearest is 50, the entry; the stop 99.5 is 49.75
+    // ticks, rounded down to 49, which is 98.0000.
+    let e = h
+        .fail(
+            "replay_open_trade",
+            json!({ "side": "buy", "stop": "99.5", "take": "100.9" }),
+        )
+        .await;
+    assert_eq!(
+        e,
+        "a buy needs its stop below the entry and its take above it: entry 100.0000 \
+         (the last close), stop 98.0000, take 100.0000 as applied"
+    );
+}
+
 #[tokio::test]
 async fn second_begin_is_refused() {
     let h = harness(history(40), now_after(40)).await;
@@ -1414,7 +1438,9 @@ async fn an_anonymized_answer_that_names_the_pair_is_withheld() {
     assert_contains(&got["levels"].to_string(), "btcusdt-top");
 }
 
-/// Holds the database's write lock, as the app's long write would, until dropped.
+/// Holds the database's write lock, as the app's long write would, until dropped. Each use
+/// waits out the store's real busy timeout (5 s) before the write fails: the timeout is the
+/// store's own, and a lock that outlasts it is the failure under test.
 fn hold_write_lock(h: &Harness) -> rusqlite::Connection {
     let conn = rusqlite::Connection::open(h.dir.path().join("sandchart.db")).unwrap();
     conn.execute_batch("BEGIN IMMEDIATE").unwrap();

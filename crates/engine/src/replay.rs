@@ -1981,6 +1981,36 @@ mod tests {
             }
         }
 
+        /// A candidate stops on the bar the module marks, not on the first new bar: with only
+        /// the sweep on and a lookback of 3, `builtin.setups` marks bar 8 of a flat series
+        /// (its low 90 is under the lows of 95 before it, and it closes back at 100), and no
+        /// other bar.
+        #[tokio::test]
+        async fn a_candidate_is_the_marked_bar() {
+            let (engine, _dir) = engine();
+            let candles: Vec<Candle> = (0..30)
+                .map(|i| match i {
+                    8 => candle(i, 100, 105, 90, 100),
+                    _ => candle(i, 100, 105, 95, 100),
+                })
+                .collect();
+            open(&engine, candles, close_of(2), close_of(2));
+            let sweep = || {
+                Some(Until::Marker {
+                    module: "builtin.setups".into(),
+                    params: vec![
+                        ("lookback".into(), ParamValue::Int(3)),
+                        ("pullback".into(), ParamValue::Boolean(false)),
+                    ],
+                    shapes: Vec::new(),
+                })
+            };
+            let got = engine.replay_step_until(sweep(), 20).await.unwrap();
+            assert_eq!(got, outcome(close_of(8), 6, Stopped::Candidate));
+            let got = engine.replay_step_until(sweep(), 10).await.unwrap();
+            assert_eq!(got, outcome(close_of(18), 10, Stopped::MaxBars));
+        }
+
         #[tokio::test]
         async fn marker_never_fires_stops_at_max_bars() {
             let (engine, _dir) = engine();
