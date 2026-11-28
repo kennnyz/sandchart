@@ -4,6 +4,8 @@
 //! It opens the app's data folder as a second process ([`Engine::open_secondary`]), so it
 //! works whether the app runs or not. No tool places orders and there are no keys.
 
+pub mod agent;
+mod agent_wire;
 mod wire;
 
 use std::fmt::Display;
@@ -24,6 +26,7 @@ use sandchart_engine::{Engine, EngineError};
 use sandchart_indicators::{Meta, ParamKind, ParamValue, SeriesData};
 use serde_json::{Map, Value, json};
 
+pub use agent::{AGENT_TOOLS, ReplayAgent};
 use wire::{
     AlertInput, BINANCE, CandlesInput, DEFAULT_STYLE, DrawingInput, IdInput, IndicatorInput,
     PairInput, PositionInput, ReplayInput, SearchInput,
@@ -65,16 +68,16 @@ pub struct Sandchart {
 
 type ToolResult = Result<CallToolResult, String>;
 
-fn ok(v: Value) -> ToolResult {
+pub(crate) fn ok(v: Value) -> ToolResult {
     Ok(CallToolResult::structured(v))
 }
 
-fn err(e: impl Display) -> String {
+pub(crate) fn err(e: impl Display) -> String {
     e.to_string()
 }
 
 /// Runs a sync engine call off the async threads.
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     engine: &Arc<Engine>,
     f: impl FnOnce(&Engine) -> Result<T, EngineError> + Send + 'static,
 ) -> Result<T, String> {
@@ -85,7 +88,7 @@ async fn blocking<T: Send + 'static>(
         .map_err(err)
 }
 
-fn timeframe(code: &str) -> Result<Timeframe, String> {
+pub(crate) fn timeframe(code: &str) -> Result<Timeframe, String> {
     Timeframe::from_code(code).ok_or_else(|| {
         let codes: Vec<&str> = Timeframe::ALL.iter().map(Timeframe::code).collect();
         format!("unknown timeframe {code:?}; use one of {}", codes.join(" "))
@@ -93,14 +96,14 @@ fn timeframe(code: &str) -> Result<Timeframe, String> {
 }
 
 /// `v` (default `default`) inside `1..=max`.
-fn capped(what: &str, v: Option<u32>, default: u32, max: u32) -> Result<usize, String> {
+pub(crate) fn capped(what: &str, v: Option<u32>, default: u32, max: u32) -> Result<usize, String> {
     match v.unwrap_or(default) {
         n @ 1.. if n <= max => Ok(n as usize),
         n => Err(format!("{what} must be 1 to {max}, not {n}")),
     }
 }
 
-fn check_name(what: &str, s: &str) -> Result<(), String> {
+pub(crate) fn check_name(what: &str, s: &str) -> Result<(), String> {
     if s.is_empty() || s.len() > MAX_NAME_BYTES {
         return Err(format!("{what} must be 1 to {MAX_NAME_BYTES} bytes"));
     }
@@ -115,7 +118,7 @@ fn now_ms() -> i64 {
 
 /// Ticks stated at `scale` must be at the pair's own: another scale is almost always a
 /// mistake that puts every price 10x or 100x off, so it is refused, not rescaled.
-fn check_scale(inst: &Instrument, scale: u8) -> Result<(), String> {
+pub(crate) fn check_scale(inst: &Instrument, scale: u8) -> Result<(), String> {
     if scale == inst.price_scale {
         return Ok(());
     }
@@ -136,11 +139,11 @@ fn new_id(prefix: &str) -> String {
 }
 
 /// Candles walked back from `before`, ascending, with what the pages said.
-struct Fetched {
-    instrument: Instrument,
-    candles: Vec<Candle>,
-    at_history_start: bool,
-    warning: Option<String>,
+pub(crate) struct Fetched {
+    pub instrument: Instrument,
+    pub candles: Vec<Candle>,
+    pub at_history_start: bool,
+    pub warning: Option<String>,
 }
 
 /// A JSON parameter value as the module's spec wants it (an integer is a float for a float
@@ -166,7 +169,7 @@ fn param_value(meta: &Meta, name: &str, v: &Value) -> Result<ParamValue, String>
     })
 }
 
-fn param_json(v: &ParamValue) -> Value {
+pub(crate) fn param_json(v: &ParamValue) -> Value {
     match v {
         ParamValue::Int(i) => json!(i),
         ParamValue::Float(f) => json!(f),
@@ -175,8 +178,8 @@ fn param_json(v: &ParamValue) -> Value {
     }
 }
 
-/// Reads a `.replay` file: an absolute path to a regular file within the app's size cap.
-fn read_replay(path: &str) -> Result<Vec<u8>, String> {
+/// An absolute path that ends in `.replay`.
+fn replay_path(path: &str) -> Result<&Path, String> {
     let p = Path::new(path);
     if !p.is_absolute() {
         return Err(format!("{path:?} is not an absolute path"));
@@ -184,6 +187,32 @@ fn read_replay(path: &str) -> Result<Vec<u8>, String> {
     if p.extension().and_then(|e| e.to_str()) != Some("replay") {
         return Err(format!("{path:?} is not a .replay file"));
     }
+    Ok(p)
+}
+
+/// Writes a new `.replay` file at an absolute path whose folder exists; an existing file
+/// is never overwritten.
+pub(crate) fn write_replay(path: &str, bytes: &[u8]) -> Result<(), String> {
+    let p = replay_path(path)?;
+    if !p.parent().is_some_and(Path::is_dir) {
+        return Err(format!("the folder of {path:?} does not exist"));
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(p)
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                format!("{path:?} already exists; name a new file")
+            }
+            _ => format!("cannot write {path:?}: {e}"),
+        })?;
+    std::io::Write::write_all(&mut file, bytes).map_err(|e| format!("cannot write {path:?}: {e}"))
+}
+
+/// Reads a `.replay` file: an absolute path to a regular file within the app's size cap.
+fn read_replay(path: &str) -> Result<Vec<u8>, String> {
+    let p = replay_path(path)?;
     let cannot = |e: std::io::Error| format!("cannot read {path:?}: {e}");
     // Checked before opening: opening a FIFO or a device could block or never end.
     let meta = std::fs::metadata(p).map_err(cannot)?;
@@ -222,6 +251,34 @@ fn read_replay(path: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// The module `id` with `given` parameters converted to its kinds and checked by the
+/// engine, so a bad request is refused before any candle is read.
+pub(crate) async fn indicator_params(
+    engine: &Engine,
+    id: &str,
+    given: Option<Map<String, Value>>,
+) -> Result<(Meta, Vec<(String, ParamValue)>), String> {
+    let list = engine.indicators().await;
+    let Some(info) = list.indicators.iter().find(|i| i.meta.id == id) else {
+        let ids: Vec<&str> = list.indicators.iter().map(|i| i.meta.id.as_str()).collect();
+        return Err(format!(
+            "no indicator {id:?}; available: {}",
+            ids.join(", ")
+        ));
+    };
+    let meta = info.meta.clone();
+    let params = given
+        .unwrap_or_default()
+        .iter()
+        .map(|(k, v)| Ok((k.clone(), param_value(&meta, k, v)?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    engine
+        .check_indicator_params(&meta.id, &params)
+        .await
+        .map_err(err)?;
+    Ok((meta, params))
+}
+
 impl Sandchart {
     pub fn new(engine: Arc<Engine>) -> Self {
         Self {
@@ -252,7 +309,11 @@ impl Sandchart {
 
     /// The stored instrument `source`/`symbol` (symbol case does not matter), downloading
     /// the instrument list first when it is not known yet.
-    async fn instrument(&self, source: &str, symbol: &str) -> Result<Instrument, String> {
+    pub(crate) async fn instrument(
+        &self,
+        source: &str,
+        symbol: &str,
+    ) -> Result<Instrument, String> {
         check_name("source", source)?;
         check_name("symbol", symbol)?;
         let find = || {
@@ -291,12 +352,26 @@ impl Sandchart {
         before: Option<i64>,
         reach: Option<i64>,
     ) -> Result<Fetched, String> {
+        self.fetch_pages(id, tf, limit, before, reach, MAX_PAGES)
+            .await
+    }
+
+    /// [`Sandchart::fetch`] walking back through at most `pages` pages.
+    pub(crate) async fn fetch_pages(
+        &self,
+        id: &InstrumentId,
+        tf: Timeframe,
+        limit: usize,
+        before: Option<i64>,
+        reach: Option<i64>,
+        pages: usize,
+    ) -> Result<Fetched, String> {
         let mut out: Vec<Candle> = Vec::new();
         let mut cursor = before;
         let mut warning = None;
         let mut instrument = None;
         let mut at_history_start = false;
-        for _ in 0..MAX_PAGES {
+        for _ in 0..pages {
             let page = match self.engine.load_chart(id, tf, cursor).await {
                 Ok(page) => page,
                 // A later page failed: return what the earlier ones gave.
@@ -418,25 +493,8 @@ impl Sandchart {
     async fn compute_indicator(&self, Parameters(p): Parameters<IndicatorInput>) -> ToolResult {
         let tf = timeframe(&p.timeframe)?;
         let last_n = capped("lastN", p.last_n, 200, MAX_BARS)?;
-        let list = self.engine.indicators().await;
-        let Some(info) = list.indicators.iter().find(|i| i.meta.id == p.id) else {
-            let ids: Vec<&str> = list.indicators.iter().map(|i| i.meta.id.as_str()).collect();
-            return Err(format!(
-                "no indicator {:?}; available: {}",
-                p.id,
-                ids.join(", ")
-            ));
-        };
-        let meta = &info.meta;
-        let given = p.params.unwrap_or_default();
-        let params = given
-            .iter()
-            .map(|(k, v)| Ok((k.clone(), param_value(meta, k, v)?)))
-            .collect::<Result<Vec<_>, String>>()?;
-        self.engine
-            .check_indicator_params(&meta.id, &params)
-            .await
-            .map_err(err)?;
+        let (meta, params) = indicator_params(&self.engine, &p.id, p.params).await?;
+        let meta = &meta;
         let inst = self.instrument(&p.source, &p.symbol).await?;
         let f = self.fetch(&inst.id, tf, last_n, None, None).await?;
         let (times, computed) = self

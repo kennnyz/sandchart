@@ -461,6 +461,21 @@ impl Session {
 }
 
 impl Session {
+    /// A snapshot of the revealed bars of `tf`, which must build from the base.
+    fn bars(&self, tf: Timeframe) -> Result<ReplayBars, EngineError> {
+        check_view(self.base, tf)?;
+        Ok(ReplayBars {
+            instrument: self.instrument.clone(),
+            session: self.id,
+            cut: self.cut,
+            base: self.base,
+            tf,
+            candles: Arc::clone(&self.candles),
+            len: self.revealed_len(),
+            view: (tf != self.base).then(|| self.ready(tf)).flatten(),
+        })
+    }
+
     /// The row of this session for the agent table; the writer sets `updated_at`.
     pub(crate) fn agent_row(
         &self,
@@ -508,17 +523,15 @@ impl Shared {
         else {
             return Ok(None);
         };
-        check_view(s.base, tf)?;
-        Ok(Some(ReplayBars {
-            instrument: s.instrument.clone(),
-            session: s.id,
-            cut: s.cut,
-            base: s.base,
-            tf,
-            candles: Arc::clone(&s.candles),
-            len: s.revealed_len(),
-            view: (tf != s.base).then(|| s.ready(tf)).flatten(),
-        }))
+        s.bars(tf).map(Some)
+    }
+
+    /// The revealed base candles of the open replay, also once it has caught up (when
+    /// [`Shared::replay_bars`] leaves the chart to the cache). An agent session reads these.
+    pub(crate) fn session_bars(&self) -> Result<ReplayBars, EngineError> {
+        let guard = self.session();
+        let s = guard.as_ref().ok_or_else(no_session)?;
+        s.bars(s.base)
     }
 
     /// Live events of this instrument are held back while it is replayed, until the replay
@@ -1165,6 +1178,23 @@ impl Engine {
         js_safe(&state)?;
         *self.shared.session() = Some(session);
         Ok(state)
+    }
+
+    /// The levels of the replayed pair's `hline` and `trend` drawings, by drawing id, read
+    /// the way alerts and touch steps read them. Other kinds are left out.
+    pub async fn replay_drawing_levels(&self) -> Result<Vec<(String, Level)>, EngineError> {
+        let (pair, scale) =
+            self.with_session(|s| Ok((s.instrument.id.clone(), s.instrument.price_scale)))?;
+        blocking(&self.shared.store, move |s| {
+            let mut out = Vec::new();
+            for d in s.drawings(&pair)? {
+                if let Ok(Some(level)) = drawing_level(s, &pair, scale, &d.id)? {
+                    out.push((d.id, level));
+                }
+            }
+            Ok(out)
+        })
+        .await
     }
 
     /// Closes the session; live updates of its instrument flow again.

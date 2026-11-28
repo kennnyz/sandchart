@@ -21,6 +21,7 @@ use sandchart_store::{Store, StoreError, StoredInstance, StoredModule};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+use crate::replay::ReplayBars;
 use crate::{Engine, EngineError, Shared, lock, spawn_blocking};
 
 /// The compute window: at most this many of the newest cached bars.
@@ -907,14 +908,7 @@ impl Engine {
         let (loaded, resolved) = self.resolve_strict(module_id, &params).await?;
 
         let bars = match self.shared.replay_bars(id, tf)? {
-            Some(r) => {
-                spawn_blocking(move || {
-                    let candles = r.revealed()?;
-                    let newest = &candles[candles.len().saturating_sub(MAX_INDICATOR_BARS)..];
-                    Ok(Arc::new(to_bars(newest, &r.instrument)))
-                })
-                .await?
-            }
+            Some(r) => revealed_bars(r).await?,
             None => {
                 let (store, key) = (Arc::clone(&self.shared.store), id.clone());
                 let inst = spawn_blocking(move || Ok(lock(&store).instrument(&key)?))
@@ -924,16 +918,21 @@ impl Engine {
                 spawn_blocking(move || Ok(cached_bars(&shared, &inst, tf)?.0)).await?
             }
         };
-        let module = loaded.module.clone();
-        spawn_blocking(move || {
-            let start = bars.len().saturating_sub(last_n);
-            let from_time = bars.get(start).map_or(i64::MAX, |b| b.time);
-            let computed = compute_one(&module, &resolved, &bars, from_time)
-                .map_err(EngineError::Indicator)?;
-            let times = bars[start..].iter().map(|b| b.time).collect();
-            Ok((times, computed))
-        })
-        .await
+        compute_last(&loaded, resolved, bars, last_n).await
+    }
+
+    /// Like [`Engine::compute_indicator`] over the open replay's revealed base candles only,
+    /// also once it has caught up with real time: an agent session never reads the cache,
+    /// which may hold candles after the cut.
+    pub async fn replay_indicator(
+        &self,
+        module_id: &str,
+        params: Vec<(String, ParamValue)>,
+        last_n: usize,
+    ) -> Result<(Vec<i64>, Computed), EngineError> {
+        let (loaded, resolved) = self.resolve_strict(module_id, &params).await?;
+        let bars = revealed_bars(self.shared.session_bars()?).await?;
+        compute_last(&loaded, resolved, bars, last_n).await
     }
 
     pub fn indicator_stats(&self) -> IndicatorStats {
@@ -942,6 +941,35 @@ impl Engine {
             module_calls: self.indicators.module_calls.load(Ordering::Relaxed),
         }
     }
+}
+
+/// The newest [`MAX_INDICATOR_BARS`] revealed bars of a replay snapshot, off the async threads.
+async fn revealed_bars(r: ReplayBars) -> Result<Arc<Vec<Bar>>, EngineError> {
+    spawn_blocking(move || {
+        let candles = r.revealed()?;
+        let newest = &candles[candles.len().saturating_sub(MAX_INDICATOR_BARS)..];
+        Ok(Arc::new(to_bars(newest, &r.instrument)))
+    })
+    .await
+}
+
+/// Computes `loaded` over `bars` and keeps the last `last_n`, with their open times.
+async fn compute_last(
+    loaded: &Loaded,
+    resolved: Vec<(String, ParamValue)>,
+    bars: Arc<Vec<Bar>>,
+    last_n: usize,
+) -> Result<(Vec<i64>, Computed), EngineError> {
+    let module = loaded.module.clone();
+    spawn_blocking(move || {
+        let start = bars.len().saturating_sub(last_n);
+        let from_time = bars.get(start).map_or(i64::MAX, |b| b.time);
+        let computed =
+            compute_one(&module, &resolved, &bars, from_time).map_err(EngineError::Indicator)?;
+        let times = bars[start..].iter().map(|b| b.time).collect();
+        Ok((times, computed))
+    })
+    .await
 }
 
 /// The cached bars of `(inst, tf)` with their generation, read from the store on a

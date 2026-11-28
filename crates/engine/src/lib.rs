@@ -234,9 +234,20 @@ impl Engine {
         cache_dir: Option<&Path>,
         providers: Vec<Arc<dyn Provider>>,
     ) -> Result<Engine, EngineError> {
+        Self::open_secondary_with_clock(data_dir, cache_dir, providers, Arc::new(system_now_ms))
+    }
+
+    /// Like [`Engine::open_secondary`] with an explicit clock (milliseconds since the Unix
+    /// epoch), so tests of a second process agree on "now".
+    pub fn open_secondary_with_clock(
+        data_dir: &Path,
+        cache_dir: Option<&Path>,
+        providers: Vec<Arc<dyn Provider>>,
+        clock: Clock,
+    ) -> Result<Engine, EngineError> {
         let runtime = Runtime::new(Limits::default(), cache_dir.map(Path::to_path_buf))
             .map_err(|e| format!("the indicator runtime could not start: {e}"));
-        Self::open_with_runtime(data_dir, providers, Arc::new(system_now_ms), runtime, false)
+        Self::open_with_runtime(data_dir, providers, clock, runtime, false)
     }
 
     /// Opens the engine with an indicator runtime that may have failed to start: then
@@ -286,7 +297,8 @@ impl Engine {
         self.providers.get(source).cloned()
     }
 
-    pub(crate) fn now_ms(&self) -> i64 {
+    /// The engine's clock: milliseconds since the Unix epoch.
+    pub fn now_ms(&self) -> i64 {
         (self.clock)()
     }
 

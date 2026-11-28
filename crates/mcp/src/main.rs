@@ -8,16 +8,18 @@ use std::sync::Arc;
 use rmcp::ServiceExt;
 use sandchart_data::Binance;
 use sandchart_engine::Engine;
-use sandchart_mcp::Sandchart;
+use sandchart_mcp::{ReplayAgent, Sandchart};
 
 const USAGE: &str = "\
-Usage: sandchart-mcp [--data-dir <dir>]
+Usage: sandchart-mcp [--data-dir <dir>] [--replay-agent]
 
 The Sandchart MCP server. Speaks the Model Context Protocol over stdin and stdout;
 start it from an MCP client, e.g. `claude mcp add sandchart -- sandchart-mcp`.
 
 Options:
   --data-dir <dir>  Use this data folder instead of the app's
+  --replay-agent    Serve only the replay session tools, for an agent that trades a
+                    replay bar by bar and must never see a bar after the cut
   -h, --help        Show this help
   -V, --version     Show the version";
 
@@ -25,6 +27,7 @@ Options:
 struct Dirs {
     data: PathBuf,
     cache: Option<PathBuf>,
+    replay_agent: bool,
 }
 
 enum Args {
@@ -35,6 +38,7 @@ enum Args {
 
 fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Args, String> {
     let mut data = None;
+    let mut replay_agent = false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("-h" | "--help") => return Ok(Args::Help),
@@ -43,6 +47,7 @@ fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Args, Str
                 let dir = args.next().ok_or("--data-dir needs a folder")?;
                 data = Some(PathBuf::from(dir));
             }
+            Some("--replay-agent") => replay_agent = true,
             _ => return Err(format!("unknown argument {arg:?}\n\n{USAGE}")),
         }
     }
@@ -55,7 +60,11 @@ fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Args, Str
             .data_dir()
             .to_path_buf(),
     };
-    Ok(Args::Run(Dirs { data, cache }))
+    Ok(Args::Run(Dirs {
+        data,
+        cache,
+        replay_agent,
+    }))
 }
 
 async fn run(dirs: Dirs) -> Result<(), String> {
@@ -67,14 +76,22 @@ async fn run(dirs: Dirs) -> Result<(), String> {
         vec![Arc::new(Binance::default_hosts())],
     )
     .map_err(|e| format!("cannot open {}: {e}", dirs.data.display()))?;
-    let service = Sandchart::new(Arc::new(engine))
-        .serve(rmcp::transport::stdio())
-        .await
-        .map_err(|e| format!("the MCP session did not start: {e}"))?;
-    service
-        .waiting()
-        .await
-        .map_err(|e| format!("the MCP session failed: {e}"))?;
+    let engine = Arc::new(engine);
+    let started = |e| format!("the MCP session did not start: {e}");
+    let failed = |e| format!("the MCP session failed: {e}");
+    if dirs.replay_agent {
+        let service = ReplayAgent::new(engine)
+            .serve(rmcp::transport::stdio())
+            .await
+            .map_err(started)?;
+        service.waiting().await.map_err(failed)?;
+    } else {
+        let service = Sandchart::new(engine)
+            .serve(rmcp::transport::stdio())
+            .await
+            .map_err(started)?;
+        service.waiting().await.map_err(failed)?;
+    }
     Ok(())
 }
 

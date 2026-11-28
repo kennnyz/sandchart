@@ -1,0 +1,511 @@
+//! Inputs and answers of the replay agent mode (ADR 0009): the pure shaping of what an
+//! agent sends and gets, kept apart from the tool methods in `agent.rs`.
+//!
+//! An anonymized session (decision 8) shows prices as index values where the session's
+//! first price is 100.0000, times as bar labels, and volumes relative to the context's
+//! mean; it never names the pair. Without anonymization prices are ticks at the pair's
+//! `priceScale` with a `<field>Decimal` next to each, and times are Unix milliseconds.
+
+use sandchart_core::agent::{Anon, INDEX_SCALE, Round};
+use sandchart_core::alert::Level;
+use sandchart_core::position::Side;
+use sandchart_core::replay::{ExitReason, Trade};
+use sandchart_core::{Timeframe, format_scaled};
+use sandchart_engine::{Computed, EngineError, ReplayState, Stopped};
+use sandchart_indicators::{MarkerShape, Meta, Pane, SeriesData};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use crate::wire;
+
+fn binance() -> String {
+    wire::BINANCE.to_owned()
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BeginInput {
+    /// Data source; default "binance".
+    #[serde(default = "binance")]
+    pub source: String,
+    /// Symbol, e.g. "ETHUSDT".
+    pub symbol: String,
+    /// The step timeframe: one of 1m 3m 5m 15m 30m 1h 2h 4h 6h 8h 12h 1d 3d 1w 1M.
+    pub base: String,
+    /// Open time (Unix ms) of the first bar of the replay; it is revealed at once.
+    pub start: i64,
+    /// Hide the pair, the dates and the real prices; default true.
+    #[serde(default = "yes")]
+    pub anonymize: bool,
+    /// Allow sell (short) trades in this session; default false.
+    #[serde(default)]
+    pub allow_short: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StepInput {
+    /// Most bars to reveal, 1 to 5000; default 1. With `until`, the step stops earlier
+    /// when the condition holds.
+    pub bars: Option<u32>,
+    /// Stop on the first new bar where this holds: {"marker":{"module":...}} or
+    /// {"touch":{"drawing":id}}.
+    pub until: Option<UntilInput>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum UntilInput {
+    /// An indicator module puts a marker on the new bar.
+    Marker(MarkerInput),
+    /// The price reaches the level of an hline or trend drawing on the new bar.
+    Touch(TouchInput),
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MarkerInput {
+    /// Indicator module id, e.g. "builtin.setups".
+    pub module: String,
+    /// Parameter values by parameter id; missing ones take their default.
+    pub params: Option<Map<String, Value>>,
+    /// Marker shapes that count (up, down, dot); default any.
+    pub shapes: Option<Vec<ShapeInput>>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ShapeInput {
+    Up,
+    Down,
+    Dot,
+}
+
+impl From<ShapeInput> for MarkerShape {
+    fn from(s: ShapeInput) -> MarkerShape {
+        match s {
+            ShapeInput::Up => MarkerShape::Up,
+            ShapeInput::Down => MarkerShape::Down,
+            ShapeInput::Dot => MarkerShape::Dot,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TouchInput {
+    /// Id of an hline or trend drawing of the pair, as replay_status lists it.
+    pub drawing: String,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SideInput {
+    Buy,
+    Sell,
+}
+
+/// A price: an index value as a string ("98.5000") in an anonymized session, else integer
+/// ticks at `priceScale`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum PriceInput {
+    Ticks(i64),
+    Index(String),
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpenInput {
+    /// buy (long) or sell (short; only when the session allows shorts).
+    pub side: SideInput,
+    /// Stop: an index string like "98.5000" when anonymized, else ticks.
+    pub stop: PriceInput,
+    /// Take profit: an index string like "103.0000" when anonymized, else ticks.
+    pub take: PriceInput,
+    /// The pair's priceScale; required with ticks, not given in an anonymized session.
+    pub price_scale: Option<u8>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EditInput {
+    /// New stop: an index string when anonymized, else ticks.
+    pub stop: Option<PriceInput>,
+    /// New take profit: an index string when anonymized, else ticks.
+    pub take: Option<PriceInput>,
+    /// The pair's priceScale; required with ticks, not given in an anonymized session.
+    pub price_scale: Option<u8>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StatusInput {
+    /// Revealed bars to show, newest last, 1 to 200; default 30.
+    pub last_bars: Option<u32>,
+    /// Up to 5 indicators computed over the revealed bars: {"module": id, "params": {...}}.
+    pub indicators: Option<Vec<IndicatorSpec>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IndicatorSpec {
+    /// Indicator module id, e.g. "builtin.ema".
+    pub module: String,
+    /// Parameter values by parameter id, e.g. {"period": 50}.
+    pub params: Option<Map<String, Value>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveInput {
+    /// Absolute path of a new .replay file in an existing folder; never overwritten.
+    pub path: String,
+}
+
+pub const SHORTS_REFUSED: &str =
+    "this session takes longs only; replay_begin with allowShort to allow shorts";
+pub const NO_TRADE: &str = "no trade is open; replay_open_trade opens one";
+pub const TRADE_OPEN: &str = "a trade is already open; replay_close_trade closes it first";
+const HIDDEN: &str = "the replay refused this request; the details are hidden in an \
+                      anonymized session, and replay_status shows where the session is";
+const NEWER_FAILED: &str = "newer bars could not be loaded; the next replay_step tries again";
+
+/// Engine messages that name no time, price or pair, so they reach an anonymized agent
+/// as they are.
+const SAFE_PREFIXES: [&str; 5] = [
+    "the replay has caught up with real time",
+    "the replay changed while it",
+    "a step can stop at a touch",
+    "drawing ",
+    "the line does not fit",
+];
+
+/// What the agent reads for an engine error. The simulation's trade rules become plain
+/// advice; in an anonymized session anything else that may carry a time, a price or the
+/// pair is replaced by a notice.
+pub fn engine_message(e: &EngineError, anon: bool) -> String {
+    let msg = e.to_string();
+    let rule = msg
+        .strip_prefix("command ")
+        .and_then(|r| r.split_once(": "))
+        .map(|(_, r)| r);
+    match rule {
+        Some(r) if r.starts_with("no open trade") => return NO_TRADE.into(),
+        Some("a trade is already open") => return TRADE_OPEN.into(),
+        _ => {}
+    }
+    if !anon {
+        return msg;
+    }
+    match e {
+        EngineError::Replay(m) if SAFE_PREFIXES.iter().any(|p| m.starts_with(p)) => msg,
+        _ => HIDDEN.into(),
+    }
+}
+
+/// An index value with up to four decimals, e.g. "98.5" or "98.5000", parsed exactly.
+pub fn parse_index(what: &str, s: &str) -> Result<i64, String> {
+    let bad = || {
+        format!(
+            "{what} must be an index value with at most 4 decimals, like \"98.5000\", not {s:?}"
+        )
+    };
+    let (int, frac) = s.split_once('.').unwrap_or((s, ""));
+    let digits = |p: &str| p.bytes().all(|b| b.is_ascii_digit());
+    if int.is_empty() || int.len() > 12 || frac.len() > 4 || !digits(int) || !digits(frac) {
+        return Err(bad());
+    }
+    if s.ends_with('.') {
+        return Err(bad());
+    }
+    let int: i64 = int.parse().map_err(|_| bad())?;
+    let frac: i64 = format!("{frac:0<4}").parse().map_err(|_| bad())?;
+    Ok(int * 10_000 + frac)
+}
+
+/// How one session shows prices, times and volumes.
+#[derive(Debug, Clone, Copy)]
+pub struct View {
+    pub anon: Option<Anon>,
+    pub base: Timeframe,
+    pub price_scale: u8,
+}
+
+/// The open time of the base bar that closes at `t`.
+fn open_of_close(base: Timeframe, t: i64) -> i64 {
+    base.bucket_start(t - 1)
+}
+
+impl View {
+    /// Sets `field` of `obj` to a price: an index string, or ticks with `<field>Decimal`.
+    pub fn put_price(&self, obj: &mut Map<String, Value>, field: &str, ticks: Option<i64>) {
+        match (self.anon, ticks) {
+            (_, None) => {
+                obj.insert(field.into(), Value::Null);
+            }
+            (Some(a), Some(t)) => {
+                obj.insert(field.into(), self.index(&a, t).into());
+            }
+            (None, Some(t)) => {
+                obj.insert(field.into(), t.into());
+                obj.insert(
+                    format!("{field}Decimal"),
+                    format_scaled(t, self.price_scale).into(),
+                );
+            }
+        }
+    }
+
+    fn index(&self, a: &Anon, ticks: i64) -> String {
+        format_scaled(a.index(ticks), INDEX_SCALE as u8)
+    }
+
+    /// A price in the agent's terms, for messages.
+    pub fn say(&self, ticks: i64) -> String {
+        match self.anon {
+            Some(a) => self.index(&a, ticks),
+            None => format!("{ticks} ({})", format_scaled(ticks, self.price_scale)),
+        }
+    }
+
+    /// A bar by its open time: its label, or the time.
+    pub fn bar(&self, open_time: i64) -> Value {
+        match self.anon {
+            Some(a) => a.label(open_time).into(),
+            None => open_time.into(),
+        }
+    }
+
+    /// A cut or another close time: the label of the bar closing then, or the time.
+    pub fn close_time(&self, t: i64) -> Value {
+        match self.anon {
+            Some(_) => self.bar(open_of_close(self.base, t)),
+            None => t.into(),
+        }
+    }
+
+    /// The ticks of a price the agent gave: an index rounded as `round`, or ticks at the
+    /// pair's scale (`scale` was checked).
+    pub fn ticks(&self, what: &str, p: &PriceInput, round: Round) -> Result<i64, String> {
+        match (self.anon, p) {
+            (Some(a), PriceInput::Index(s)) => a.ticks(parse_index(what, s)?, round),
+            (Some(_), PriceInput::Ticks(_)) => Err(format!(
+                "{what} must be an index value as a string, like \"98.5000\", in an anonymized session"
+            )),
+            (None, PriceInput::Ticks(t)) => Ok(*t),
+            (None, PriceInput::Index(_)) => Err(format!(
+                "{what} must be integer ticks at the pair's priceScale {}",
+                self.price_scale
+            )),
+        }
+    }
+
+    pub fn trade(&self, t: &Trade) -> Value {
+        if self.anon.is_none() {
+            return wire::trade(t, self.price_scale);
+        }
+        let mut m = Map::new();
+        m.insert("side".into(), side_name(t.side).into());
+        m.insert("entry".into(), self.close_time(t.entry_fill_time));
+        self.put_price(&mut m, "entryPrice", Some(t.entry_price));
+        self.put_price(&mut m, "initialStop", Some(t.initial_stop));
+        self.put_price(&mut m, "stop", Some(t.stop));
+        self.put_price(&mut m, "take", Some(t.take));
+        m.insert(
+            "exit".into(),
+            t.exit_time.map_or(Value::Null, |e| self.bar(e)),
+        );
+        self.put_price(&mut m, "exitPrice", t.exit_price);
+        m.insert("reason".into(), json!(t.reason));
+        m.insert("ambiguous".into(), t.ambiguous.into());
+        m.insert("r".into(), json!(t.r));
+        Value::Object(m)
+    }
+
+    /// The session's state: the cut, the last close, the open trade, the closed-trade
+    /// count, the statistics in R, and whether it caught up with real time.
+    pub fn state(&self, st: &ReplayState, close: i64) -> Value {
+        let open = st
+            .trades
+            .last()
+            .filter(|t| matches!(t.reason, ExitReason::Open | ExitReason::Unfinished));
+        let closed =
+            st.trades.iter().filter(|t| t.reason.is_closed()).count() + st.trades_from as usize;
+        let mut m = Map::new();
+        m.insert("cut".into(), self.close_time(st.cut));
+        self.put_price(&mut m, "close", Some(close));
+        m.insert(
+            "openTrade".into(),
+            open.map_or(Value::Null, |t| self.trade(t)),
+        );
+        m.insert("closedTrades".into(), closed.into());
+        m.insert("stats".into(), json!(st.stats));
+        m.insert("caughtUp".into(), st.caught_up.into());
+        Value::Object(m)
+    }
+
+    pub fn newer_error(&self, e: &str) -> String {
+        match self.anon {
+            Some(_) => NEWER_FAILED.into(),
+            None => e.into(),
+        }
+    }
+
+    /// A drawing's level at `t`, with its kind; `None` off the line.
+    pub fn level(&self, id: &str, level: &Level, t: i64) -> Option<Value> {
+        let p = level.at(t)?;
+        let kind = match level {
+            Level::Flat { .. } => "hline",
+            Level::Line { .. } => "trend",
+        };
+        let mut m = Map::new();
+        m.insert("id".into(), id.into());
+        m.insert("kind".into(), kind.into());
+        self.put_price(&mut m, "level", Some(p));
+        Some(Value::Object(m))
+    }
+
+    /// A value of a price-pane series as an index string; other values pass as numbers.
+    fn series_value(&self, v: f64, on_price: bool) -> Value {
+        if !v.is_finite() {
+            return Value::Null;
+        }
+        match self.anon {
+            Some(a) if on_price => {
+                let ticks = v * 10f64.powi(i32::from(self.price_scale));
+                let units = (ticks * 1e6 / a.ref_ticks as f64).round();
+                format_scaled(units as i64, INDEX_SCALE as u8).into()
+            }
+            _ => json!(v),
+        }
+    }
+
+    /// One indicator's output over the bars of `times`: values per bar, oldest first, and
+    /// markers by bar. In an anonymized session, values of series on the price pane are
+    /// index strings and marker texts that hold a digit are left out.
+    pub fn indicator(&self, meta: &Meta, times: &[i64], computed: Computed) -> Value {
+        let series: Vec<Value> = computed
+            .series
+            .into_iter()
+            .map(|s| {
+                let on_price = meta
+                    .series
+                    .iter()
+                    .any(|spec| spec.id == s.id && spec.pane == Pane::Price);
+                match s.data {
+                    SeriesData::Values(v) => json!({
+                        "id": s.id,
+                        "values": v.into_iter().map(|x| self.series_value(x, on_price)).collect::<Vec<_>>(),
+                    }),
+                    SeriesData::Markers(marks) => json!({
+                        "id": s.id,
+                        "markers": marks.into_iter().map(|m| {
+                            let text = m.text.filter(|t| {
+                                self.anon.is_none() || !t.bytes().any(|b| b.is_ascii_digit())
+                            });
+                            json!({
+                                "bar": times.get(m.index as usize).map_or(Value::Null, |&t| self.bar(t)),
+                                "shape": m.shape,
+                                "text": text,
+                            })
+                        }).collect::<Vec<_>>(),
+                    }),
+                }
+            })
+            .collect();
+        json!({ "module": meta.id, "series": series })
+    }
+}
+
+pub fn side_name(s: Side) -> &'static str {
+    match s {
+        Side::Long => "buy",
+        Side::Short => "sell",
+    }
+}
+
+pub fn stopped_name(s: Stopped) -> &'static str {
+    match s {
+        Stopped::Candidate => "candidate",
+        Stopped::TradeClosed => "tradeClosed",
+        Stopped::MaxBars => "maxBars",
+        Stopped::CaughtUp => "caughtUp",
+        Stopped::AtEnd => "atEnd",
+    }
+}
+
+/// How a stop or a take in index terms rounds to a tick: a stop away from the entry (down
+/// for a long, up for a short), a take to the nearest tick.
+pub fn rounding(side: Side, stop: bool) -> Round {
+    match (side, stop) {
+        (Side::Long, true) => Round::Down,
+        (Side::Short, true) => Round::Up,
+        (_, false) => Round::Nearest,
+    }
+}
+
+/// A buy needs stop < entry < take, a sell take < entry < stop; the refusal states the
+/// values as applied.
+pub fn check_levels(
+    view: &View,
+    side: Side,
+    entry: i64,
+    stop: i64,
+    take: i64,
+) -> Result<(), String> {
+    let fine = match side {
+        Side::Long => stop < entry && entry < take,
+        Side::Short => take < entry && entry < stop,
+    };
+    if fine {
+        return Ok(());
+    }
+    let rule = match side {
+        Side::Long => "a buy needs its stop below the entry and its take above it",
+        Side::Short => "a sell needs its stop above the entry and its take below it",
+    };
+    Err(format!(
+        "{rule}: entry {} (the last close), stop {}, take {} as applied",
+        view.say(entry),
+        view.say(stop),
+        view.say(take)
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn index_values_parse_exactly() {
+        assert_eq!(parse_index("stop", "98.5"), Ok(985_000));
+        assert_eq!(parse_index("stop", "98.5000"), Ok(985_000));
+        assert_eq!(parse_index("stop", "100"), Ok(1_000_000));
+        assert_eq!(parse_index("stop", "0.0001"), Ok(1));
+        for bad in ["", "98.", ".5", "98.50001", "-1", "1e3", "9 8", "98,5"] {
+            assert!(parse_index("stop", bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn only_safe_engine_messages_reach_an_anonymized_agent() {
+        let e = EngineError::Replay("command 2: no open trade to close".into());
+        assert_eq!(engine_message(&e, true), NO_TRADE);
+        assert_eq!(engine_message(&e, false), NO_TRADE);
+        let e = EngineError::Replay(
+            "the newest 1h candles could not be loaded: BTCUSDT at 1700000000000".into(),
+        );
+        assert_eq!(engine_message(&e, true), HIDDEN);
+        assert!(engine_message(&e, false).contains("BTCUSDT"));
+        let e = EngineError::Replay("drawing abc does not exist".into());
+        assert_eq!(engine_message(&e, true), "drawing abc does not exist");
+        let e = EngineError::Indicator("price 61443.01".into());
+        assert_eq!(engine_message(&e, true), HIDDEN);
+    }
+}
