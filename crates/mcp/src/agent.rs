@@ -9,7 +9,7 @@
 //! anonymized session from engine errors as well.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -83,6 +83,11 @@ const PRESET_INSTRUCTIONS: &str = instructions!(
 /// The refusal of session arguments when the owner preset the session.
 pub const PRESET_ONLY: &str =
     "this server's session is preset by its owner; call replay_begin with no arguments";
+
+/// The refusal of a second begin of a preset session: replaying the same bars again would
+/// be trading with hindsight.
+const PRESET_PLAYED: &str =
+    "this server's preset session has been played; start the server again for a new one";
 
 /// A session the owner fixed on the command line (`--pair`, `--base`, `--start`): the agent
 /// begins it without naming it, so an anonymized one never learns the pair or the dates.
@@ -215,6 +220,8 @@ pub struct ReplayAgent {
     begun: Arc<AtomicU64>,
     /// The session the owner fixed, if any; `replay_begin` then takes no arguments.
     preset: Option<Preset>,
+    /// The preset session was started in the engine: it is played once per process.
+    played: Arc<AtomicBool>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -231,6 +238,7 @@ impl ReplayAgent {
             session: Arc::default(),
             begun: Arc::default(),
             preset,
+            played: Arc::default(),
             tool_router: Self::tool_router(),
         }
     }
@@ -351,6 +359,9 @@ impl ReplayAgent {
             return Err("a replay session is already running; replay_end ends it first".into());
         }
         let (p, hide) = self.plan(p)?;
+        if self.preset.is_some() && self.played.load(Ordering::SeqCst) {
+            return Err(PRESET_PLAYED.into());
+        }
         // A preset anonymized session's refusals name neither its pair nor its start; the
         // owner reads the detail on stderr.
         let refuse = |what: &str, detail: String| -> Fail {
@@ -373,7 +384,13 @@ impl ReplayAgent {
                 SpanFail::Load(d) => refuse("its candles could not be loaded", d),
             })?;
         let st = match self.engine.replay_start(&inst.id, base, p.start).await {
-            Ok(st) => st,
+            Ok(st) => {
+                // From here on the agent may have seen the preset session's bars.
+                if self.preset.is_some() {
+                    self.played.store(true, Ordering::SeqCst);
+                }
+                st
+            }
             Err(e) if !hide => return Err(e.into()),
             Err(e) => {
                 let detail = e.to_string();

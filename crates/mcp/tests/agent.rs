@@ -1697,20 +1697,38 @@ async fn preset_allow_short_and_no_anonymize_are_honoured() {
     );
 }
 
+/// A preset session is played once: after it ended (or a begin started it and then
+/// failed), a new begin would replay the same bars with hindsight, so it is refused. A
+/// begin refused before the session started may be tried again.
 #[tokio::test]
-async fn begin_again_after_end_restarts_the_preset() {
+async fn a_preset_session_is_played_once_per_process() {
+    let played =
+        "this server's preset session has been played; start the server again for a new one";
     let p = preset("binance/BTCUSDT", START, false, false);
     let h = preset_harness(history(40), now_after(40), Some(p)).await;
-    let first = h.call("replay_begin", json!({})).await;
+    h.call("replay_begin", json!({})).await;
     h.call("replay_step", json!({ "bars": 5 })).await;
     h.call("replay_end", json!({})).await;
-    let second = h.call("replay_begin", json!({})).await;
-    assert_eq!(second["state"]["cut"], START + H);
-    assert_eq!(second["state"], first["state"]);
-    assert_ne!(second["sessionId"], first["sessionId"]);
+    assert_eq!(h.fail("replay_begin", json!({})).await, played);
+    assert_eq!(h.fail("replay_begin", json!({})).await, played);
     let rows = h.engine.agent_sessions().await.unwrap();
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows.iter().filter(|r| r.active).count(), 1);
+    assert_eq!(rows.len(), 1);
+    assert!(!rows[0].active);
+
+    // Refused before it started: the owner's server may be asked again.
+    let unknown = preset("binance/NOPEUSDT", START, true, false);
+    let h = preset_harness(history(40), now_after(40), Some(unknown)).await;
+    for _ in 0..2 {
+        let e = h.fail("replay_begin", json!({})).await;
+        assert_eq!(e, "the preset session cannot start: its pair is unknown");
+    }
+
+    // Started, then its row could not be written: played.
+    let p = preset("binance/BTCUSDT", START, true, false);
+    let h = preset_harness(history(40), now_after(40), Some(p)).await;
+    refuse_agent_rows(&h);
+    h.fail("replay_begin", json!({})).await;
+    assert_eq!(h.fail("replay_begin", json!({})).await, played);
 }
 
 /// The store refuses every agent session row, with a message that names the pair and a
