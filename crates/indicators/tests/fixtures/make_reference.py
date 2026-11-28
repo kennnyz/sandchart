@@ -150,7 +150,6 @@ def main():
     def cell(x):
         return "" if math.isnan(x) else repr(x)
 
-
     with open(PATH, "w", newline="") as f:
         w = csv.writer(f, lineterminator="\n")
         w.writerow(rows[0][:6] + list(columns))
