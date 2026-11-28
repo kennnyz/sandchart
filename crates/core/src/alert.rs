@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::decimal::JS_SAFE_MAX;
 use crate::drawing::{Anchor, DrawingBody, MAX_ID_BYTES, rescale_ticks, validate_id};
-use crate::model::InstrumentId;
+use crate::model::{Candle, InstrumentId};
 
 /// What an alert watches. JSON is `{ "kind": "price", "price": 100 }` or
 /// `{ "kind": "drawing", "drawingId": "d1" }`, the same in the store and over IPC.
@@ -181,6 +181,20 @@ impl Level {
             .ok()
             .filter(|p| p.unsigned_abs() <= JS_SAFE_MAX.unsigned_abs())
     }
+}
+
+/// Whether the price of `bar` reaches `level` in a replay (a step's touch condition): the
+/// level at the bar's open time lies inside the bar's range, or strictly between
+/// `prev_close`, the close before, and the bar's open (it gapped over the level). As for
+/// [`fires`], the close before must be on one side of the level: a bar after one that
+/// closed exactly on it touches only when its own range reaches it. No level then, no
+/// touch.
+pub fn touches(level: &Level, bar: &Candle, prev_close: Option<i64>) -> bool {
+    let Some(l) = level.at(bar.open_time) else {
+        return false;
+    };
+    (bar.low..=bar.high).contains(&l)
+        || prev_close.is_some_and(|c| c.min(bar.open) < l && l < c.max(bar.open))
 }
 
 /// Whether an alert of `direction` on `level` fires between the consecutive updates `prev`

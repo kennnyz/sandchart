@@ -17,7 +17,7 @@ use crate::alerts::drawing_level;
 use crate::chart::fetch_window;
 use crate::{Engine, EngineError, PAGE, Shared, blocking, lock};
 use sandchart_core::aggregate::aggregate;
-use sandchart_core::alert::Level;
+use sandchart_core::alert::{Level, touches};
 use sandchart_core::replay::{
     Command, ExitReason, MAX_CANDLES, ReplayFile, Simulation, Stats, Trade, candle_hash,
     check_candles, revealed, simulate,
@@ -224,16 +224,6 @@ struct Stepped {
     /// The last revealed base candle and the close of the one before it.
     bar: Candle,
     prev_close: Option<i64>,
-}
-
-/// The price of `bar` reaches `level`: its range holds the level at the bar's open time,
-/// or the bar opened beyond it from the close before (a gap). No level then, no touch.
-fn touches(level: &Level, bar: &Candle, prev_close: Option<i64>) -> bool {
-    let Some(l) = level.at(bar.open_time) else {
-        return false;
-    };
-    (bar.low..=bar.high).contains(&l)
-        || prev_close.is_some_and(|c| (c.min(bar.open)..=c.max(bar.open)).contains(&l))
 }
 
 fn changed_while_stepping() -> EngineError {
@@ -779,7 +769,8 @@ impl Engine {
     /// `None` is a plain step of `max_bars` that still stops when the trade exits. A marker
     /// counts only on the last revealed base bar, computed over the revealed bars; a touch
     /// is the level of an `hline` or `trend` drawing of the replayed pair at the bar's open
-    /// time inside the bar's range, or between the close before and its open (a gap). An
+    /// time inside the bar's range, or strictly between the close before and its open (a
+    /// gap; [`touches`]). An
     /// unknown module, parameters it does not take, or a drawing that does not exist, is on
     /// another pair or is of another kind, is refused before any step. On one bar a trade
     /// exit comes first, then catching up (the backtest is finished, so the bar is not

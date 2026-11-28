@@ -1,8 +1,9 @@
 //! Alert levels, the firing rule and validation against `fixtures/alerts.json`, which the
 //! browser mock's copy of the rule runs too, so the two cannot drift apart.
 
+use sandchart_core::Candle;
 use sandchart_core::InstrumentId;
-use sandchart_core::alert::{Alert, AlertKind, Direction, Level, Update, fires, validate};
+use sandchart_core::alert::{Alert, AlertKind, Direction, Level, Update, fires, touches, validate};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -26,6 +27,26 @@ struct FireCase {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Bar {
+    open_time: i64,
+    open: i64,
+    high: i64,
+    low: i64,
+    close: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TouchCase {
+    name: String,
+    level: Level,
+    bar: Bar,
+    prev_close: Option<i64>,
+    touches: bool,
+}
+
+#[derive(Deserialize)]
 struct Input {
     id: String,
     kind: AlertKind,
@@ -45,6 +66,7 @@ struct Fixture {
     fires: Vec<FireCase>,
     invalid: Vec<ValidationCase>,
     valid: Vec<ValidationCase>,
+    touches: Vec<TouchCase>,
 }
 
 fn fixture() -> Fixture {
@@ -84,6 +106,29 @@ fn firing_matches_the_fixture() {
     for c in cases {
         let got = fires(c.direction, &c.level, &c.prev, &c.cur, c.same_stream);
         assert_eq!(got, c.fired, "{}", c.name);
+    }
+}
+
+#[test]
+fn touches_match_the_fixture() {
+    let cases = fixture().touches;
+    assert!(cases.len() >= 14);
+    for c in cases {
+        let b = c.bar;
+        let bar = Candle {
+            open_time: b.open_time,
+            open: b.open,
+            high: b.high,
+            low: b.low,
+            close: b.close,
+            volume: 0,
+        };
+        assert_eq!(
+            touches(&c.level, &bar, c.prev_close),
+            c.touches,
+            "{}",
+            c.name
+        );
     }
 }
 
