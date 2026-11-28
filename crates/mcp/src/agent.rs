@@ -497,6 +497,8 @@ impl ReplayAgent {
                         .into_iter()
                         .map(Into::into)
                         .collect(),
+                    // On the bars replay_status computes its markers over.
+                    anon: s.view.anon,
                 })
             }
             Some(UntilInput::Touch(t)) => Some(Until::Touch { drawing: t.drawing }),

@@ -16,6 +16,7 @@ use std::sync::{Arc, MutexGuard, PoisonError};
 use crate::alerts::drawing_level;
 use crate::chart::fetch_window;
 use crate::{Engine, EngineError, PAGE, Shared, blocking, lock};
+use sandchart_core::agent::Anon;
 use sandchart_core::aggregate::aggregate;
 use sandchart_core::alert::{Level, touches};
 use sandchart_core::replay::{
@@ -165,11 +166,14 @@ pub const MAX_STEP_UNTIL: u32 = 5_000;
 /// decision 7).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Until {
-    /// A marker of `module` on the newly revealed base bar; `shapes` empty means any.
+    /// A marker of `module` on the newly revealed base bar; `shapes` empty means any. With
+    /// `anon` the module runs on the bars of that anonymized session, as
+    /// [`Engine::replay_indicator`] runs it for the agent's status.
     Marker {
         module: String,
         params: Vec<(String, ParamValue)>,
         shapes: Vec<MarkerShape>,
+        anon: Option<Anon>,
     },
     /// The price reaches the level of drawing `id` (hline or trend) on the new bar.
     Touch { drawing: String },
@@ -209,6 +213,7 @@ enum Check {
         module: String,
         params: Vec<(String, ParamValue)>,
         shapes: Vec<MarkerShape>,
+        anon: Option<Anon>,
     },
     Touch(Level),
 }
@@ -788,15 +793,10 @@ impl Engine {
                 "a step reveals 1 to {MAX_STEP_UNTIL} bars, not {max_bars}"
             )));
         }
-        let (sid, pair, base, scale) = self.with_session(|s| match s.caught_up_at {
+        let (sid, pair, scale) = self.with_session(|s| match s.caught_up_at {
             _ if s.follows.is_some() => Err(following_error()),
             Some(_) => Err(caught_up_error("steps")),
-            None => Ok((
-                s.id,
-                s.instrument.id.clone(),
-                s.base,
-                s.instrument.price_scale,
-            )),
+            None => Ok((s.id, s.instrument.id.clone(), s.instrument.price_scale)),
         })?;
         let check = match until {
             None => Check::Plain,
@@ -804,12 +804,14 @@ impl Engine {
                 module,
                 params,
                 shapes,
+                anon,
             }) => {
                 self.check_indicator_params(&module, &params).await?;
                 Check::Marker {
                     module,
                     params,
                     shapes,
+                    anon,
                 }
             }
             Some(Until::Touch { drawing }) => {
@@ -871,9 +873,10 @@ impl Engine {
                     module,
                     params,
                     shapes,
+                    anon,
                 } => {
                     let (_, computed) = self
-                        .compute_indicator(&pair, base, module, params.clone(), 1)
+                        .replay_indicator(module, params.clone(), 1, *anon)
                         .await?;
                     // Computed over this session at this cut, never over another one.
                     self.with_session(|s| match (s.id, s.cut) == (sid, cut) {
@@ -1909,6 +1912,7 @@ mod tests {
                 module: "test.markers".into(),
                 params: Vec::new(),
                 shapes,
+                anon: None,
             })
         }
 
@@ -2003,6 +2007,7 @@ mod tests {
                         ("pullback".into(), ParamValue::Boolean(false)),
                     ],
                     shapes: Vec::new(),
+                    anon: None,
                 })
             };
             let got = engine.replay_step_until(sweep(), 20).await.unwrap();
@@ -2026,6 +2031,7 @@ mod tests {
                 module: "test.none".into(),
                 params: Vec::new(),
                 shapes: Vec::new(),
+                anon: None,
             });
             let msg = replay_err(engine.replay_step_until(unknown, 10).await);
             assert!(msg.contains("no indicator \"test.none\""), "{msg}");
@@ -2033,6 +2039,7 @@ mod tests {
                 module: "test.markers".into(),
                 params: vec![("period".into(), ParamValue::Int(3))],
                 shapes: Vec::new(),
+                anon: None,
             });
             assert!(engine.replay_step_until(bad, 10).await.is_err());
             assert_eq!(cut(&engine), close_of(12), "nothing was stepped");

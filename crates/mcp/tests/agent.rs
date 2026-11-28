@@ -558,6 +558,61 @@ async fn a_level_that_rounds_onto_the_entry_is_refused_with_the_applied_values()
     );
 }
 
+/// `until.marker` of an anonymized session runs the module on the index bars the status
+/// shows, so a candidate stop is always on a bar the status marks. Bar 5's low is one tick
+/// under the lows before it: a sweep in real prices, the same index value in index prices.
+#[tokio::test]
+async fn a_marker_stop_is_on_a_bar_the_status_marks() {
+    let flat = |i: usize, low: i64| Candle {
+        open_time: T0 + i as i64 * H,
+        open: 6_144_401,
+        high: 6_144_501,
+        low,
+        close: 6_144_401,
+        volume: 100_000_000,
+    };
+    let candles: Vec<Candle> = (0..CONTEXT + 41)
+        .map(|i| {
+            flat(
+                i,
+                if i == CONTEXT + 5 {
+                    6_144_300
+                } else {
+                    6_144_301
+                },
+            )
+        })
+        .collect();
+    let until = json!({ "bars": 20, "until": { "marker": {
+        "module": "builtin.setups", "params": { "lookback": 3, "pullback": false } } } });
+    let setups = json!({ "lastBars": 30, "indicators": [
+        { "module": "builtin.setups", "params": { "lookback": 3, "pullback": false } }] });
+    for anonymize in [false, true] {
+        let h = harness(candles.clone(), now_after(40)).await;
+        h.begin(anonymize).await;
+        let stepped = h.call("replay_step", until.clone()).await;
+        let status = h.call("replay_status", setups.clone()).await;
+        let marks = &status["indicators"][0]["series"][0]["markers"];
+        let marked: Vec<&Value> = marks
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| &m["bar"])
+            .collect();
+        match anonymize {
+            false => {
+                assert_eq!(stepped["stopped"], "candidate");
+                assert_eq!(stepped["bars"], 5);
+                assert_eq!(marked, [&json!(START + 5 * H)]);
+            }
+            true => {
+                assert_eq!(stepped["stopped"], "maxBars", "{stepped}");
+                assert!(marked.is_empty(), "{marks}");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn second_begin_is_refused() {
     let h = harness(history(40), now_after(40)).await;
