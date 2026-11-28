@@ -258,7 +258,8 @@ async fn open_returns_before_compiling_and_lists_builtins() {
             "builtin.ema",
             "builtin.bollinger",
             "builtin.rsi",
-            "builtin.macd"
+            "builtin.macd",
+            "builtin.setups"
         ]
     );
     assert!(list.iter().all(|i| i.builtin && !i.repaints));
@@ -284,7 +285,7 @@ async fn installed_indicator_is_listed_and_persists() {
     assert!(!info.builtin && !info.repaints);
 
     let list = f.engine.indicators().await.indicators;
-    assert_eq!(list.len(), 6);
+    assert_eq!(list.len(), 7);
     assert_eq!(list.last().unwrap().meta.id, "test.echo");
     let files: Vec<_> = std::fs::read_dir(f.dir.path().join("indicators"))
         .unwrap()
@@ -301,7 +302,7 @@ async fn installed_indicator_is_listed_and_persists() {
 
     // Re-installing the same id keeps one file and one entry.
     f.install("ok_echo").await;
-    assert_eq!(f.engine.indicators().await.indicators.len(), 6);
+    assert_eq!(f.engine.indicators().await.indicators.len(), 7);
 
     drop(f.engine);
     let reopened = open(f.dir.path(), Some(f.cache.path()), &f.provider);
@@ -332,7 +333,7 @@ async fn reserved_and_invalid_modules_are_rejected() {
         .await
         .unwrap_err();
     assert!(matches!(err, EngineError::Indicator(_)), "{err:?}");
-    assert_eq!(f.engine.indicators().await.indicators.len(), 5);
+    assert_eq!(f.engine.indicators().await.indicators.len(), 6);
 }
 
 #[tokio::test]
@@ -363,7 +364,7 @@ async fn remove_drops_module_and_its_instances() {
         .await
         .unwrap();
     f.engine.remove_indicator("test.echo").await.unwrap();
-    assert_eq!(f.engine.indicators().await.indicators.len(), 5);
+    assert_eq!(f.engine.indicators().await.indicators.len(), 6);
     let instances = f.engine.chart_indicators().await.unwrap();
     assert_eq!(instances.len(), 1);
     assert_eq!(instances[0].module_id, "builtin.sma");
@@ -690,7 +691,7 @@ async fn instances_of_a_module_that_fails_to_load_survive_a_save() {
 
     let broken = open(f.dir.path(), Some(f.cache.path()), &f.provider);
     let list = broken.indicators().await;
-    assert_eq!(list.indicators.len(), 5);
+    assert_eq!(list.indicators.len(), 6);
     assert_eq!(list.error, None);
     let [failed] = &list.failed[..] else {
         panic!("expected one failed module: {:?}", list.failed)
