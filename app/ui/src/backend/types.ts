@@ -317,6 +317,32 @@ export interface ReplayState {
   stats: ReplayStats;
 }
 
+// Agent sessions (dto.rs; ADR 0009). An AI agent replays through the MCP server; the app follows its
+// session read-only, paced by the engine, which sends `agent-session` events.
+/** An agent's replay session as the engine lists it (the active ones first). */
+export interface AgentSession {
+  id: string;
+  source: string;
+  symbol: string;
+  /** The step resolution. */
+  base: TimeframeCode;
+  /** The agent's cut. */
+  cut: number;
+  /** False once the agent ended it. */
+  active: boolean;
+  /** When the agent last wrote it, ms since the epoch. */
+  updatedAt: number;
+}
+/**
+ * What the follow loop says about the followed session: `changed` (read the state again), `ended`
+ * (the agent finished), `stale` (no update for a minute), `failed` (the newest row cannot be shown;
+ * the last good state stays).
+ */
+export interface AgentSessionEvent {
+  kind: "changed" | "ended" | "stale" | "failed";
+  message?: string;
+}
+
 // Alerts (dto.rs, sandchart_core::alert). Prices are ticks at `priceScale`; times are ms.
 /** A fixed price, or an `hline` / `trend` drawing of the same pair. */
 export type AlertKind = { kind: "price"; price: number } | { kind: "drawing"; drawingId: string };
@@ -431,6 +457,19 @@ export interface Backend {
   /** Checks a `.replay` file and opens it as the session; resolves to the state with every revealed bar. */
   replayOpen(bytes: Uint8Array): Promise<ReplayState>;
   replayExit(): Promise<void>;
+  /** The agents' replay sessions, the active ones first. */
+  agentSessions(): Promise<AgentSession[]>;
+  /**
+   * Follows agent session `id` read-only (replacing any open replay), at speed Live; resolves to the
+   * state of its base with every revealed bar. Steps, commands and re-bases are refused while following.
+   */
+  replayFollow(id: string): Promise<ReplayState>;
+  /** Stops following; the session stays open as an ordinary finished replay. */
+  replayUnfollow(): Promise<void>;
+  /** Bars per second the followed session moves at (1, 2, 5 or 10); null jumps to the agent's cut (Live). */
+  replayFollowSpeed(barsPerSecond: number | null): Promise<void>;
+  /** Called with each follow event. Returns the function that stops listening. */
+  onAgentSession(cb: (e: AgentSessionEvent) => void): () => void;
   /** Every alert, oldest first, at its pair's current price scale. */
   getAlerts(): Promise<Alert[]>;
   /**

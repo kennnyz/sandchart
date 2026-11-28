@@ -1323,6 +1323,30 @@ button:disabled {
   text-align: center;
   white-space: nowrap;
 }
+/* Watch agent: hung off the right end of the controls, so they do not move when it appears. */
+.replay-picking {
+  position: relative;
+}
+.replay-bar .replay-watch {
+  position: absolute;
+  left: calc(100% + 6px);
+  top: 50%;
+  transform: translateY(-50%);
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+/* The watched agent's pair and base, where a manual replay has Select bar. */
+.replay-agent {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px;
+  color: var(--fg);
+  white-space: nowrap;
+}
 /* The status ("Real time reached", "End of data", a load failure) keeps its room when empty. */
 .replay-status {
   flex: none;

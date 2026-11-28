@@ -51,7 +51,8 @@ if (inTauri) void resetSubscriptions();
  * installed here) and `mockUpdateDelay` (ms until the first automatic check). The watchlist, the drawings and the alerts
  * are kept in localStorage (`sandchart.mock.drawings`, `sandchart.mock.alerts`), so a reload sees the same ones. Calls
  * are counted in `window.__sandchartMock` (`drawingWrites`: every drawing save or delete call; its `replayFile()` returns the text of the last replay save and
- * `emitLive(event)` pushes a live event into the open subscriptions, which also feeds the alerts), and the chart
+ * `emitLive(event)` pushes a live event into the open subscriptions, which also feeds the alerts; `agent.begin(opts)`, `step(n)`,
+ * `open(side, stop, take)`, `close()`, `end()`, `corrupt()` and `stale()` play an agent's replay session the app can follow), and the chart
  * reports draw times and axis layout into `window.__sandchartDebug` (see
  * chart/debug.ts). None of this exists inside Tauri.
  */
@@ -113,6 +114,7 @@ function browserMock(): Backend {
     drawingWrites: 0,
     replayFile: () => mock.replayFile(),
     emitLive: (e: LiveEvent) => mock.emitLive(e),
+    agent: mock.agent,
   };
   (window as unknown as { __sandchartMock: typeof stats }).__sandchartMock = stats;
   return {

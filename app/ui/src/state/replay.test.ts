@@ -927,3 +927,196 @@ describe("refused replay files", () => {
     expect(c.fileError?.kind).toBe("version");
   });
 });
+
+describe("watching an agent's session", () => {
+  /** A controller following a mock agent session that started 300 bars before the newest one. */
+  async function following(candles = 2000) {
+    const s = await setup(candles);
+    const stop = s.backend.onAgentSession((e) => s.c.agentEvent(e));
+    const switched: string[] = [];
+    s.c.onSwitch((to, tf) => switched.push(`${to.symbol} ${tf}`));
+    const agentId = s.backend.agent.begin({ back: 300 });
+    s.c.pick();
+    await vi.waitFor(() => expect(s.c.agentSessions.map((a) => a.id)).toEqual([agentId]));
+    await s.c.follow(agentId);
+    return { ...s, agentId, stop, switched };
+  }
+
+  /** Waits until the controller has drawn the agent's cut. */
+  async function settled(c: ReplayController, cut: () => number) {
+    await vi.waitFor(() => expect(c.view!.cut).toBe(cut()));
+  }
+
+  it("lists only the active sessions, read when picking begins", async () => {
+    const { backend, c } = await setup();
+    backend.agent.begin({ id: "old" });
+    backend.agent.end();
+    backend.agent.begin({ id: "new", symbol: "ETHUSDT" });
+    const list = vi.spyOn(backend, "agentSessions");
+    expect(c.agentSessions).toEqual([]);
+    c.pick();
+    await vi.waitFor(() => expect(c.agentSessions.map((a) => a.id)).toEqual(["new"]));
+    expect(c.agentSessions[0]).toMatchObject({ symbol: "ETHUSDT", base: "1h", active: true });
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it("follows the agent's pair at its cut, with the label's pair and base", async () => {
+    const { c, feed, agentId, switched } = await following();
+    expect(switched).toEqual(["BTCUSDT 1h"]);
+    expect(c.phase).toBe("on");
+    expect(c.following).toEqual({ id: agentId, symbol: "BTCUSDT", base: "1h" });
+    expect(c.followSpeed).toBeNull();
+    expect(c.agentStatus).toBeNull();
+    expect(feed.shows).toBe(1);
+    expect(c.readOnly).toBe(true);
+  });
+
+  it("follow_is_read_only", async () => {
+    const { c, backend } = await following();
+    const calls = [
+      vi.spyOn(backend, "replayStep"),
+      vi.spyOn(backend, "replayCommand"),
+      vi.spyOn(backend, "replaySetBase"),
+    ];
+    const cut = c.view!.cut;
+    c.play();
+    expect(c.playing).toBe(false);
+    await Promise.all([c.step(), c.jumpToEnd(), c.buy(), c.sell(), c.closeTrade(), c.edit(1, 2), c.setBase("4h"), c.selectBar()]);
+    for (const call of calls) expect(call).not.toHaveBeenCalled();
+    expect(c.phase).toBe("on");
+    expect(c.view!.cut).toBe(cut);
+    expect(c.error).toBeNull();
+    // The trade and step keys do nothing while following.
+    for (const k of [key("ArrowRight"), key("Space"), key("KeyB", { shiftKey: true }), key("KeyS", { shiftKey: true }), key("KeyC", { shiftKey: true })]) {
+      expect(replayKeyAction(k, "on", true)).toBeNull();
+      expect(replayKeyAction(k, "on")).not.toBeNull();
+    }
+  });
+
+  it("changed_redraws_from_replay_state", async () => {
+    const { c, backend, shown, feed } = await following();
+    const state = vi.spyOn(backend, "replayState");
+    const before = shown.length;
+    const cursor = c.view!.current + 1;
+    backend.agent.step(5);
+    await vi.waitFor(() => expect(shown).toHaveLength(before + 5));
+    // Only the bars after the ones shown, as after a manual step; no new show.
+    expect(state).toHaveBeenCalledWith("1h", cursor, 0);
+    expect(feed.shows).toBe(1);
+    const cut = (await backend.agentSessions())[0]!.cut;
+    expect(c.view!.cut).toBe(cut);
+
+    // The agent's long is drawn from the engine's trades, then closed: the results count it.
+    const close = c.view!.close;
+    backend.agent.open("long", close - 100, close + 1_000_000);
+    await vi.waitFor(() => expect(c.view!.open).not.toBeNull());
+    expect(c.view!.open).toMatchObject({ side: "long", entryPrice: close, reason: "open" });
+    backend.agent.step(2);
+    backend.agent.close();
+    await vi.waitFor(() => expect(c.view!.stats.count).toBe(1));
+    expect(c.view!.open).toBeNull();
+    expect(c.view!.trades).toHaveLength(1);
+  });
+
+  it("speed_picker_calls_replay_follow_speed", async () => {
+    vi.useFakeTimers();
+    const { c, backend, shown } = await following();
+    const speed = vi.spyOn(backend, "replayFollowSpeed");
+    await c.setFollowSpeed(5);
+    expect(speed).toHaveBeenLastCalledWith(5);
+    expect(c.followSpeed).toBe(5);
+    // Five bars a second: the engine (here the mock) paces, the UI only redraws.
+    const before = shown.length;
+    backend.agent.step(10);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(shown.length).toBe(before + 1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(shown.length).toBe(before + 6);
+    // Live jumps to the agent's cut.
+    await c.setFollowSpeed(null);
+    expect(speed).toHaveBeenLastCalledWith(null);
+    expect(c.followSpeed).toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(shown.length).toBe(before + 10);
+    // Nothing is sent when not following.
+    await c.disconnect();
+    speed.mockClear();
+    await c.setFollowSpeed(2);
+    expect(speed).not.toHaveBeenCalled();
+  });
+
+  it("failed_keeps_the_last_state", async () => {
+    const { c, backend } = await following();
+    backend.agent.step(3);
+    const cut = (await backend.agentSessions())[0]!.cut;
+    await settled(c, () => cut);
+    const view = c.view;
+    backend.agent.corrupt();
+    expect(c.agentStatus).toEqual({ kind: "failed", message: "cannot show the agent's session: its candles differ from this cache" });
+    expect(c.view).toBe(view);
+    expect(c.view!.cut).toBe(cut);
+    // The next good row clears it.
+    backend.agent.step(1);
+    await vi.waitFor(() => expect(c.view!.cut).toBeGreaterThan(cut));
+    expect(c.agentStatus).toBeNull();
+  });
+
+  it("says when the agent ended or went quiet; a change clears only the quiet", async () => {
+    const { c, backend } = await following();
+    backend.agent.stale();
+    expect(c.agentStatus).toEqual({ kind: "stale" });
+    backend.agent.step(1);
+    await vi.waitFor(() => expect(c.agentStatus).toBeNull());
+    backend.agent.end();
+    expect(c.agentStatus).toEqual({ kind: "ended" });
+    await vi.waitFor(() => expect(c.view!.atEnd).toBe(true));
+    expect(c.agentStatus).toEqual({ kind: "ended" });
+    expect(c.phase).toBe("on");
+  });
+
+  it("a timeframe below the base shows the engine's refusal and keeps the chart's", async () => {
+    const { c } = await following();
+    const switched: string[] = [];
+    c.onSwitch((_, tf) => switched.push(tf));
+    await c.setTimeframe("4h");
+    expect(c.view!.tf).toBe("4h");
+    await c.setTimeframe("15m");
+    expect(c.error).toBe("this replay follows an agent's session; disconnect to use it yourself");
+    expect(switched).toEqual(["4h"]);
+    expect(c.view!.tf).toBe("4h");
+  });
+
+  it("disconnect leaves an ordinary finished replay that steps, saves and exits", async () => {
+    const { c, backend, feed } = await following();
+    backend.agent.step(2);
+    const cut = (await backend.agentSessions())[0]!.cut;
+    await settled(c, () => cut);
+    const unfollow = vi.spyOn(backend, "replayUnfollow");
+    await c.disconnect();
+    expect(unfollow).toHaveBeenCalledTimes(1);
+    expect(c.following).toBeNull();
+    expect(c.readOnly).toBe(false);
+    expect(c.phase).toBe("on");
+    expect(c.view!.cut).toBe(cut);
+    // Events of the session no longer reach it.
+    backend.agent.step(3);
+    await c.step();
+    expect(c.view!.cut).toBe(cut + H);
+    await c.save();
+    expect(backend.replayFile()).not.toBeNull();
+    await c.requestExit();
+    expect(c.phase).toBe("off");
+    expect(feed.reloads).toBe(1);
+  });
+
+  it("a refused follow stays picking with the engine's message", async () => {
+    const { c, backend } = await setup();
+    const id = backend.agent.begin();
+    backend.agent.corrupt();
+    c.pick();
+    await c.follow(id);
+    expect(c.phase).toBe("picking");
+    expect(c.following).toBeNull();
+    expect(c.error).toBe("cannot show the agent's session: its candles differ from this cache");
+  });
+});

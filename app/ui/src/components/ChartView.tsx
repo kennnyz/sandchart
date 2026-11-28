@@ -193,10 +193,11 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
             cut: replayView.cut,
             label: t("replay.marker"),
             caughtUp: replayView.caughtUp,
+            readOnly: rp.readOnly,
           }
         : null,
     );
-  }, [chart, replayView, lang]);
+  }, [chart, replayView, rp.readOnly, lang]);
   useEffect(() => {
     if (!chart) return;
     chart.onReplayEdit((stop, take) => void rp.edit(stop, take));
@@ -397,7 +398,9 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
       run();
     };
     // A replay's prices are from the past: no alert there, a paper trade at the current close instead.
-    const entries = priceMenuEntries(rp.phase !== "off" ? { finished: rp.finished, hasOpen: rp.view?.open != null } : null);
+    const entries = priceMenuEntries(
+      rp.phase !== "off" ? { finished: rp.finished, hasOpen: rp.view?.open != null, readOnly: rp.readOnly } : null,
+    );
     chartItems = entries.map((e): MenuItem => {
       const off = { disabled: e.disabled, title: e.realTime ? t("replay.realTime.title") : undefined };
       switch (e.id) {
@@ -504,6 +507,17 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
           retryLabel={() => ""}
           detail={rp.fileError.detail}
           dismiss={{ label: t("replay.file.close"), onDismiss: () => rp.dismissFileError() }}
+        />
+      )}
+      {rp.agentStatus !== null && (
+        <Banner
+          testId="agent-status"
+          text={
+            // The engine's own words: they say what is wrong with the agent's session.
+            rp.agentStatus.kind === "failed" ? rp.agentStatus.message : t(`agent.${rp.agentStatus.kind}`)
+          }
+          retryAt={null}
+          retryLabel={() => ""}
         />
       )}
       {rp.error !== null && (

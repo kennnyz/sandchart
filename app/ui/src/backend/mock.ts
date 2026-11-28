@@ -1,4 +1,6 @@
 import {
+  type AgentSession,
+  type AgentSessionEvent,
   type Alert,
   type Backend,
   type CandleColumns,
@@ -23,6 +25,7 @@ import {
   type SeriesData,
   type SeriesSpec,
   type Problem,
+  type Side,
   type TimeframeCode,
   type UpdateInfo,
 } from "./types";
@@ -593,6 +596,38 @@ export interface MockBackend extends Backend {
   emitLive(e: LiveEvent): void;
   /** The text of the last `replaySave`, or null. */
   replayFile(): string | null;
+  /** Drives mock agent sessions, as the MCP server writes them (TEST-ONLY). */
+  agent: MockAgentControl;
+}
+
+/** Options of a mock agent session: its pair, base and how many base candles before the newest it starts. */
+export interface MockAgentOptions {
+  id?: string;
+  symbol?: string;
+  base?: TimeframeCode;
+  back?: number;
+}
+
+/**
+ * TEST-ONLY. Plays an AI agent's replay session over the mock's candles, as the MCP server does
+ * through `agent_sessions` rows. Each call acts on the session begun last; a followed one moves
+ * and the `agent-session` event fires as the engine's follow loop would.
+ */
+export interface MockAgentControl {
+  /** Starts a session (the newest begun is the one the other calls act on); returns its id. */
+  begin(opts?: MockAgentOptions): string;
+  /** Reveals `n` more base candles. */
+  step(n: number): void;
+  /** Opens a trade at the agent's cut; throws the simulation's message when its levels break a rule. */
+  open(side: Side, stop: number, take: number): void;
+  /** Closes the agent's trade at its cut. */
+  close(): void;
+  /** Ends the session (`replay_end`). */
+  end(): void;
+  /** The newest row cannot be shown (its candles differ): `failed`, the last good state stays, until the next step. */
+  corrupt(): void;
+  /** No update for a minute: `stale`. */
+  stale(): void;
 }
 
 /** A replay session over base candles: the mock's (made as they are revealed) or a file's (ADR 0008). */
@@ -615,6 +650,25 @@ interface MockSession {
   live: boolean;
   /** The cut where it caught up and its backtest ended (a file's too); null before. */
   caughtUpAt: number | null;
+  /** Follows the agent session with this id: read-only, moved by the mock's follow loop. */
+  follows?: string;
+}
+
+/** TEST-ONLY: an agent's session as its row holds it. */
+interface MockAgent {
+  id: string;
+  instrument: Instrument;
+  base: TimeframeCode;
+  make: (k: number) => MockCandle;
+  total: number;
+  start: number;
+  /** Index of the agent's last revealed base candle. */
+  current: number;
+  commands: ReplayCommand[];
+  active: boolean;
+  updatedAt: number;
+  /** The newest row cannot be shown, until the next step. */
+  bad: boolean;
 }
 
 export function createMockBackend(opts: MockOptions): MockBackend {
@@ -632,6 +686,13 @@ export function createMockBackend(opts: MockOptions): MockBackend {
   const live = new Map<(e: LiveEvent) => void, InstrumentId>();
   let session: MockSession | null = null;
   let savedReplay: string | null = null;
+  // ---- Agent sessions: TEST-ONLY copy of the engine's follow loop (agent.rs, ADR 0009). ----
+  const agents = new Map<string, MockAgent>();
+  let lastAgent: MockAgent | null = null;
+  const agentListeners = new Set<(e: AgentSessionEvent) => void>();
+  /** Bars per second the followed session moves at; null is Live. */
+  let followSpeed: number | null = null;
+  let followTimer: ReturnType<typeof setTimeout> | null = null;
   const synced = new Set<() => void>();
   let ready = !opts.instrumentsAfterMs;
   if (!ready) {
@@ -920,8 +981,8 @@ export function createMockBackend(opts: MockOptions): MockBackend {
       start: Math.max(0, all.filter((b) => b.time <= key).length - 1),
       current: Math.max(0, all.length - 1),
       cut,
-      // A started session that reached its newest candle has caught up.
-      atEnd: s.current + 1 >= s.total,
+      // A started session that reached its newest candle has caught up; a followed one ends where the agent's does.
+      atEnd: s.follows ? followedAtEnd(s) : s.current + 1 >= s.total,
       caughtUp: caughtUpLive(s),
       caughtUpAt: s.caughtUpAt,
       partial: tf !== s.base && last !== undefined && mockCloseTime(tf, last.time) > cut,
@@ -979,6 +1040,135 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     // A finished backtest stays finished, at the cut on the new candles.
     if (s.caughtUpAt !== null) s.caughtUpAt = newCut;
     else catchUp(s);
+  }
+
+  function followedAtEnd(s: MockSession): boolean {
+    const a = agents.get(s.follows!);
+    return a !== undefined && s.current === a.current && !a.active;
+  }
+
+  const followingError = () => problem("this replay follows an agent's session; disconnect to use it yourself");
+  const followFailed = () => problem("cannot show the agent's session: its candles differ from this cache");
+  const agentCut = (a: MockAgent) => mockCloseTime(a.base, a.make(a.current).time);
+  const emitAgent = (e: AgentSessionEvent) => {
+    for (const cb of [...agentListeners]) cb(e);
+  };
+  /** The open session while it follows agent `a`. */
+  const follower = (a: MockAgent) => (session?.follows === a.id ? session : null);
+
+  /** Shows the followed session at its candle `k` (at most the agent's), with the agent's commands up to there. */
+  function showAt(s: MockSession, a: MockAgent, k: number): boolean {
+    const at = Math.min(k, a.current);
+    const moved = at !== s.current;
+    s.current = at;
+    const cut = cutOf(s);
+    const commands = a.commands.filter((c) => c.time <= cut);
+    const changed = moved || commands.length !== s.commands.length;
+    s.commands = commands;
+    return changed;
+  }
+
+  /** Moves the followed session toward the agent's cut: at once when Live, else one candle per beat. */
+  function pace(): void {
+    const s = session;
+    const a = s?.follows ? agents.get(s.follows) : undefined;
+    if (!s || !a || a.bad || followTimer !== null) return;
+    if (s.current >= a.current) {
+      if (showAt(s, a, a.current)) emitAgent({ kind: "changed" });
+      return;
+    }
+    if (followSpeed === null) {
+      showAt(s, a, a.current);
+      emitAgent({ kind: "changed" });
+      return;
+    }
+    showAt(s, a, s.current + 1);
+    emitAgent({ kind: "changed" });
+    followTimer = setTimeout(() => {
+      followTimer = null;
+      pace();
+    }, 1000 / followSpeed);
+  }
+
+  function stopPacing(): void {
+    if (followTimer !== null) clearTimeout(followTimer);
+    followTimer = null;
+  }
+
+  /** The agent wrote a new row. */
+  function agentChanged(a: MockAgent): void {
+    a.updatedAt = Math.max(Date.now(), a.updatedAt + 1);
+    if (follower(a)) pace();
+  }
+
+  const agentControl: MockAgentControl = {
+    begin(o = {}) {
+      const instrument = SYMBOLS.find((i) => i.id.symbol === (o.symbol ?? "BTCUSDT"));
+      if (!instrument) throw new Error(`unknown symbol ${o.symbol}`);
+      const base = o.base ?? "1h";
+      const { timeOf, first } = timeline(base);
+      const i = opts.candles - (o.back ?? 300);
+      const ctx = Math.max(first, i - REPLAY_CONTEXT);
+      const a: MockAgent = {
+        id: o.id ?? `agent-${agents.size + 1}`,
+        instrument: { ...instrument, priceScale: opts.priceScale ?? instrument.priceScale },
+        base,
+        make: (k) => candleAt(ctx + k, timeOf(ctx + k)),
+        total: Math.min(opts.candles - ctx, MOCK_MAX_REPLAY_CANDLES),
+        start: mockCloseTime(base, timeOf(i)),
+        current: i - ctx,
+        commands: [],
+        active: true,
+        updatedAt: 0,
+        bad: false,
+      };
+      agents.set(a.id, a);
+      lastAgent = a;
+      agentChanged(a);
+      return a.id;
+    },
+    step(n) {
+      const a = lastAgentOrThrow();
+      a.current = Math.min(a.current + n, a.total - 1);
+      a.bad = false;
+      agentChanged(a);
+    },
+    open(side, stop, take) {
+      agentCommand({ kind: "open", time: agentCut(lastAgentOrThrow()), side, stop, take });
+    },
+    close() {
+      agentCommand({ kind: "close", time: agentCut(lastAgentOrThrow()) });
+    },
+    end() {
+      const a = lastAgentOrThrow();
+      a.active = false;
+      agentChanged(a);
+      if (follower(a)) emitAgent({ kind: "ended" });
+    },
+    corrupt() {
+      const a = lastAgentOrThrow();
+      a.bad = true;
+      a.updatedAt++;
+      if (follower(a)) emitAgent({ kind: "failed", message: followFailed().message });
+    },
+    stale() {
+      const a = lastAgentOrThrow();
+      if (follower(a)) emitAgent({ kind: "stale" });
+    },
+  };
+
+  function lastAgentOrThrow(): MockAgent {
+    if (!lastAgent) throw new Error("no mock agent session: call agent.begin() first");
+    return lastAgent;
+  }
+
+  function agentCommand(cmd: ReplayCommand): void {
+    const a = lastAgentOrThrow();
+    const candles = Array.from({ length: a.current + 1 }, (_, k) => a.make(k));
+    const next = [...a.commands, cmd];
+    mockSimulate(a.base, candles, a.start, agentCut(a), next);
+    a.commands = next;
+    agentChanged(a);
   }
 
   function computeInstance(inst: IndicatorInstance, bars: MockBars, fromTime: number): IndicatorResult {
@@ -1066,6 +1256,76 @@ export function createMockBackend(opts: MockOptions): MockBackend {
 
     replayFile: () => savedReplay,
 
+    agent: agentControl,
+
+    async agentSessions(): Promise<AgentSession[]> {
+      await delay();
+      const all = [...agents.values()].reverse().map((a) => ({
+        id: a.id,
+        source: a.instrument.id.source,
+        symbol: a.instrument.id.symbol,
+        base: a.base,
+        cut: agentCut(a),
+        active: a.active,
+        updatedAt: a.updatedAt,
+      }));
+      return [...all.filter((a) => a.active), ...all.filter((a) => !a.active)];
+    },
+
+    async replayFollow(id) {
+      await delay();
+      const a = agents.get(id);
+      if (!a) throw problem(`no agent session ${id}`);
+      if (a.bad) throw followFailed();
+      stopPacing();
+      const s: MockSession = {
+        instrument: { ...a.instrument },
+        base: a.base,
+        candles: [],
+        total: a.total,
+        make: a.make,
+        start: a.start,
+        current: a.current,
+        commands: [...a.commands],
+        live: false,
+        caughtUpAt: null,
+        follows: a.id,
+      };
+      session = s;
+      followSpeed = null;
+      const st = replayStateOf(s, a.base, 0, 0);
+      if (!a.active) emitAgent({ kind: "ended" });
+      return st;
+    },
+
+    async replayUnfollow() {
+      await delay();
+      const s = session;
+      if (!s?.follows) return;
+      stopPacing();
+      const a = agents.get(s.follows);
+      const moved = a !== undefined && !a.bad && showAt(s, a, a.current);
+      s.follows = undefined;
+      if (moved) emitAgent({ kind: "changed" });
+    },
+
+    async replayFollowSpeed(barsPerSecond) {
+      await delay();
+      if (barsPerSecond !== null && ![1, 2, 5, 10].includes(barsPerSecond)) {
+        throw problem(`the follow speed is 1, 2, 5 or 10 bars per second, not ${barsPerSecond}`);
+      }
+      followSpeed = barsPerSecond;
+      stopPacing();
+      pace();
+    },
+
+    onAgentSession(cb) {
+      agentListeners.add(cb);
+      return () => {
+        agentListeners.delete(cb);
+      };
+    },
+
     async replayStart(id, base, startTime) {
       await delayFor(id.symbol);
       const instrument = SYMBOLS.find((i) => i.id.source === id.source && i.id.symbol === id.symbol);
@@ -1095,6 +1355,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     async replayStep(n) {
       await delay();
       const s = openSession();
+      if (s.follows) throw followingError();
       if (s.caughtUpAt !== null) throw caughtUp("steps");
       s.current = Math.min(s.current + n, s.total - 1);
       catchUp(s);
@@ -1104,6 +1365,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     async replaySetBase(base) {
       await delay();
       const s = openSession();
+      if (s.follows) throw followingError();
       if (base !== s.base) rebase(s, base);
       return replayStateOf(s, base, 0, 0);
     },
@@ -1111,6 +1373,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     async replayCommand(command) {
       await delay();
       const s = openSession();
+      if (s.follows) throw followingError();
       if (s.caughtUpAt !== null) throw caughtUp("commands");
       const cut = cutOf(s);
       if (command.time !== cut) throw problem(`a command is given at the cut ${cut}, not at ${command.time}`);
@@ -1166,6 +1429,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
 
     async replayExit() {
       await delay();
+      stopPacing();
       session = null;
     },
 

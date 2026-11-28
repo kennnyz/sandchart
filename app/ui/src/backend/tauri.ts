@@ -1,6 +1,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
+  AgentSessionEvent,
   Alert,
   Backend,
   ComputedIndicator,
@@ -122,6 +123,14 @@ export const tauriBackend: Backend = {
   // A typed array goes as the raw request body: up to 32 MiB without a JSON array of numbers.
   replayOpen: (bytes) => invoke("replay_open", bytes),
   replayExit: () => invoke("replay_exit"),
+  agentSessions: () => invoke("agent_sessions"),
+  replayFollow: (id) => invoke("replay_follow", { id }),
+  replayUnfollow: () => invoke("replay_unfollow"),
+  replayFollowSpeed: (barsPerSecond) => invoke("replay_follow_speed", { barsPerSecond }),
+  onAgentSession(cb) {
+    const unlisten = listen<AgentSessionEvent>("agent-session", (e) => cb(e.payload));
+    return () => void unlisten.then((stop) => stop());
+  },
   getAlerts: () => invoke("get_alerts"),
   setAlert: (alert) => invoke("set_alert", { alert }),
   rearmAlert: (id) => invoke("rearm_alert", { id }),
