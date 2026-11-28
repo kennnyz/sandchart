@@ -1039,9 +1039,9 @@ fn lock_seen(s: &Session) -> std::sync::MutexGuard<'_, HashMap<Timeframe, (i64, 
 }
 
 /// The prices of a zone's edges. Index prices that are equal are refused before they are
-/// converted; different ones that round to one tick (a small reference price) are kept one
-/// tick apart, in their order and both at least one tick, so whether a zone is taken never
-/// depends on the price.
+/// converted. Different ones that round to one tick (a small reference price) are kept one
+/// tick apart, in their order, and then both at least one tick; edges that stayed apart are
+/// kept as they are. So whether a zone is taken never depends on the price.
 fn zone_edges(from: &PriceInput, to: &PriceInput, a: i64, b: i64) -> Result<(i64, i64), Fail> {
     let (PriceInput::Index(x), PriceInput::Index(y)) = (from, to) else {
         return Ok((a, b)); // ticks: the engine judges them as given
