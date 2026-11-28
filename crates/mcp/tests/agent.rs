@@ -3275,3 +3275,39 @@ async fn a_save_path_naming_the_pair_gets_an_ordinary_answer() {
         assert_eq!(got, json!({ "path": path.to_str().unwrap() }));
     }
 }
+
+/// Whether a zone is taken never depends on the reference price: equal index prices are
+/// refused in every session, and different ones that round to one tick are kept a tick apart.
+#[tokio::test]
+async fn a_thin_zone_is_taken_whatever_the_price() {
+    let mut runs = Vec::new();
+    for d in [1, 122_886] {
+        let h = harness(divided(history(40), d), now_after(40)).await;
+        h.begin(true).await;
+        h.call("replay_step", json!({ "bars": 3 })).await;
+        let thin = json!({ "kind": "zone", "from": { "bar": 1, "price": "100.0000" },
+                           "to": { "bar": 2, "price": "100.0001" } });
+        let got = h.call("replay_draw", thin).await;
+        let (a, b) = (
+            &got["drawing"]["from"]["price"],
+            &got["drawing"]["to"]["price"],
+        );
+        assert_ne!(a, b, "{got}");
+        assert!(
+            a.as_str().unwrap() < b.as_str().unwrap(),
+            "in the order given: {got}"
+        );
+        let flat = json!({ "kind": "zone", "from": { "bar": 1, "price": "100.0000" },
+                           "to": { "bar": 2, "price": "100" } });
+        let e = h.fail("replay_draw", flat).await;
+        let keys: Vec<String> = got["drawing"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        runs.push((keys, e));
+    }
+    assert_eq!(runs[0], runs[1]);
+    assert_eq!(runs[0].1, "a zone needs two different prices");
+}

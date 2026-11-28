@@ -34,7 +34,7 @@ use crate::agent_wire::{
     BeginInput, DrawInput, DrawKind, EditInput, IdInput, IndicatorOnInput, NO_TRADE, NoteInput,
     OpenInput, PRESET_SHORTS_REFUSED, PointInput, PriceInput, SHORTS_REFUSED, SaveInput, SideInput,
     StatusInput, StepInput, UntilInput, View, active_indicator, aligned, check_levels,
-    command_stood, engine_message, mark_message, rounding, step_failed, stopped_name,
+    command_stood, engine_message, mark_message, parse_index, rounding, step_failed, stopped_name,
 };
 use crate::{
     Sandchart, ToolResult, capped, check_name, check_scale, indicator_json, indicator_params, ok,
@@ -836,18 +836,21 @@ impl ReplayAgent {
                 return Err("a level takes a price, and no from, to or extend".into());
             }
             (kind, None, Some(from), Some(to)) => {
-                let (a, b) = (self.point(s, "from", from)?, self.point(s, "to", to)?);
+                let (a, mut b) = (self.point(s, "from", from)?, self.point(s, "to", to)?);
                 match kind {
                     DrawKind::Trend => Shape::Trend {
                         a,
                         b,
                         extend_right: extend,
                     },
-                    _ => Shape::Zone {
-                        a,
-                        b,
-                        extend_right: extend,
-                    },
+                    _ => {
+                        b.p = zone_edge(&from.price, &to.price, a.p, b.p)?;
+                        Shape::Zone {
+                            a,
+                            b,
+                            extend_right: extend,
+                        }
+                    }
                 }
             }
             (DrawKind::Trend, ..) => return Err("a trend takes from and to, and no price".into()),
@@ -972,6 +975,25 @@ fn lock_seen(s: &Session) -> std::sync::MutexGuard<'_, HashMap<Timeframe, (i64, 
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
+
+/// The price of a zone's second edge. Index prices that are equal are refused before they
+/// are converted; different ones that round to one tick (a small reference price) are kept
+/// one tick apart, in their order, so whether a zone is taken never depends on the price.
+fn zone_edge(from: &PriceInput, to: &PriceInput, a: i64, b: i64) -> Result<i64, Fail> {
+    let (PriceInput::Index(x), PriceInput::Index(y)) = (from, to) else {
+        return Ok(b); // ticks: the engine judges them as given
+    };
+    let (x, y) = (parse_index("from", x)?, parse_index("to", y)?);
+    match x.cmp(&y) {
+        std::cmp::Ordering::Equal => Err(ZONE_FLAT.into()),
+        _ if a != b => Ok(b),
+        std::cmp::Ordering::Less => Ok(a + 1),
+        std::cmp::Ordering::Greater => Ok(a - 1),
+    }
+}
+
+/// The engine's own refusal of a zone without height, given before any conversion.
+const ZONE_FLAT: &str = "a zone needs two different prices";
 
 /// A mark's parameter as the indicator host takes it.
 fn host_param(v: &MarkParam) -> HostParam {
