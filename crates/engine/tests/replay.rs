@@ -14,7 +14,7 @@ use sandchart_core::aggregate::aggregate;
 use sandchart_core::replay::{Command, ExitReason, MAX_FILE_BYTES};
 use sandchart_core::{Candle, Instrument, InstrumentId, Side, Timeframe};
 use sandchart_data::{LiveCandle, Provider, ProviderError};
-use sandchart_engine::{Engine, EngineError, LiveEvent, REPLAY_CONTEXT};
+use sandchart_engine::{Engine, EngineError, LiveEvent, REPLAY_CONTEXT, StepOutcome, Stopped};
 use sandchart_store::Store;
 use tokio::sync::mpsc;
 
@@ -1191,5 +1191,68 @@ async fn gaps_in_the_lower_candles_move_the_start_up_and_the_cut_down() {
     assert_eq!(
         f.engine.replay_step(1).await.unwrap(),
         quarters(556)[0].open_time + Q
+    );
+}
+
+#[tokio::test]
+async fn a_step_until_stops_where_the_replay_catches_up_and_then_refuses() {
+    let f = live_engine(T0 + BARS * H + 1);
+    f.provider.set(TF, (0..=BARS).map(bar).collect());
+    let st = f
+        .engine
+        .replay_start(&id(), TF, T0 + 590 * H)
+        .await
+        .unwrap();
+    // Bars 591..599 are cached; the provider has nothing closed after them.
+    let got = f.engine.replay_step_until(None, 50).await.unwrap();
+    assert_eq!(
+        got,
+        StepOutcome {
+            cut: T0 + BARS * H,
+            bars: 9,
+            stopped: Stopped::CaughtUp
+        }
+    );
+    assert_eq!(st.cut + 9 * H, got.cut);
+    let msg = replay_err(f.engine.replay_step_until(None, 50).await);
+    assert_eq!(msg, replay_err(f.engine.replay_step(1).await));
+}
+
+#[tokio::test]
+async fn a_step_until_stops_with_what_it_revealed_when_newer_candles_fail_to_load() {
+    // Bars up to 597 are cached; the exchange has 598 and 599 but is down at first.
+    let f = live_engine(T0 + BARS * H + 1);
+    let mut store = Store::open(&f.dir.path().join("sandchart.db")).unwrap();
+    store.delete_series(&id(), TF).unwrap();
+    store
+        .upsert_candles(&id(), TF, &(0..598).map(bar).collect::<Vec<_>>())
+        .unwrap();
+    f.provider.set(TF, (0..BARS).map(bar).collect());
+    f.provider.down.store(true, Ordering::Relaxed);
+    f.engine
+        .replay_start(&id(), TF, T0 + 595 * H)
+        .await
+        .unwrap();
+    let at_end = |cut, bars| StepOutcome {
+        cut,
+        bars,
+        stopped: Stopped::AtEnd,
+    };
+    let got = f.engine.replay_step_until(None, 50).await.unwrap();
+    assert_eq!(got, at_end(T0 + 598 * H, 2));
+    let st = f.engine.replay_state(TF, 0, 0).unwrap();
+    assert!(
+        !st.at_end && st.newer_error.is_some(),
+        "the notice says why"
+    );
+    assert_eq!(f.provider.calls(TF), 1, "a failed load is not asked twice");
+    // Still down: nothing is revealed. Back up: the newer candles step on to real time.
+    let got = f.engine.replay_step_until(None, 50).await.unwrap();
+    assert_eq!(got, at_end(T0 + 598 * H, 0));
+    f.provider.down.store(false, Ordering::Relaxed);
+    let got = f.engine.replay_step_until(None, 50).await.unwrap();
+    assert_eq!(
+        (got.cut, got.bars, got.stopped),
+        (T0 + BARS * H, 2, Stopped::CaughtUp)
     );
 }

@@ -334,30 +334,40 @@ fn armed_level(s: &Store, a: &Alert) -> Result<Result<(Alert, Level), String>, S
     };
     let level = match &a.kind {
         AlertKind::Price { price } => Level::Flat { p: *price },
-        AlertKind::Drawing { drawing_id } => match drawing_level(s, &a, drawing_id)? {
-            Ok(l) => l,
-            Err(e) => return Ok(Err(e)),
-        },
+        AlertKind::Drawing { drawing_id } => {
+            match drawing_level(s, &a.instrument, a.price_scale, drawing_id)? {
+                Ok(Some(l)) => l,
+                Ok(None) => {
+                    return Ok(Err(
+                        "an alert can follow only a horizontal or a trend line".into()
+                    ));
+                }
+                Err(e) => return Ok(Err(e)),
+            }
+        }
     };
     Ok(Ok((a, level)))
 }
 
-fn drawing_level(
+/// The level of drawing `drawing_id` of `instrument` at `price_scale`; `None` for a drawing
+/// that is not a horizontal or a trend line. Alerts and replay steps that stop at a touch
+/// both read levels this way.
+pub(crate) fn drawing_level(
     s: &Store,
-    a: &Alert,
+    instrument: &InstrumentId,
+    price_scale: u8,
     drawing_id: &str,
-) -> Result<Result<Level, String>, StoreError> {
+) -> Result<Result<Option<Level>, String>, StoreError> {
     let Some(d) = s.drawing(drawing_id)? else {
         return Ok(Err(format!("drawing {drawing_id} does not exist")));
     };
-    if d.instrument != a.instrument {
+    if d.instrument != *instrument {
         return Ok(Err(format!("drawing {drawing_id} is on another pair")));
     }
-    let Some(d) = d.rescaled(a.price_scale) else {
+    let Some(d) = d.rescaled(price_scale) else {
         return Ok(Err("the line does not fit the new tick size".into()));
     };
-    Ok(Level::of_drawing(&d.body)
-        .ok_or_else(|| "an alert can follow only a horizontal or a trend line".to_owned()))
+    Ok(Ok(Level::of_drawing(&d.body)))
 }
 
 impl Engine {

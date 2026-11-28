@@ -13,15 +13,18 @@ use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, MutexGuard, PoisonError};
 
+use crate::alerts::drawing_level;
 use crate::chart::fetch_window;
 use crate::{Engine, EngineError, PAGE, Shared, blocking, lock};
 use sandchart_core::aggregate::aggregate;
+use sandchart_core::alert::Level;
 use sandchart_core::replay::{
     Command, ExitReason, MAX_CANDLES, ReplayFile, Simulation, Stats, Trade, check_candles,
     revealed, simulate,
 };
 use sandchart_core::{Candle, Instrument, InstrumentId, JS_SAFE_MAX, Timeframe};
 use sandchart_data::Provider;
+use sandchart_indicators::{MarkerShape, ParamValue, SeriesData};
 
 /// Base candles shown before the start, for context.
 pub const REPLAY_CONTEXT: usize = 500;
@@ -112,6 +115,88 @@ pub struct ReplayState {
     pub trades_from: u32,
     pub trades: Vec<Trade>,
     pub stats: Stats,
+}
+
+/// Most base bars one [`Engine::replay_step_until`] reveals.
+pub const MAX_STEP_UNTIL: u32 = 5_000;
+
+/// What [`Engine::replay_step_until`] looks for on each newly revealed base bar (ADR 0009,
+/// decision 7).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Until {
+    /// A marker of `module` on the newly revealed base bar; `shapes` empty means any.
+    Marker {
+        module: String,
+        params: Vec<(String, ParamValue)>,
+        shapes: Vec<MarkerShape>,
+    },
+    /// The price reaches the level of drawing `id` (hline or trend) on the new bar.
+    Touch { drawing: String },
+}
+
+/// Why [`Engine::replay_step_until`] stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stopped {
+    /// The condition holds on the last revealed bar.
+    Candidate,
+    /// The trade open before the last revealed bar exited on it (its stop or its take).
+    TradeClosed,
+    /// `max_bars` bars were revealed.
+    MaxBars,
+    /// The replay caught up with real time: its backtest is finished.
+    CaughtUp,
+    /// No bar is left to reveal now: the session's last candle (a file, a pair without a
+    /// provider, the candle limit), or newer candles could not be loaded (the state's
+    /// `newer_error` says why, and the next step tries again).
+    AtEnd,
+}
+
+/// The result of [`Engine::replay_step_until`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StepOutcome {
+    /// The cut after the step.
+    pub cut: i64,
+    /// How many base bars the step revealed.
+    pub bars: u32,
+    pub stopped: Stopped,
+}
+
+/// An [`Until`] resolved before the first step.
+enum Check {
+    Plain,
+    Marker {
+        module: String,
+        params: Vec<(String, ParamValue)>,
+        shapes: Vec<MarkerShape>,
+    },
+    Touch(Level),
+}
+
+/// The session after one step of [`Engine::replay_step_until`], read under the lock.
+struct Stepped {
+    cut: i64,
+    caught_up: bool,
+    /// A bar is left to reveal, or newer ones may still load.
+    left: bool,
+    /// The reason of the last trade, when the trade was open before the step.
+    reason: Option<ExitReason>,
+    /// The last revealed base candle and the close of the one before it.
+    bar: Candle,
+    prev_close: Option<i64>,
+}
+
+/// The price of `bar` reaches `level`: its range holds the level at the bar's open time,
+/// or the bar opened beyond it from the close before (a gap). No level then, no touch.
+fn touches(level: &Level, bar: &Candle, prev_close: Option<i64>) -> bool {
+    let Some(l) = level.at(bar.open_time) else {
+        return false;
+    };
+    (bar.low..=bar.high).contains(&l)
+        || prev_close.is_some_and(|c| (c.min(bar.open)..=c.max(bar.open)).contains(&l))
+}
+
+fn changed_while_stepping() -> EngineError {
+    EngineError::Replay("the replay changed while it stepped; step again".into())
 }
 
 /// A snapshot of the open replay's revealed bars of one timeframe, taken by
@@ -335,6 +420,17 @@ impl Session {
         Ok(st)
     }
 
+    /// The exit reason of the last trade at the cut, simulating when a change cleared it.
+    fn last_reason(&mut self) -> Result<Option<ExitReason>, EngineError> {
+        let sim = match self.sim.take() {
+            Some(sim) => sim,
+            None => self.simulate(&self.commands)?,
+        };
+        let reason = sim.trades.last().map(|t| t.reason);
+        self.sim = Some(sim);
+        Ok(reason)
+    }
+
     /// Adds base candles newer than the last one (a candle with its open time replaces it)
     /// up to the limit.
     fn append(&mut self, candles: &[Candle]) {
@@ -512,6 +608,144 @@ impl Engine {
             self.load_newer().await;
         }
         Ok(cut)
+    }
+
+    /// Reveals base bars one at a time until `until` holds on the new bar, the open trade
+    /// exits, `max_bars` (1..=MAX_STEP_UNTIL) are revealed, or no bar is left.
+    ///
+    /// `None` is a plain step of `max_bars` that still stops when the trade exits. A marker
+    /// counts only on the last revealed base bar, computed over the revealed bars; a touch
+    /// is the level of an `hline` or `trend` drawing of the replayed pair at the bar's open
+    /// time inside the bar's range, or between the close before and its open (a gap). An
+    /// unknown module, parameters it does not take, or a drawing that does not exist, is on
+    /// another pair or is of another kind, is refused before any step. On one bar a trade
+    /// exit comes first, then catching up (the backtest is finished, so the bar is not
+    /// checked), then the condition. A step that reveals nothing returns `CaughtUp` or
+    /// `AtEnd` with `bars: 0`; like [`Engine::replay_step`], a session that had already
+    /// caught up refuses. When newer candles fail to load the loop stops at `AtEnd` with
+    /// what it revealed, and the state's `newer_error` says why.
+    pub async fn replay_step_until(
+        &self,
+        until: Option<Until>,
+        max_bars: u32,
+    ) -> Result<StepOutcome, EngineError> {
+        if !(1..=MAX_STEP_UNTIL).contains(&max_bars) {
+            return Err(EngineError::Replay(format!(
+                "a step reveals 1 to {MAX_STEP_UNTIL} bars, not {max_bars}"
+            )));
+        }
+        let (sid, pair, base, scale) = self.with_session(|s| match s.caught_up_at {
+            Some(_) => Err(caught_up_error("steps")),
+            None => Ok((
+                s.id,
+                s.instrument.id.clone(),
+                s.base,
+                s.instrument.price_scale,
+            )),
+        })?;
+        let check = match until {
+            None => Check::Plain,
+            Some(Until::Marker {
+                module,
+                params,
+                shapes,
+            }) => {
+                self.check_indicator_params(&module, &params).await?;
+                Check::Marker {
+                    module,
+                    params,
+                    shapes,
+                }
+            }
+            Some(Until::Touch { drawing }) => {
+                let key = pair.clone();
+                let level = blocking(&self.shared.store, move |s| {
+                    drawing_level(s, &key, scale, &drawing)
+                })
+                .await?
+                .map_err(EngineError::Replay)?
+                .ok_or_else(|| {
+                    EngineError::Replay(
+                        "a step can stop at a touch of a horizontal or a trend line only".into(),
+                    )
+                })?;
+                Check::Touch(level)
+            }
+        };
+        let (mut cut, mut open) = self.with_session(|s| match s.id == sid {
+            true => Ok((s.cut, s.last_reason()? == Some(ExitReason::Open))),
+            false => Err(changed_while_stepping()),
+        })?;
+        let mut bars = 0;
+        let stopped = loop {
+            self.replay_step(1).await?;
+            let st = self.with_session(|s| {
+                if s.id != sid {
+                    return Err(changed_while_stepping());
+                }
+                let n = s.revealed_len();
+                Ok(Stepped {
+                    cut: s.cut,
+                    caught_up: s.caught_up_at.is_some(),
+                    left: n < s.candles.len() || (s.wants_more() && s.newer_error.is_none()),
+                    reason: if open { s.last_reason()? } else { None },
+                    // A session always reveals at least the candle closing at its start.
+                    bar: s.candles[n - 1],
+                    prev_close: n.checked_sub(2).map(|i| s.candles[i].close),
+                })
+            })?;
+            if st.cut == cut {
+                break if st.caught_up {
+                    Stopped::CaughtUp
+                } else {
+                    Stopped::AtEnd
+                };
+            }
+            (cut, bars) = (st.cut, bars + 1);
+            if st.reason.is_some_and(ExitReason::is_closed) {
+                break Stopped::TradeClosed;
+            }
+            open = st.reason == Some(ExitReason::Open);
+            if st.caught_up {
+                break Stopped::CaughtUp;
+            }
+            let candidate = match &check {
+                Check::Plain => false,
+                Check::Touch(level) => touches(level, &st.bar, st.prev_close),
+                Check::Marker {
+                    module,
+                    params,
+                    shapes,
+                } => {
+                    let (_, computed) = self
+                        .compute_indicator(&pair, base, module, params.clone(), 1)
+                        .await?;
+                    // Computed over this session at this cut, never over another one.
+                    self.with_session(|s| match (s.id, s.cut) == (sid, cut) {
+                        true => Ok(()),
+                        false => Err(changed_while_stepping()),
+                    })?;
+                    // Only the last bar is kept, so every marker left is on it.
+                    computed.last_time == st.bar.open_time
+                        && computed.series.iter().any(|out| match &out.data {
+                            SeriesData::Markers(marks) => marks
+                                .iter()
+                                .any(|m| shapes.is_empty() || shapes.contains(&m.shape)),
+                            SeriesData::Values(_) => false,
+                        })
+                }
+            };
+            if candidate {
+                break Stopped::Candidate;
+            }
+            if !st.left {
+                break Stopped::AtEnd;
+            }
+            if bars == max_bars {
+                break Stopped::MaxBars;
+            }
+        };
+        Ok(StepOutcome { cut, bars, stopped })
     }
 
     /// When a session from the cache has revealed every loaded candle: loads the newer
@@ -1051,5 +1285,424 @@ mod tests {
             "abcd.e_f-g-1d.replay"
         );
         assert_eq!(file_name("/ \\", Timeframe::H4), "replay-4h.replay");
+    }
+
+    /// `Engine::replay_step_until` over sessions opened from files of fixture or hand-made
+    /// candles, with a fixed clock.
+    mod until {
+        use std::path::Path;
+        use std::sync::Arc;
+
+        use sandchart_core::drawing::{Anchor, Style};
+        use sandchart_core::replay::{Command, ReplayFile};
+        use sandchart_core::{
+            Candle, Drawing, DrawingBody, Instrument, InstrumentId, Side, Timeframe,
+        };
+        use sandchart_indicators::{MarkerShape, ParamValue};
+
+        use super::super::{MAX_STEP_UNTIL, StepOutcome, Stopped, Until};
+        use crate::{Engine, EngineError, lock};
+
+        const M: i64 = 60_000;
+        /// Far past every candle: a file session never loads newer ones anyway.
+        const NOW: i64 = 1_800_000_000_000;
+        const T0: i64 = 1_000 * M;
+
+        fn pair(symbol: &str) -> InstrumentId {
+            InstrumentId {
+                source: "binance".into(),
+                symbol: symbol.into(),
+            }
+        }
+
+        fn instrument(symbol: &str) -> Instrument {
+            Instrument {
+                id: pair(symbol),
+                base: "BTC".into(),
+                quote: "USDT".into(),
+                price_scale: 2,
+                qty_scale: 5,
+            }
+        }
+
+        fn engine() -> (Engine, tempfile::TempDir) {
+            let dir = tempfile::tempdir().unwrap();
+            let engine =
+                Engine::open_with_clock(dir.path(), None, vec![], Arc::new(|| NOW)).unwrap();
+            lock(&engine.shared.store)
+                .upsert_instruments(&[instrument("BTCUSDT"), instrument("ETHUSDT")])
+                .unwrap();
+            (engine, dir)
+        }
+
+        /// Opens a 1m session of `candles` from a file, at `start` and cut `cut`.
+        fn open(engine: &Engine, candles: Vec<Candle>, start: i64, cut: i64) {
+            let file = ReplayFile {
+                instrument: instrument("BTCUSDT"),
+                base: Timeframe::M1,
+                candles,
+                start,
+                cut,
+                commands: Vec::new(),
+                caught_up_at: None,
+            };
+            engine.replay_open(file.to_json().as_bytes()).unwrap();
+        }
+
+        /// The candles of the replay fixture case `name`, with its start.
+        fn case(name: &str) -> (Vec<Candle>, i64) {
+            let fixture: serde_json::Value =
+                serde_json::from_str(include_str!("../../core/tests/fixtures/replay.json"))
+                    .unwrap();
+            let c = fixture["cases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["name"] == name)
+                .unwrap_or_else(|| panic!("no fixture case {name:?}"));
+            assert_eq!(c["base"], "1m");
+            let rows: Vec<[i64; 5]> = serde_json::from_value(c["candles"].clone()).unwrap();
+            let candles = rows
+                .iter()
+                .map(|&[open_time, open, high, low, close]| Candle {
+                    open_time,
+                    open,
+                    high,
+                    low,
+                    close,
+                    volume: 0,
+                })
+                .collect();
+            (candles, c["start"].as_i64().unwrap())
+        }
+
+        fn candle(i: i64, open: i64, high: i64, low: i64, close: i64) -> Candle {
+            Candle {
+                open_time: T0 + i * M,
+                open,
+                high,
+                low,
+                close,
+                volume: 1,
+            }
+        }
+
+        /// Closes of bar `i`.
+        fn close_of(i: i64) -> i64 {
+            T0 + (i + 1) * M
+        }
+
+        /// Bars 0..10 around 100; bar 10 wicks up to 150 and closes at 140; bars 11..15 around
+        /// 140; bar 15 gaps up to 200 (low 195) and the rest stay there.
+        fn shaped(n: i64) -> Vec<Candle> {
+            (0..n)
+                .map(|i| match i {
+                    0..10 => candle(i, 100, 105, 95, 100),
+                    10 => candle(i, 100, 150, 95, 140),
+                    11..15 => candle(i, 140, 145, 135, 140),
+                    _ => candle(i, 200, 205, 195, 200),
+                })
+                .collect()
+        }
+
+        async fn draw(engine: &Engine, id: &str, symbol: &str, body: DrawingBody) {
+            engine
+                .save_drawing(Drawing {
+                    id: id.into(),
+                    instrument: pair(symbol),
+                    price_scale: 2,
+                    body,
+                    style: Style {
+                        color: 0,
+                        width: 1,
+                        dash: false,
+                    },
+                    locked: false,
+                    hidden: false,
+                    z: 0,
+                    updated_at: 0,
+                })
+                .await
+                .unwrap();
+        }
+
+        async fn install_markers(engine: &Engine) {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../indicators/target/wasm32-wasip2/release/testguest_markers.wasm");
+            let bytes = std::fs::read(&path).unwrap_or_else(|e| {
+            panic!(
+                "cannot read {}: {e}. Build the test guests first: \
+                 cargo build --manifest-path indicators/Cargo.toml --target wasm32-wasip2 --release",
+                path.display()
+            )
+        });
+            engine.install_indicator(bytes).await.unwrap();
+        }
+
+        fn marker(shapes: Vec<MarkerShape>) -> Option<Until> {
+            Some(Until::Marker {
+                module: "test.markers".into(),
+                params: Vec::new(),
+                shapes,
+            })
+        }
+
+        fn touch(drawing: &str) -> Option<Until> {
+            Some(Until::Touch {
+                drawing: drawing.into(),
+            })
+        }
+
+        fn outcome(cut: i64, bars: u32, stopped: Stopped) -> StepOutcome {
+            StepOutcome { cut, bars, stopped }
+        }
+
+        fn replay_err<T: std::fmt::Debug>(r: Result<T, EngineError>) -> String {
+            match r {
+                Err(EngineError::Replay(m) | EngineError::Indicator(m)) => m,
+                other => panic!("expected a replay or indicator error, got {other:?}"),
+            }
+        }
+
+        fn cut(engine: &Engine) -> i64 {
+            engine.replay_state(Timeframe::M1, 0, 0).unwrap().cut
+        }
+
+        #[tokio::test]
+        async fn plain_step_stops_when_the_trade_exits() {
+            let (engine, _dir) = engine();
+            for (name, bars) in [
+                ("long stop: filled at the stop", 1),
+                ("long take: hit on a later bar, filled at the take", 2),
+            ] {
+                let (candles, start) = case(name);
+                open(&engine, candles, start, start);
+                let open_long = Command::Open {
+                    time: start,
+                    side: Side::Long,
+                    stop: 90,
+                    take: 120,
+                };
+                engine.replay_command(open_long).unwrap();
+                let got = engine.replay_step_until(None, 50).await.unwrap();
+                assert_eq!(
+                    got,
+                    outcome(start + bars as i64 * M, bars, Stopped::TradeClosed),
+                    "{name}"
+                );
+            }
+            // Without a trade a plain step goes to the last candle, then reveals nothing.
+            let at_end = 360_000;
+            let got = engine.replay_step_until(None, 50).await.unwrap();
+            assert_eq!(got, outcome(at_end, 1, Stopped::AtEnd));
+            let got = engine.replay_step_until(None, 50).await.unwrap();
+            assert_eq!(got, outcome(at_end, 0, Stopped::AtEnd));
+        }
+
+        #[tokio::test]
+        async fn marker_stops_on_the_marker_bar() {
+            // The test guest puts an up marker on every bar, so the first new bar is one.
+            let (engine, _dir) = engine();
+            install_markers(&engine).await;
+            open(&engine, shaped(40), close_of(2), close_of(2));
+            for shapes in [
+                vec![],
+                vec![MarkerShape::Up],
+                vec![MarkerShape::Dot, MarkerShape::Up],
+            ] {
+                let before = cut(&engine);
+                let got = engine.replay_step_until(marker(shapes), 10).await.unwrap();
+                assert_eq!(got, outcome(before + M, 1, Stopped::Candidate));
+            }
+        }
+
+        #[tokio::test]
+        async fn marker_never_fires_stops_at_max_bars() {
+            let (engine, _dir) = engine();
+            install_markers(&engine).await;
+            open(&engine, shaped(40), close_of(2), close_of(2));
+            let got = engine
+                .replay_step_until(marker(vec![MarkerShape::Down]), 10)
+                .await
+                .unwrap();
+            assert_eq!(got, outcome(close_of(12), 10, Stopped::MaxBars));
+            // An unknown module or a parameter it does not have is refused before any step.
+            let unknown = Some(Until::Marker {
+                module: "test.none".into(),
+                params: Vec::new(),
+                shapes: Vec::new(),
+            });
+            let msg = replay_err(engine.replay_step_until(unknown, 10).await);
+            assert!(msg.contains("no indicator \"test.none\""), "{msg}");
+            let bad = Some(Until::Marker {
+                module: "test.markers".into(),
+                params: vec![("period".into(), ParamValue::Int(3))],
+                shapes: Vec::new(),
+            });
+            assert!(engine.replay_step_until(bad, 10).await.is_err());
+            assert_eq!(cut(&engine), close_of(12), "nothing was stepped");
+        }
+
+        #[tokio::test]
+        async fn touch_stops_on_wick_and_on_gap() {
+            let (engine, _dir) = engine();
+            let a = |i: i64, p: i64| Anchor { t: T0 + i * M, p };
+            draw(&engine, "h150", "BTCUSDT", DrawingBody::Hline { p: 150 }).await;
+            draw(&engine, "h170", "BTCUSDT", DrawingBody::Hline { p: 170 }).await;
+            // 200 at bar 0 down to 100 at bar 10: above every high before bar 10.
+            let falling = DrawingBody::Trend {
+                a: a(0, 200),
+                b: a(10, 100),
+                extend_left: false,
+                extend_right: false,
+            };
+            draw(&engine, "falling", "BTCUSDT", falling).await;
+            // At 100, inside every bar of 0..10, but it ends at bar 1 and is not extended.
+            let short = DrawingBody::Trend {
+                a: a(0, 100),
+                b: a(1, 100),
+                extend_left: false,
+                extend_right: false,
+            };
+            draw(&engine, "short", "BTCUSDT", short).await;
+
+            open(&engine, shaped(40), close_of(2), close_of(2));
+            // The wick of bar 10 reaches 150.
+            let got = engine.replay_step_until(touch("h150"), 50).await.unwrap();
+            assert_eq!(got, outcome(close_of(10), 8, Stopped::Candidate));
+            // Bar 15 opens at 200 over a close of 140 and never trades at 170: a gap.
+            let got = engine.replay_step_until(touch("h170"), 50).await.unwrap();
+            assert_eq!(got, outcome(close_of(15), 5, Stopped::Candidate));
+
+            open(&engine, shaped(40), close_of(2), close_of(2));
+            let got = engine
+                .replay_step_until(touch("falling"), 50)
+                .await
+                .unwrap();
+            assert_eq!(got, outcome(close_of(10), 8, Stopped::Candidate));
+            // A trend line with no level at a bar's time does not touch it.
+            open(&engine, shaped(40), close_of(2), close_of(2));
+            let got = engine.replay_step_until(touch("short"), 5).await.unwrap();
+            assert_eq!(got, outcome(close_of(7), 5, Stopped::MaxBars));
+        }
+
+        #[tokio::test]
+        async fn touch_of_a_rectangle_is_refused() {
+            let (engine, _dir) = engine();
+            let rect = DrawingBody::Rect {
+                a: Anchor { t: T0, p: 90 },
+                b: Anchor {
+                    t: T0 + 5 * M,
+                    p: 110,
+                },
+                extend_right: false,
+            };
+            draw(&engine, "box", "BTCUSDT", rect).await;
+            draw(&engine, "eth", "ETHUSDT", DrawingBody::Hline { p: 100 }).await;
+            open(&engine, shaped(40), close_of(2), close_of(2));
+            let msg = replay_err(engine.replay_step_until(touch("box"), 5).await);
+            assert_eq!(
+                msg,
+                "a step can stop at a touch of a horizontal or a trend line only"
+            );
+            let msg = replay_err(engine.replay_step_until(touch("eth"), 5).await);
+            assert_eq!(msg, "drawing eth is on another pair");
+            let msg = replay_err(engine.replay_step_until(touch("none"), 5).await);
+            assert_eq!(msg, "drawing none does not exist");
+            assert_eq!(cut(&engine), close_of(2), "nothing was stepped");
+        }
+
+        #[tokio::test]
+        async fn max_bars_zero_and_over_cap_are_refused() {
+            let (engine, _dir) = engine();
+            let msg = replay_err(engine.replay_step_until(None, 1).await);
+            assert_eq!(msg, "no replay is open");
+            open(&engine, shaped(40), close_of(2), close_of(2));
+            for n in [0, MAX_STEP_UNTIL + 1] {
+                let msg = replay_err(engine.replay_step_until(None, n).await);
+                assert_eq!(msg, format!("a step reveals 1 to 5000 bars, not {n}"));
+            }
+            assert_eq!(cut(&engine), close_of(2));
+            let got = engine
+                .replay_step_until(None, MAX_STEP_UNTIL)
+                .await
+                .unwrap();
+            assert_eq!(got, outcome(close_of(39), 37, Stopped::AtEnd));
+        }
+
+        #[tokio::test]
+        async fn until_never_reads_past_the_cut() {
+            // The furthest cut the script reaches is the close of bar 24; after it the second
+            // session's bars cross every level and carry other prices.
+            let last = 24;
+            let calm = shaped(40);
+            let wild: Vec<Candle> = calm
+                .iter()
+                .enumerate()
+                .map(|(i, c)| match i as i64 > last {
+                    true => Candle {
+                        high: 10_000,
+                        low: 1,
+                        close: 5_000,
+                        ..*c
+                    },
+                    false => *c,
+                })
+                .collect();
+            let mut sessions = Vec::new();
+            for candles in [calm, wild] {
+                let (engine, dir) = engine();
+                install_markers(&engine).await;
+                draw(&engine, "h150", "BTCUSDT", DrawingBody::Hline { p: 150 }).await;
+                draw(&engine, "h300", "BTCUSDT", DrawingBody::Hline { p: 300 }).await;
+                open(&engine, candles, close_of(2), close_of(2));
+                sessions.push((engine, dir));
+            }
+            let mut runs = Vec::new();
+            for (engine, _) in &sessions {
+                let mut run = Vec::new();
+                let mut step = async |until: Option<Until>, n: u32| {
+                    let got = engine.replay_step_until(until, n).await.unwrap();
+                    run.push((got, engine.replay_state(Timeframe::M1, 0, 0).unwrap()));
+                    got
+                };
+                step(touch("h150"), 20).await;
+                step(marker(vec![MarkerShape::Down]), 3).await;
+                let at = step(None, 2).await.cut;
+                let long = Command::Open {
+                    time: at,
+                    side: Side::Long,
+                    stop: 100,
+                    take: 400,
+                };
+                engine.replay_command(long).unwrap();
+                step(marker(vec![]), 5).await;
+                step(None, 3).await;
+                // A peek at bar 25 would see the touch and the stop of the trade.
+                let got = step(touch("h300"), 5).await;
+                assert_eq!(got.cut, close_of(last), "the script ends at bar {last}");
+                runs.push(run);
+            }
+            assert_eq!(runs[0], runs[1]);
+        }
+
+        /// 1 000 marker steps over 5 000 revealed bars. Run with
+        /// `cargo test --release -p sandchart-engine -- --ignored perf_`.
+        #[tokio::test(flavor = "multi_thread")]
+        #[ignore]
+        async fn perf_marker_steps_over_5000_bars() {
+            let (engine, _dir) = engine();
+            install_markers(&engine).await;
+            let candles: Vec<Candle> = (0..6_100).map(|i| candle(i, 100, 105, 95, 100)).collect();
+            open(&engine, candles, close_of(5_000), close_of(5_000));
+            let t = std::time::Instant::now();
+            let got = engine
+                .replay_step_until(marker(vec![MarkerShape::Down]), 1_000)
+                .await
+                .unwrap();
+            let took = t.elapsed();
+            assert_eq!(got, outcome(close_of(6_000), 1_000, Stopped::MaxBars));
+            assert!(took.as_secs_f64() < 2.0, "1 000 marker steps took {took:?}");
+        }
     }
 }
