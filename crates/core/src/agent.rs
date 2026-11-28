@@ -2,8 +2,10 @@
 //! the session's reference price is 100.0000, and times become bar labels, so the agent
 //! cannot recognize the real market from memory.
 
-use crate::decimal::JS_SAFE_MAX;
-use crate::timeframe::Timeframe;
+use crate::decimal::{JS_SAFE_MAX, format_scaled};
+use crate::model::Candle;
+use crate::timeframe::{Timeframe, civil_date};
+use serde::Serialize;
 
 /// Decimal places of an index value: index units are `10^-4`, so 100.0000 is `1_000_000`.
 pub const INDEX_SCALE: u32 = 4;
@@ -129,6 +131,74 @@ impl Anon {
         let h = hundredths.abs();
         format!("{sign}{}.{:02}", h / 100, h % 100)
     }
+}
+
+/// Most bars one [`bar_summary`] returns.
+pub const MAX_SUMMARY_BARS: usize = 200;
+
+/// One bar as text for an agent. All fields are strings so no tick leaks as a number.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SummaryBar {
+    pub label: String,
+    pub open: String,
+    pub high: String,
+    pub low: String,
+    pub close: String,
+    pub volume: String,
+}
+
+/// The last `n` of `revealed`, oldest first. `n` above 200 is clamped to 200, and `n`
+/// larger than the slice returns all of it. With `anon`, prices are index decimals, labels
+/// are bar labels and volume is relative to the mean; without, prices are decimals at
+/// `price_scale`, the label is the open time as ISO 8601 UTC (`2026-06-01T08:00Z`) and
+/// volume is the decimal at `qty_scale`.
+pub fn bar_summary(
+    revealed: &[Candle],
+    n: usize,
+    price_scale: u32,
+    qty_scale: u32,
+    anon: Option<&Anon>,
+) -> Vec<SummaryBar> {
+    let n = n.min(MAX_SUMMARY_BARS).min(revealed.len());
+    revealed[revealed.len() - n..]
+        .iter()
+        .map(|c| match anon {
+            Some(a) => {
+                let px = |t| format_scaled(a.index(t), INDEX_SCALE as u8);
+                SummaryBar {
+                    label: a.label(c.open_time),
+                    open: px(c.open),
+                    high: px(c.high),
+                    low: px(c.low),
+                    close: px(c.close),
+                    volume: a.volume(c.volume),
+                }
+            }
+            None => {
+                let px = |t| format_scaled(t, price_scale as u8);
+                SummaryBar {
+                    label: iso_minute(c.open_time),
+                    open: px(c.open),
+                    high: px(c.high),
+                    low: px(c.low),
+                    close: px(c.close),
+                    volume: format_scaled(c.volume, qty_scale as u8),
+                }
+            }
+        })
+        .collect()
+}
+
+/// `2026-06-01T08:00Z` for a time in milliseconds since the epoch.
+fn iso_minute(ms: i64) -> String {
+    let (y, m, d) = civil_date(ms.div_euclid(DAY_MS));
+    let minutes = ms.rem_euclid(DAY_MS) / 60_000;
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}Z",
+        minutes / 60,
+        minutes % 60
+    )
 }
 
 /// `n / d` for `d > 0`, rounded as asked.

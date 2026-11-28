@@ -1,8 +1,8 @@
 //! Index prices, bar labels and volume ratios of anonymized sessions, against
 //! `fixtures/agent.json`. Its expected values were worked out by hand, not with this code.
 
-use sandchart_core::Timeframe;
-use sandchart_core::agent::{Anon, INDEX_SCALE, Round};
+use sandchart_core::agent::{Anon, INDEX_SCALE, Round, SummaryBar, bar_summary};
+use sandchart_core::{Candle, Timeframe};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -48,7 +48,46 @@ struct VolumeCase {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct IsoCase {
+    open_time: i64,
+    iso: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SummaryCase {
+    price_scale: u32,
+    qty_scale: u32,
+    candles: Vec<CandleCase>,
+    bars: Vec<BarCase>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CandleCase {
+    open_time: i64,
+    open: i64,
+    high: i64,
+    low: i64,
+    close: i64,
+    volume: i64,
+}
+
+#[derive(Deserialize)]
+struct BarCase {
+    label: String,
+    open: String,
+    high: String,
+    low: String,
+    close: String,
+    volume: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Fixture {
+    iso_times: Vec<IsoCase>,
+    summary: SummaryCase,
     index: Vec<IndexCase>,
     ticks: Vec<TicksCase>,
     ticks_out_of_range: Vec<RangeCase>,
@@ -137,4 +176,119 @@ fn new_refuses_zero_reference() {
     assert!(Anon::new(100, 0, Timeframe::H4, 0).is_err());
     assert!(Anon::new(100, 0, Timeframe::H4, -1).is_err());
     assert!(Anon::new(100, 0, Timeframe::H4, 1).is_ok());
+}
+
+fn candle(open_time: i64, p: i64, volume: i64) -> Candle {
+    Candle {
+        open_time,
+        open: p,
+        high: p + 10,
+        low: p - 10,
+        close: p + 5,
+        volume,
+    }
+}
+
+fn run(candles: &[Candle], n: usize) -> Vec<SummaryBar> {
+    bar_summary(candles, n, 2, 3, None)
+}
+
+#[test]
+fn summary_takes_last_n() {
+    let h4 = 14_400_000;
+    let candles: Vec<Candle> = (0..5).map(|i| candle(i * h4, 1000 + i * 100, 1)).collect();
+    let last2 = run(&candles, 2);
+    assert_eq!(last2.len(), 2);
+    assert_eq!(last2[0].open, "13.00");
+    assert_eq!(last2[1].open, "14.00");
+    // More than the slice holds returns the whole slice, oldest first.
+    let all = run(&candles, 50);
+    assert_eq!(all.len(), 5);
+    assert_eq!(all[0].open, "10.00");
+    // Above 200 is clamped to 200.
+    let many: Vec<Candle> = (0..250).map(|i| candle(i * h4, 1000 + i, 1)).collect();
+    let capped = run(&many, 1000);
+    assert_eq!(capped.len(), 200);
+    assert_eq!(capped[0].open, "10.50");
+    assert!(run(&candles, 0).is_empty());
+}
+
+#[test]
+fn summary_of_empty_is_empty() {
+    assert!(run(&[], 10).is_empty());
+    let a = anon(100);
+    assert!(bar_summary(&[], 10, 2, 3, Some(&a)).is_empty());
+}
+
+#[test]
+fn summary_plain_matches_fixture() {
+    let f = fixture();
+    let s = f.summary;
+    let candles: Vec<Candle> = s
+        .candles
+        .iter()
+        .map(|c| Candle {
+            open_time: c.open_time,
+            open: c.open,
+            high: c.high,
+            low: c.low,
+            close: c.close,
+            volume: c.volume,
+        })
+        .collect();
+    let bars = bar_summary(&candles, 10, s.price_scale, s.qty_scale, None);
+    assert_eq!(bars.len(), s.bars.len());
+    for (got, want) in bars.iter().zip(&s.bars) {
+        let got = (
+            &got.label,
+            &got.open,
+            &got.high,
+            &got.low,
+            &got.close,
+            &got.volume,
+        );
+        let want = (
+            &want.label,
+            &want.open,
+            &want.high,
+            &want.low,
+            &want.close,
+            &want.volume,
+        );
+        assert_eq!(got, want);
+    }
+    for c in f.iso_times {
+        let bars = run(&[candle(c.open_time, 1000, 1)], 1);
+        assert_eq!(bars[0].label, c.iso);
+    }
+}
+
+#[test]
+fn summary_anon_hides_times_and_prices() {
+    // 2026-06-01T08:00Z, a real price of 61443.01 and a distinctive volume.
+    let start = 1_780_300_800_000;
+    let h4 = 14_400_000;
+    let a = Anon::new(6_144_301, start, Timeframe::H4, 1000).unwrap();
+    let candles: Vec<Candle> = (0..6)
+        .map(|i| Candle {
+            open_time: start + i * h4,
+            open: 6_144_301,
+            high: 6_144_301 + 5000 * i,
+            low: 6_144_301 - 100,
+            close: 6_144_301 + 77,
+            volume: 1370,
+        })
+        .collect();
+    let bars = bar_summary(&candles, 6, 2, 3, Some(&a));
+    assert_eq!(bars.len(), 6);
+    assert_eq!(bars[0].open, "100.0000");
+    assert_eq!(bars[0].label, "bar 1, Mon 08:00 UTC");
+    assert_eq!(bars[0].volume, "1.37");
+    for b in &bars {
+        for field in [&b.label, &b.open, &b.high, &b.low, &b.close, &b.volume] {
+            for secret in ["61443", "6144301", "2026"] {
+                assert!(!field.contains(secret), "{secret} leaked in {field}");
+            }
+        }
+    }
 }
