@@ -197,13 +197,33 @@ pub enum Stopped {
 }
 
 /// The result of [`Engine::replay_step_until`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StepOutcome {
     /// The cut after the step.
     pub cut: i64,
     /// How many base bars the step revealed.
     pub bars: u32,
     pub stopped: Stopped,
+    /// What held on the last revealed bar, with [`Stopped::Candidate`] only: taken from the
+    /// check that decided the stop.
+    pub candidate: Option<Candidate>,
+}
+
+/// What made a step stop at a candidate bar.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Candidate {
+    /// Every marker of the module on the bar, in the module's order (also those of shapes
+    /// the step did not ask for).
+    Markers(Vec<Mark>),
+    /// The drawing's level at the bar's open time, in ticks.
+    Touch { level: i64 },
+}
+
+/// One marker on a candidate bar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mark {
+    pub shape: MarkerShape,
+    pub text: Option<String>,
 }
 
 /// An [`Until`] resolved before the first step.
@@ -833,7 +853,7 @@ impl Engine {
             true => Ok((s.cut, s.last_reason()? == Some(ExitReason::Open))),
             false => Err(changed_while_stepping()),
         })?;
-        let mut bars = 0;
+        let (mut bars, mut hit) = (0, None);
         let stopped = loop {
             self.replay_step(1).await?;
             let st = self.with_session(|s| {
@@ -867,8 +887,11 @@ impl Engine {
                 break Stopped::CaughtUp;
             }
             let candidate = match &check {
-                Check::Plain => false,
-                Check::Touch(level) => touches(level, &st.bar, st.prev_close),
+                Check::Plain => None,
+                Check::Touch(level) => touches(level, &st.bar, st.prev_close)
+                    .then(|| level.at(st.bar.open_time))
+                    .flatten()
+                    .map(|level| Candidate::Touch { level }),
                 Check::Marker {
                     module,
                     params,
@@ -884,16 +907,29 @@ impl Engine {
                         false => Err(changed_while_stepping()),
                     })?;
                     // Only the last bar is kept, so every marker left is on it.
-                    computed.last_time == st.bar.open_time
-                        && computed.series.iter().any(|out| match &out.data {
-                            SeriesData::Markers(marks) => marks
-                                .iter()
-                                .any(|m| shapes.is_empty() || shapes.contains(&m.shape)),
-                            SeriesData::Values(_) => false,
-                        })
+                    let marks: Vec<Mark> = match computed.last_time == st.bar.open_time {
+                        true => computed
+                            .series
+                            .into_iter()
+                            .flat_map(|out| match out.data {
+                                SeriesData::Markers(marks) => marks,
+                                SeriesData::Values(_) => Vec::new(),
+                            })
+                            .map(|m| Mark {
+                                shape: m.shape,
+                                text: m.text,
+                            })
+                            .collect(),
+                        false => Vec::new(),
+                    };
+                    let fires = marks
+                        .iter()
+                        .any(|m| shapes.is_empty() || shapes.contains(&m.shape));
+                    fires.then_some(Candidate::Markers(marks))
                 }
             };
-            if candidate {
+            if candidate.is_some() {
+                hit = candidate;
                 break Stopped::Candidate;
             }
             if !st.left {
@@ -903,7 +939,12 @@ impl Engine {
                 break Stopped::MaxBars;
             }
         };
-        Ok(StepOutcome { cut, bars, stopped })
+        Ok(StepOutcome {
+            cut,
+            bars,
+            stopped,
+            candidate: hit,
+        })
     }
 
     /// When a session from the cache has revealed every loaded candle: loads the newer
@@ -1778,7 +1819,7 @@ mod tests {
         };
         use sandchart_indicators::{MarkerShape, ParamValue};
 
-        use super::super::{MAX_STEP_UNTIL, StepOutcome, Stopped, Until};
+        use super::super::{Candidate, MAX_STEP_UNTIL, Mark, StepOutcome, Stopped, Until};
         use crate::{Engine, EngineError, lock};
 
         const M: i64 = 60_000;
@@ -1933,7 +1974,35 @@ mod tests {
         }
 
         fn outcome(cut: i64, bars: u32, stopped: Stopped) -> StepOutcome {
-            StepOutcome { cut, bars, stopped }
+            StepOutcome {
+                cut,
+                bars,
+                stopped,
+                candidate: None,
+            }
+        }
+
+        /// A candidate stop at a touch of `level`.
+        fn touched(cut: i64, bars: u32, level: i64) -> StepOutcome {
+            StepOutcome {
+                candidate: Some(Candidate::Touch { level }),
+                ..outcome(cut, bars, Stopped::Candidate)
+            }
+        }
+
+        /// A candidate stop at up markers with `texts`.
+        fn marked(cut: i64, bars: u32, texts: &[&str]) -> StepOutcome {
+            let marks = texts
+                .iter()
+                .map(|t| Mark {
+                    shape: MarkerShape::Up,
+                    text: Some((*t).into()),
+                })
+                .collect();
+            StepOutcome {
+                candidate: Some(Candidate::Markers(marks)),
+                ..outcome(cut, bars, Stopped::Candidate)
+            }
         }
 
         fn replay_err<T: std::fmt::Debug>(r: Result<T, EngineError>) -> String {
@@ -1991,7 +2060,9 @@ mod tests {
             ] {
                 let before = cut(&engine);
                 let got = engine.replay_step_until(marker(shapes), 10).await.unwrap();
-                assert_eq!(got, outcome(before + M, 1, Stopped::Candidate));
+                // The guest's text is the bar's index among the revealed bars.
+                let index = ((before - T0) / M).to_string();
+                assert_eq!(got, marked(before + M, 1, &[&index]));
             }
         }
 
@@ -2021,7 +2092,7 @@ mod tests {
                 })
             };
             let got = engine.replay_step_until(sweep(), 20).await.unwrap();
-            assert_eq!(got, outcome(close_of(8), 6, Stopped::Candidate));
+            assert_eq!(got, marked(close_of(8), 6, &["SW"]));
             let got = engine.replay_step_until(sweep(), 10).await.unwrap();
             assert_eq!(got, outcome(close_of(18), 10, Stopped::MaxBars));
         }
@@ -2081,17 +2152,18 @@ mod tests {
             open(&engine, shaped(40), close_of(2), close_of(2));
             // The wick of bar 10 reaches 150.
             let got = engine.replay_step_until(touch("h150"), 50).await.unwrap();
-            assert_eq!(got, outcome(close_of(10), 8, Stopped::Candidate));
+            assert_eq!(got, touched(close_of(10), 8, 150));
             // Bar 15 opens at 200 over a close of 140 and never trades at 170: a gap.
             let got = engine.replay_step_until(touch("h170"), 50).await.unwrap();
-            assert_eq!(got, outcome(close_of(15), 5, Stopped::Candidate));
+            assert_eq!(got, touched(close_of(15), 5, 170));
 
             open(&engine, shaped(40), close_of(2), close_of(2));
             let got = engine
                 .replay_step_until(touch("falling"), 50)
                 .await
                 .unwrap();
-            assert_eq!(got, outcome(close_of(10), 8, Stopped::Candidate));
+            // The line's level at bar 10's open.
+            assert_eq!(got, touched(close_of(10), 8, 100));
             // A trend line with no level at a bar's time does not touch it.
             open(&engine, shaped(40), close_of(2), close_of(2));
             let got = engine.replay_step_until(touch("short"), 5).await.unwrap();
@@ -2175,7 +2247,10 @@ mod tests {
                 let mut run = Vec::new();
                 let mut step = async |until: Option<Until>, n: u32| {
                     let got = engine.replay_step_until(until, n).await.unwrap();
-                    run.push((got, engine.replay_state(Timeframe::M1, 0, 0).unwrap()));
+                    run.push((
+                        got.clone(),
+                        engine.replay_state(Timeframe::M1, 0, 0).unwrap(),
+                    ));
                     got
                 };
                 step(touch("h150"), 20).await;

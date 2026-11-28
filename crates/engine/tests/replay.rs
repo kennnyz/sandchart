@@ -1210,7 +1210,8 @@ async fn a_step_until_stops_where_the_replay_catches_up_and_then_refuses() {
         StepOutcome {
             cut: T0 + BARS * H,
             bars: 9,
-            stopped: Stopped::CaughtUp
+            stopped: Stopped::CaughtUp,
+            candidate: None,
         }
     );
     assert_eq!(st.cut + 9 * H, got.cut);
@@ -1237,6 +1238,7 @@ async fn a_step_until_stops_with_what_it_revealed_when_newer_candles_fail_to_loa
         cut,
         bars,
         stopped: Stopped::AtEnd,
+        candidate: None,
     };
     let got = f.engine.replay_step_until(None, 50).await.unwrap();
     assert_eq!(got, at_end(T0 + 598 * H, 2));

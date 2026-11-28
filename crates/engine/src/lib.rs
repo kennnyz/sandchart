@@ -36,7 +36,9 @@ pub use indicators::{
     InstanceResult, MAX_INDICATOR_BARS,
 };
 pub use live::{ConnectionState, LiveEvent, LiveHandle};
-pub use replay::{MAX_STEP_UNTIL, REPLAY_CONTEXT, ReplayState, StepOutcome, Stopped, Until};
+pub use replay::{
+    Candidate, MAX_STEP_UNTIL, Mark, REPLAY_CONTEXT, ReplayState, StepOutcome, Stopped, Until,
+};
 pub use sandchart_store::AgentSessionRow;
 
 /// Candles per provider request and per chart page.
