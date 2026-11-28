@@ -170,7 +170,7 @@ The chart switches to the session's pair and timeframe and shows the replay as t
 | Control | What it does |
 | --- | --- |
 | Agent · BTCUSDT 1h | Says this replay follows an agent's session, with its pair and base timeframe. The agent trades, you watch. |
-| 1x 2x 5x 10x, Live | How fast the shown point moves toward the agent's: 1, 2, 5 or 10 bars per second, or **Live**, which shows each new bar of the agent at once. It starts at Live. The agent never waits for it. Once a finished session is shown to its end, the picker is off. |
+| 1x 2x 5x 10x, Live | How fast the shown point moves toward the agent's: 1, 2, 5 or 10 bars per second, or **Live**, which shows each new bar of the agent at once. It starts at 5x: the first view shows the agent's bar at once, and its later steps (often tens of bars at a time) play bar by bar instead of jumping. The agent never waits for it. Once a finished session is shown to its end, the picker is off. |
 | Date and time | Where the replay stands: the close of the last revealed bar, in UTC. |
 | −26 bars | At 1x to 10x, how many bars the shown point is behind the agent's newest one. Empty when it has caught up, and always at Live. |
 | Save | Saves the session as a `.replay` file. |
@@ -187,8 +187,8 @@ If you pan the chart back in time while watching, it stays where you put it and 
 One strip at a time above the chart says what is happening with the session:
 
 - **The agent finished the session** (a neutral note, not a warning): the agent ended it. What you see is its final state.
-- **No update from the agent for a minute**: the session is active but has not changed for 60 seconds, for instance because the agent is stopped or waiting.
-- **Cannot show the agent's session: this app's candles differ from the agent's. Disconnect and watch again.**: the app's cached candles are not the ones the agent traded on, so it shows an error instead of numbers from other candles. The chart stays at the last state that matched. Any other problem shows as **Cannot show the agent's session** followed by the engine's words.
+- **No update from the agent for a minute**: the session is active but has not changed for 60 seconds, for instance because the agent is stopped or waiting. While the chart is still playing toward the agent's newest bar, it waits until it gets there.
+- **Cannot show the agent's session: this app's candles differ from the agent's. Disconnect and watch again.**: the app's cached candles are not the ones the agent traded on, so it shows an error instead of numbers from other candles. The chart jumps to the last state that matched and stays there. Any other problem shows as **Cannot show the agent's session** followed by the engine's words.
 
 The next news from the agent replaces a message shown before it, such as the one about a lower timeframe.
 

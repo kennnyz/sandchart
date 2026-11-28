@@ -405,14 +405,17 @@ Reveals the next bars. Without `until` it reveals `bars` bars (default 1); with 
 
 ```json
 { "stopped": "candidate", "bars": 9, "newerError": null,
+  "candidate": { "bar": "bar 9, Mon 16:00 UTC", "markers": [ { "shape": "up", "text": "SW" } ] },
   "state": { "cut": "bar 9, Mon 16:00 UTC", "close": "101.2400", "openTrade": null, "closedTrades": 0, "stats": { "...": "..." }, "caughtUp": false } }
 ```
+
+A step that stopped at a candidate bar says what held there in `candidate`. For a marker it lists every marker of the module on that bar (also of shapes the step did not ask for; a text with a digit is withheld when anonymized). For a touch it names the drawing and its level at that bar: `{ "bar": "bar 12, Mon 19:00 UTC", "drawing": "hline-1", "level": "103.5000" }`, with ticks and `levelDecimal` without anonymization. It comes from the same check that stopped the step. Other steps have no `candidate`.
 
 `stopped` says why the step ended: `candidate` (the condition held), `tradeClosed` (the open trade exited on the last bar), `maxBars` (all `bars` were revealed), `caughtUp` (the replay reached real time and its backtest ended) or `atEnd` (no bar is left to reveal; if newer bars could not be loaded, `newerError` says so and the next step tries again). `bars` is how many bars this step revealed.
 
 #### replay_open_trade
 
-Opens a trade at the last revealed close, with a stop and a take, both required.
+Opens a trade at the last revealed close, with a stop and a take, both required. The fills are those of [Replay](replay.md#fills-and-r): the trade fills at the close of the last revealed bar; from the next bar on a stop or a take fills at its level, or at the bar's open when the bar opens beyond it; a bar that reaches both counts as the stop. The tool's description says the same.
 
 | Input | |
 | --- | --- |
@@ -475,22 +478,36 @@ The session's state, the last revealed bars, indicators computed over the reveal
 | --- | --- |
 | `lastBars` | 1 to 200, default 30. Newest last. |
 | `indicators` | Up to 5 of `{ "module": id, "params": {...} }`, for example `{ "module": "builtin.ema", "params": { "period": 20 } }`. |
+| `newOnly` | Default `false`. With `true`, only the bars revealed since this session's previous `replay_status`, still at most `lastBars`; the first call of a session shows the last `lastBars` as without it. |
 
 ```json
-{ "lastBars": 2, "indicators": [ { "module": "builtin.ema", "params": { "period": 20 } } ] }
+{ "lastBars": 2, "indicators": [ { "module": "builtin.ema", "params": { "period": 20 } }, { "module": "builtin.setups" } ] }
 ```
 
 ```json
 { "state": { "...": "..." },
   "bars": [
-    { "label": "bar 13, Mon 20:00 UTC", "open": "101.9000", "high": "102.3000", "low": "101.7000", "close": "102.0000", "volume": "0.84" },
-    { "label": "bar 14, Mon 21:00 UTC", "open": "102.0000", "high": "102.2000", "low": "101.8000", "close": "102.1000", "volume": "1.12" }
+    { "label": "bar 13, Mon 20:00 UTC", "open": "101.9000", "high": "102.3000", "low": "101.7000", "close": "102.0000", "volume": "0.84",
+      "ind": { "builtin.ema": { "ema": 101.31 } } },
+    { "label": "bar 14, Mon 21:00 UTC", "open": "102.0000", "high": "102.2000", "low": "101.8000", "close": "102.1000", "volume": "1.12",
+      "ind": { "builtin.ema": { "ema": 101.38 } } }
   ],
-  "indicators": [ { "module": "builtin.ema", "series": [ { "id": "ema", "values": [101.31, 101.38] } ] } ],
-  "levels": [ { "id": "hline-1", "kind": "hline", "level": "103.5000" } ] }
+  "indicators": [
+    { "module": "builtin.ema", "series": [] },
+    { "module": "builtin.setups", "series": [ { "id": "setups", "markers": [ { "bar": "bar 14, Mon 21:00 UTC", "shape": "up", "text": "PB" } ] } ] }
+  ],
+  "levels": [ { "id": "hline-1", "kind": "hline", "level": "103.5000" } ],
+  "trades": [
+    { "side": "buy", "entry": "bar 4, Mon 11:00 UTC", "entryPrice": "100.2000", "initialStop": "99.6000", "stop": "99.6000",
+      "take": "101.4000", "exit": "bar 8, Mon 15:00 UTC", "exitPrice": "101.4000", "reason": "take", "ambiguous": false, "r": 2.0 }
+  ] }
 ```
 
-`values` runs over the same bars as `bars`, oldest first, with `null` where the indicator has no value yet. A marker series comes as `{ "id": ..., "markers": [ { "bar": "bar 14, ...", "shape": "up", "text": "PB" } ] }`. `levels` lists the pair's horizontal lines and trend lines at the cut, with the ids that `until` takes in a `touch`. Indicator values are plain numbers.
+- **`ind`** on each bar holds that bar's value of every line, histogram and band series, by module id and then by series id (`null` where the indicator has no value yet), so a value never has to be matched to its bar by position. A module asked for more than once is keyed `builtin.ema`, `builtin.ema#2`, ... in the order asked. Indicator values are plain numbers.
+- **`indicators`** lists every module asked for, with its marker series only: `{ "id": ..., "markers": [ { "bar": ..., "shape": "up", "text": "PB" } ] }`.
+- **`levels`** lists the pair's horizontal lines and trend lines at the cut, with the ids that `until` takes in a `touch`.
+- **`trades`** lists the closed trades, newest last, at most the last 20, shaped as in `replay_end` (the open one is `state.openTrade`; `state.closedTrades` counts them all). `reason` is `take`, `stop` or `manual`.
+- **`omittedBars`**: with `newOnly`, when more new bars were revealed than `lastBars` shows, how many older new bars were left out. Absent otherwise.
 
 #### replay_save
 
