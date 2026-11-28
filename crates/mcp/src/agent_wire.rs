@@ -66,7 +66,8 @@ pub struct StepInput {
 pub enum UntilInput {
     /// An indicator module puts a marker on the new bar.
     Marker(MarkerInput),
-    /// The price reaches the level of an hline or trend drawing on the new bar.
+    /// The price reaches one of your drawings (a level, a trend line or a zone) or one of
+    /// the owner's levels or trend lines on the new bar.
     Touch(TouchInput),
 }
 
@@ -102,7 +103,8 @@ impl From<ShapeInput> for MarkerShape {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TouchInput {
-    /// Id of an hline or trend drawing of the pair, as replay_status lists it.
+    /// The id of one of your drawings ("d1", ...: a level, a trend line or a zone) or of one
+    /// of the owner's levels or trend lines, as replay_status lists them.
     pub drawing: String,
 }
 
