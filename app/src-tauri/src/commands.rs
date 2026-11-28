@@ -526,8 +526,9 @@ pub async fn replay_follow(state: State<'_, AppState>, id: String) -> CmdResult<
     Ok(to_replay_state_dto(st)?)
 }
 
-/// Stops following; the session stays open as an ordinary finished replay. On the blocking
-/// pool: after a failed row the engine reads the candles past the agent's cut from the cache again.
+/// Leaves a follow or a review: from watching an agent, the session stays in review at the
+/// agent's last cut (paused); from a review, the full session comes back. On the blocking pool:
+/// it rebuilds the session's state.
 #[tauri::command]
 pub async fn replay_unfollow(state: State<'_, AppState>) -> CmdResult<()> {
     blocking(&state, |e| {
@@ -537,14 +538,38 @@ pub async fn replay_unfollow(state: State<'_, AppState>) -> CmdResult<()> {
     .await
 }
 
-/// How far the followed session's view is behind the agent; `None` when nothing is followed.
+/// Where the shown cut of a followed or reviewed session stands (lag, paused, review, at the
+/// start, at the target); `None` when nothing is followed or reviewed.
 #[tauri::command]
 pub fn replay_follow_status(state: State<'_, AppState>) -> Option<FollowStatusDto> {
-    state
-        .engine
-        .replay_follow_status()
-        // reworked by the UI task
-        .map(|st| FollowStatusDto { behind: st.behind })
+    state.engine.replay_follow_status().map(Into::into)
+}
+
+/// Pauses or resumes the shown cut of a followed or reviewed session.
+#[tauri::command]
+pub fn replay_follow_pause(state: State<'_, AppState>, paused: bool) -> CmdResult<()> {
+    Ok(state.engine.replay_follow_pause(paused)?)
+}
+
+/// Shows the followed or reviewed session at `cut` (a base close time from its start to its
+/// target) and pauses it.
+#[tauri::command]
+pub async fn replay_follow_seek(state: State<'_, AppState>, cut: i64) -> CmdResult<()> {
+    blocking(&state, move |e| e.replay_follow_seek(cut)).await
+}
+
+/// Moves the shown cut one base bar forward or back and pauses it.
+#[tauri::command]
+pub async fn replay_follow_step(state: State<'_, AppState>, forward: bool) -> CmdResult<()> {
+    blocking(&state, move |e| e.replay_follow_step(forward)).await
+}
+
+/// Reviews a session that can no longer move (an opened file at its last bar, a caught-up one,
+/// an agent's left by Disconnect) from its start, paused; the state is of its base.
+#[tauri::command]
+pub async fn replay_review(state: State<'_, AppState>) -> CmdResult<ReplayStateDto> {
+    let st = blocking(&state, |e| e.replay_review()).await?;
+    Ok(to_replay_state_dto(st)?)
 }
 
 /// Bars per second the followed session moves at (1, 2, 5 or 10); `None` jumps to the agent's cut.

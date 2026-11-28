@@ -11,8 +11,8 @@ use sandchart_core::{
 use sandchart_data::{DayChange, ProviderError};
 use sandchart_engine::{
     AgentSessionRow, ChartPage, Computed, ConnectionState, EngineError, FailedIndicator,
-    FollowEvent, IndicatorInfo, IndicatorList, Inspection, Instance, InstanceResult, LiveEvent,
-    ReplayState,
+    FollowEvent, FollowStatus, IndicatorInfo, IndicatorList, Inspection, Instance, InstanceResult,
+    LiveEvent, ReplayState,
 };
 use sandchart_indicators::{
     Marker, Meta, ParamKind, ParamSpec, ParamValue, SeriesData, SeriesOut, SeriesSpec,
@@ -801,12 +801,31 @@ pub fn to_agent_session_dtos(rows: Vec<AgentSessionRow>) -> Result<Vec<AgentSess
     Ok(out)
 }
 
-/// Where a followed session stands against the agent's.
+/// Where the shown cut of a followed or reviewed session stands ([`FollowStatus`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FollowStatusDto {
-    /// Base bars between the shown cut and the agent's cut; 0 when the view is there.
+    /// Base bars between the shown cut and the target's cut; 0 when the view is there.
     pub behind: u32,
+    pub paused: bool,
+    /// A review (no agent behind it): the target is the session's own full state.
+    pub reviewing: bool,
+    /// The shown cut is the session's start.
+    pub at_start: bool,
+    /// The shown cut is the target's.
+    pub at_target: bool,
+}
+
+impl From<FollowStatus> for FollowStatusDto {
+    fn from(s: FollowStatus) -> Self {
+        Self {
+            behind: s.behind,
+            paused: s.paused,
+            reviewing: s.reviewing,
+            at_start: s.at_start,
+            at_target: s.at_target,
+        }
+    }
 }
 
 /// The payload of the `agent-session` event: what the follow loop said about the followed session.
@@ -1477,9 +1496,18 @@ mod tests {
 
     #[test]
     fn follow_status_json_matches_the_ui_type() {
+        let st = FollowStatus {
+            behind: 26,
+            paused: true,
+            reviewing: false,
+            at_start: false,
+            at_target: false,
+        };
         assert_eq!(
-            serde_json::to_value(FollowStatusDto { behind: 26 }).unwrap(),
-            serde_json::json!({ "behind": 26 })
+            serde_json::to_value(FollowStatusDto::from(st)).unwrap(),
+            serde_json::json!({
+                "behind": 26, "paused": true, "reviewing": false, "atStart": false, "atTarget": false
+            })
         );
     }
 
