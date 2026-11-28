@@ -76,15 +76,17 @@ const TradeRow = memo(function TradeRow({ tr, n, scale }: { tr: ReplayTrade; n: 
  * closed trades and the open trade's R, and below it the trades, newest first. It folds to the
  * row (remembered by the controller).
  */
-export function ReplayStats({ replay: r }: { replay: ReplayController }) {
+export function ReplayStats({ replay: r, onNote }: { replay: ReplayController; onNote: (time: number) => void }) {
   const lang = useLanguage();
   const view = r.view;
   if (!view) return null;
+  const notes = r.marks?.notes ?? [];
+  const tab = notes.length > 0 ? r.resultsTab : "trades";
   const s = view.stats;
   const none = s.count === 0;
   const open = view.open;
   // Folded until there is a trade to list, then as the user left it (remembered).
-  const empty = view.trades.length === 0;
+  const empty = view.trades.length === 0 && notes.length === 0;
   const collapsed = r.resultsCollapsed || empty;
   const trades = view.trades.map((tr, i) => ({ tr, n: i + 1 })).reverse();
   return (
@@ -102,6 +104,26 @@ export function ReplayStats({ replay: r }: { replay: ReplayController }) {
           {collapsed ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
           {t("replay.results")}
         </button>
+        {notes.length > 0 && (
+          <div className="replay-tabs" role="tablist" aria-label={t("replay.results")}>
+            {(["trades", "notes"] as const).map((id) => (
+              <button
+                key={id}
+                role="tab"
+                className="text-button replay-tab"
+                data-testid={`replay-tab-${id}`}
+                aria-selected={tab === id}
+                aria-controls="replay-trades"
+                onClick={() => {
+                  r.setResultsTab(id);
+                  if (r.resultsCollapsed) r.toggleResults();
+                }}
+              >
+                {t(id === "trades" ? "replay.trades" : "replay.notes")} <span className="mono">{id === "trades" ? view.trades.length : notes.length}</span>
+              </button>
+            ))}
+          </div>
+        )}
         <div className="replay-stats-row">
           <Stat id="trades" label={t("replay.stats.trades")} value={String(s.count)} />
           <Stat id="win-rate" label={t("replay.stats.winRate")} value={none ? DASH : `${Math.round(s.winRate * 100)}%`} />
@@ -127,7 +149,38 @@ export function ReplayStats({ replay: r }: { replay: ReplayController }) {
           />
         </div>
       </div>
-      {!collapsed && (
+      {!collapsed && tab === "notes" && (
+        <div className="replay-trades" id="replay-trades" data-testid="replay-notes" tabIndex={0} aria-label={t("replay.notes")}>
+          <table>
+            <colgroup>
+              <col className="c-time" />
+              <col />
+            </colgroup>
+            <thead>
+              <tr>
+                <th scope="col">{t("replay.notes.time")}</th>
+                <th scope="col">{t("replay.notes.text")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {[...notes].reverse().map((n, i) => (
+                <tr
+                  key={`${n.time}-${notes.length - i}`}
+                  className="replay-note-row"
+                  data-testid="replay-note-row"
+                  data-time={n.time}
+                  title={t("replay.notes.show")}
+                  onClick={() => onNote(n.time)}
+                >
+                  <td className="mono">{fillTime(n.time)}</td>
+                  <td className="replay-note-cell">{n.text}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {!collapsed && tab === "trades" && (
         <div className="replay-trades" id="replay-trades" data-testid="replay-trades" tabIndex={0} aria-label={t("replay.stats")}>
           <table>
             {/* Fixed widths, so the columns never move as trades come and go. */}

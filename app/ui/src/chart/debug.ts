@@ -60,6 +60,10 @@ export interface ChartDebug {
   alertLevels: { id: string; y: number }[];
   /** Centre of the "+" at the crosshair price at the last overlay frame, in CSS px of the chart; null when not shown. */
   plusButton: { x: number; y: number } | null;
+  /** A replay's marks painted at the last base frame: the drawing ids and how many note markers. */
+  marks: { drawings: string[]; notes: number };
+  /** Note markers at the last base frame, in CSS px of the chart. */
+  noteMarkers: { x: number; y: number }[];
 }
 
 let debug: ChartDebug | null = null;
@@ -78,6 +82,8 @@ export function enableChartDebug(): void {
     plotWidth: 0,
     historyLabel: null,
     panes: 0,
+    marks: { drawings: [], notes: 0 },
+    noteMarkers: [],
     drawingsPainted: 0,
     selectedDrawing: null,
     hoveredDrawing: null,

@@ -48,6 +48,8 @@ function Row({ state, values, theme, priceScale, onSettings, inst, action }: Row
   const result = inst.hidden ? undefined : state.result(inst.instance);
   const at = values.get(inst.instance);
   const error = result?.error ?? null;
+  // The agent's (a replay's marks): shown, never changed here.
+  const agent = state.isAgent(inst.instance);
   return (
     <div
       className="ind-row"
@@ -55,10 +57,16 @@ function Row({ state, values, theme, priceScale, onSettings, inst, action }: Row
       data-instance={inst.instance}
       data-hidden={inst.hidden}
       data-error={error !== null}
+      data-agent={agent}
     >
       <span className="ind-title" data-testid="indicator-title">
         {info ? indicatorTitle(info, inst) : name}
       </span>
+      {agent && (
+        <span className="ind-badge ind-agent" data-testid="indicator-agent" title={t("agent.tag.title")}>
+          {t("agent.tag")}
+        </span>
+      )}
       {info &&
         at &&
         info.meta.series.map((s) => {
@@ -82,34 +90,36 @@ function Row({ state, values, theme, priceScale, onSettings, inst, action }: Row
           {t("indicators.failed", { name, error })}
         </span>
       )}
-      <span className="ind-actions">
-        <button
-          className="ind-action"
-          aria-label={inst.hidden ? t("indicators.show") : t("indicators.hide")}
-          title={inst.hidden ? t("indicators.show") : t("indicators.hide")}
-          onClick={() => action(state.update(inst.instance, { hidden: !inst.hidden }))}
-        >
-          {inst.hidden ? <EyeOff size={14} /> : <Eye size={14} />}
-        </button>
-        {info && (
+      {!agent && (
+        <span className="ind-actions">
           <button
             className="ind-action"
-            aria-label={t("indicators.settings")}
-            title={t("indicators.settings")}
-            onClick={(e) => onSettings(inst.instance, e.currentTarget.closest<HTMLElement>(".ind-row")!)}
+            aria-label={inst.hidden ? t("indicators.show") : t("indicators.hide")}
+            title={inst.hidden ? t("indicators.show") : t("indicators.hide")}
+            onClick={() => action(state.update(inst.instance, { hidden: !inst.hidden }))}
           >
-            <Settings2 size={14} />
+            {inst.hidden ? <EyeOff size={14} /> : <Eye size={14} />}
           </button>
-        )}
-        <button
-          className="ind-action"
-          aria-label={t("indicators.remove")}
-          title={t("indicators.remove")}
-          onClick={() => action(state.remove(inst.instance))}
-        >
-          <X size={14} />
-        </button>
-      </span>
+          {info && (
+            <button
+              className="ind-action"
+              aria-label={t("indicators.settings")}
+              title={t("indicators.settings")}
+              onClick={(e) => onSettings(inst.instance, e.currentTarget.closest<HTMLElement>(".ind-row")!)}
+            >
+              <Settings2 size={14} />
+            </button>
+          )}
+          <button
+            className="ind-action"
+            aria-label={t("indicators.remove")}
+            title={t("indicators.remove")}
+            onClick={() => action(state.remove(inst.instance))}
+          >
+            <X size={14} />
+          </button>
+        </span>
+      )}
     </div>
   );
 }
@@ -123,7 +133,8 @@ export function IndicatorLegend(props: IndicatorLegendProps) {
   const own = state.layers().filter(hasOwnPane);
   const { panes } = layoutPanes(hostHeight - TIME_AXIS_HEIGHT, own.length);
   const paneOf = new Map(own.map((l, i) => [l.instance, i]));
-  const priceRows = state.instances.filter((i) => !paneOf.has(i.instance));
+  const all = state.allInstances();
+  const priceRows = all.filter((i) => !paneOf.has(i.instance));
   const [error, setError] = useState<string | null>(null);
   const action = (p: Promise<void>) => {
     setError(null);
@@ -143,7 +154,7 @@ export function IndicatorLegend(props: IndicatorLegendProps) {
           )}
         </div>
       )}
-      {state.instances.map((inst) => {
+      {all.map((inst) => {
         const pane = paneOf.get(inst.instance);
         if (pane === undefined) return null;
         return (

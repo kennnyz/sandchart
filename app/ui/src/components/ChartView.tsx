@@ -1,6 +1,6 @@
 import { Bell, BellOff, ChevronsDown, ChevronsUp, EyeOff, Lock, LockOpen, Settings2, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { Backend, ConnectionState, Drawing, InstrumentId, TimeframeCode } from "../backend/types";
+import type { Backend, ConnectionState, Drawing, InstrumentId, MarkNote, TimeframeCode } from "../backend/types";
 import { Chart, type AlertMenuAt, type PriceMenuAt } from "../chart/chart";
 import { formatDate, formatPrice, formatUtcClock } from "../chart/format";
 import { priceMenuEntries } from "../chart/plus";
@@ -24,7 +24,7 @@ import { Legend } from "./Legend";
 import { Menu, type MenuItem } from "./Menu";
 import { NoteEditor } from "./NoteEditor";
 import { ReplayBar } from "./ReplayBar";
-import { ReplayStats } from "./ReplayStats";
+import { fillTime, ReplayStats } from "./ReplayStats";
 import { tfLabel } from "./TimeframePicker";
 import { Confirm } from "./Confirm";
 
@@ -62,6 +62,17 @@ export function Loading({ symbol, tf, source }: { symbol: string; tf: string; so
 }
 
 /** The chart column: banner, canvas with legend and states; a `ChartSession` feeds it. */
+/** The newest note at or before the shown cut, one line under the chart; the whole text in its tooltip. */
+function NoteLine({ note }: { note: MarkNote }) {
+  return (
+    <div className="replay-note" data-testid="replay-note" data-time={note.time} title={note.text}>
+      <span className="replay-note-time mono">{fillTime(note.time)}</span>
+      <span className="replay-note-sep">·</span>
+      <span className="replay-note-text">{note.text}</span>
+    </div>
+  );
+}
+
 export function ChartView({ backend, id, tf, theme, priceMode, connection, indicators, drawings, replay, alerts }: ChartViewProps) {
   const lang = useLanguage();
   const hostRef = useRef<HTMLDivElement>(null);
@@ -183,6 +194,14 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
   }, [chart, picking, rp, source, symbol, tf]);
 
   const replayView = rp.phase === "on" ? rp.view : null;
+  // The replay's marks: the agent's drawings and notes on the chart, its indicators next to the user's.
+  const marks = rp.phase === "on" ? rp.marks : null;
+  useEffect(() => {
+    chart?.setMarks(marks ? { drawings: marks.drawings, notes: marks.notes } : null);
+  }, [chart, marks]);
+  useEffect(() => {
+    ind.setAgent(marks?.indicators ?? []);
+  }, [ind, marks]);
   useEffect(() => {
     chart?.setReplay(
       replayView
@@ -649,8 +668,9 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
         )}
         {loading && <Loading symbol={symbol} tf={tfLabel(tf)} source={sourceLabel} />}
       </div>
+      {replayView && rp.noteLine && <NoteLine note={rp.noteLine} />}
       {rp.phase !== "off" && <ReplayBar replay={rp} range={range} onDate={pickByDate} />}
-      {replayView && <ReplayStats replay={rp} />}
+      {replayView && <ReplayStats replay={rp} onNote={(time) => chart?.showTime(time - 1)} />}
     </>
   );
 }

@@ -19,6 +19,7 @@ import { alignOffset, hasOwnPane, layoutPanes, overlayRange, paneRange, seriesVa
 import { draw, drawingTag, drawOverlay, plotSize, priceAxisWidth, RenderBuffers, type Crosshair, type FrameInput, type Series } from "./render";
 import { onPlus, paintPlus, plusX } from "./plus";
 import type { IndicatorFrame } from "./renderIndicators";
+import { MarksLayer, type ChartMarks } from "./marks";
 import { drawingCut, ReplayLayer, snapStart, type Level, type ReplayMarks } from "./replay";
 import { autoscale, PriceScale, type PriceScaleMode } from "./scale";
 import { AXIS_FONT, PRICE_AXIS_WIDTH, type ChartTheme } from "./theme";
@@ -175,6 +176,8 @@ export class Chart {
   private drawingSelectionCb: ((count: number) => void) | null = null;
   /** A replay's trades and cut; its stop and take handles come before drawings for input. */
   private readonly replay = new ReplayLayer();
+  /** A replay's marks (the agent's drawings and notes): painted only, never input. */
+  private readonly marks = new MarksLayer();
   private replayOn = false;
   private replayEditCb: ((stop: number, take: number) => void) | null = null;
   /** While a replay start is picked: called with the open time of the clicked bar. */
@@ -568,6 +571,28 @@ export class Chart {
     this.invalidate();
   }
 
+  /** A replay's marks at the shown cut, or none; the base layer is painted again only when they change. */
+  setMarks(m: ChartMarks | null): void {
+    this.marks.set(m);
+    this.invalidate();
+  }
+
+  /** Puts the bar holding `t` in the middle of the plot (a note picked in the results). */
+  showTime(t: number): void {
+    const s = this.series;
+    if (s.count === 0) return;
+    let lo = 0;
+    let hi = s.count - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (s.time[mid]! <= t) lo = mid;
+      else hi = mid - 1;
+    }
+    const { plotW } = this.plot();
+    this.view = { barWidth: this.view.barWidth, rightIndex: lo + plotW / this.view.barWidth / 2 };
+    this.afterViewChange();
+  }
+
   /** The stop or take of the open replay trade was dragged and dropped. */
   onReplayEdit(cb: ((stop: number, take: number) => void) | null): void {
     this.replayEditCb = cb;
@@ -877,6 +902,7 @@ export class Chart {
     this.drawings.paintBase(this.ctx, coords, this.dpr, this.theme, (p, color) =>
       drawingTag(this.ctx, f, this.buffers, p, color),
     );
+    this.marks.paintBase(this.ctx, coords, this.dpr, this.theme);
     this.replay.paintBase(this.ctx, coords, this.dpr, this.theme);
     for (const p of this.replay.axisPrices()) drawingTag(this.ctx, f, this.buffers, p, this.theme.muted);
     this.lastFrame = f;
@@ -913,6 +939,7 @@ export class Chart {
     const octx = this.octx;
     drawOverlay(f, octx, inPlot ? ch : null, this.buffers, () => {
       this.drawings.paintOverlay(octx, this.dpr, this.theme, (p, color) => drawingTag(octx, f, this.buffers, p, color));
+      this.marks.paintOverlay(octx, inPlot ? m : null, plotW, this.dpr, this.theme);
       if (this.pickCb && inPlot && this.crosshairIndex !== null) {
         const x = indexToX(this.view, this.crosshairIndex, plotW);
         this.replay.paintPick(octx, x, plotW, plotH, this.dpr, this.theme);

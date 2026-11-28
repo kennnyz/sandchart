@@ -395,6 +395,57 @@ select:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The newest note of a replay's marks, one line between the chart and the replay bar. */
+.replay-note {
+  flex: none;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  height: 24px;
+  padding: 0 14px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.replay-note-time,
+.replay-note-sep {
+  flex: none;
+  color: var(--muted);
+}
+.replay-note-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--fg);
+}
+/* The agent's indicators in the legend: a tag, no actions. */
+.ind-agent {
+  color: var(--fg);
+}
+/* Trades | Notes in the results header. */
+.replay-tabs {
+  display: flex;
+  gap: 2px;
+  margin-left: 8px;
+}
+.replay-tab {
+  white-space: nowrap;
+}
+.replay-tab[aria-selected="true"] {
+  background: var(--fg-8);
+  color: var(--fg);
+}
+.replay-note-row {
+  cursor: pointer;
+}
+.replay-note-row:hover {
+  background: var(--fg-5);
+}
+.replay-note-cell {
+  white-space: normal;
+}
 /* News, not trouble (an agent finished its session). */
 .banner.info {
   background: var(--fg-5);
@@ -1262,6 +1313,9 @@ button:disabled {
   .replay-bar .replay-label {
     display: none;
   }
+  .replay-bar .replay-behind {
+    width: 11ch;
+  }
 }
 .replay-controls {
   display: flex;
@@ -1344,9 +1398,12 @@ button:disabled {
   white-space: nowrap;
 }
 /* How far the watch is behind the agent: room for "−9999 бар." whatever it says. */
+/* Room for "waiting for the agent" / "−9999 бар." whatever it says; narrower in a narrow bar. */
 .replay-behind {
   flex: none;
-  width: 11ch;
+  width: 21ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--muted);
   white-space: nowrap;
 }

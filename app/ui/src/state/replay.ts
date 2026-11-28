@@ -5,6 +5,8 @@ import {
   type AgentSession,
   type AgentSessionEvent,
   type Backend,
+  type MarkNote,
+  type MarksView,
   type CandleColumns,
   type Instrument,
   type InstrumentId,
@@ -74,6 +76,7 @@ type ReplayBackend = Pick<
   | "replayUnfollow"
   | "replayFollowSpeed"
   | "replayFollowStatus"
+  | "replayMarks"
 >;
 
 /** What the controller needs from the chart view: put bars on the chart, or go back to live. */
@@ -253,6 +256,13 @@ export class ReplayController {
   agentStatus: AgentStatus | null = null;
   /** Base bars the shown point is behind the agent's (from the engine); 0 at Live or caught up. */
   behind = 0;
+  /** What the session's marks leave on the chart at the shown cut (drawings, notes, indicators); null before the first read. */
+  marks: MarksView | null = null;
+  /** Which list the results panel shows. */
+  resultsTab: "trades" | "notes" = "trades";
+  /** `marksVersion` of `marks`, and of the newest state: they differ until `replayMarks` is read again. */
+  private marksHeld: string | null = null;
+  private marksWanted: string | null = null;
   /** A refusal of the watch mode itself, until the next agent event or Disconnect. */
   notice: FollowNotice | null = null;
   /** Counts `agentSessions` reads: only the newest one is kept. */
@@ -719,6 +729,38 @@ export class ReplayController {
     this.set({ confirming: kind });
   }
 
+  /** Reads the marks once the state says they changed (never on a step that left them as they were). */
+  private async readMarks(): Promise<void> {
+    const v = this.view;
+    const wanted = this.marksWanted;
+    if (this.phase !== "on" || !v || this.stale() || wanted === null || wanted === this.marksHeld) return;
+    const marks = await this.backend.replayMarks(v.tf);
+    if (this.phase !== "on" || this.stale()) return;
+    this.marks = marks;
+    this.marksHeld = wanted;
+    if (marks.notes.length === 0) this.resultsTab = "trades";
+    this.changed();
+  }
+
+  /** The newest note at or before the shown cut, for the line under the chart; null without one. */
+  get noteLine(): MarkNote | null {
+    return this.marks?.notes.at(-1) ?? null;
+  }
+
+  /**
+   * The watch has shown everything the agent did and the agent is still at it: "waiting for the
+   * agent" stands where the lag is shown otherwise.
+   */
+  get waiting(): boolean {
+    const st = this.agentStatus?.kind;
+    return this.following !== null && this.behind === 0 && st !== "ended" && st !== "failed";
+  }
+
+  setResultsTab(tab: "trades" | "notes"): void {
+    if (tab === "notes" && !this.marks?.notes.length) return;
+    this.set({ resultsTab: tab });
+  }
+
   toggleResults(): void {
     this.set({ resultsCollapsed: !this.resultsCollapsed });
     try {
@@ -852,6 +894,10 @@ export class ReplayController {
   /** Forgets the session at once and moves to `phase`. */
   private drop(phase: ReplayPhase): void {
     this.savedKey = null;
+    this.marks = null;
+    this.marksHeld = null;
+    this.marksWanted = null;
+    this.resultsTab = "trades";
     this.notice = null;
     this.behind = 0;
     this.revertTf = null;
@@ -939,6 +985,7 @@ export class ReplayController {
   }
 
   private apply(st: ReplayState): void {
+    this.marksWanted = st.marksVersion;
     const n = st.bars.time.length;
     // A forming bar is asked for again, from its index, until it is complete.
     this.cursor = st.from + n - (st.partial && n > 0 ? 1 : 0);
@@ -990,6 +1037,7 @@ export class ReplayController {
       this.jobGeneration = generation;
       try {
         await job();
+        await this.readMarks();
       } catch (e) {
         // The session it was for has ended: its failure is no news.
         if (this.stale()) return;
@@ -1004,7 +1052,7 @@ export class ReplayController {
   }
 
   private set(
-    patch: Partial<Pick<ReplayController, "phase" | "playing" | "speed" | "confirming" | "resultsCollapsed" | "followSpeed">>,
+    patch: Partial<Pick<ReplayController, "phase" | "playing" | "speed" | "confirming" | "resultsCollapsed" | "followSpeed" | "resultsTab">>,
   ): void {
     Object.assign(this, patch);
     this.changed();

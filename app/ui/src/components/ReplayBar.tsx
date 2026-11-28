@@ -483,8 +483,14 @@ export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
             {v ? fillTime(v.cut) : ""}
           </span>
           {/* Its own width whatever it says, so the bar keeps its size as the lag changes. */}
-          <span className="replay-behind mono" data-testid="replay-behind" data-behind={r.behind} title={t("agent.behind.title")}>
-            {r.behind > 0 ? t("agent.behind", { n: r.behind }) : ""}
+          <span
+            className="replay-behind mono"
+            data-testid="replay-behind"
+            data-behind={r.behind}
+            data-waiting={r.waiting}
+            title={r.waiting ? t("agent.waiting.title") : t("agent.behind.title")}
+          >
+            {r.waiting ? t("agent.waiting") : r.behind > 0 ? t("agent.behind", { n: r.behind }) : ""}
           </span>
           <div className="divider" />
           <button className="text-button with-icon" data-testid="replay-save" title={t("replay.saveTitle")} onClick={() => void r.save()}>

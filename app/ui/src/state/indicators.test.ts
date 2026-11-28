@@ -7,6 +7,7 @@ import type {
   InstrumentId,
   TimeframeCode,
 } from "../backend/types";
+import { createMockBackend } from "../backend/mock";
 import { IndicatorState } from "./indicators";
 
 const BTC = { source: "mock", symbol: "BTCUSDT" };
@@ -330,5 +331,28 @@ describe("IndicatorState", () => {
     await state.load();
     expect(state.loadError).toBeNull();
     expect(state.infos.map((i) => i.meta.id)).toEqual(["builtin.sma", "builtin.rsi"]);
+  });
+});
+
+describe("the agent's indicators", () => {
+  it("computes the replay's mark indicators after the user's, read-only and never saved", async () => {
+    const backend = createMockBackend({ candles: 2000 });
+    const id = backend.agent.begin({ back: 100 });
+    backend.agent.indicatorOn("builtin.bollinger", [["period", 20], ["mult", 2]]);
+    await backend.replayFollow(id);
+    const save = vi.spyOn(backend, "setChartIndicators");
+    const s = new IndicatorState(backend, () => undefined);
+    await s.load();
+    const marks = await backend.replayMarks("1h");
+    const page = await backend.getCandles({ source: "mock", symbol: "BTCUSDT" }, "1h");
+    s.recompute({ id: { source: "mock", symbol: "BTCUSDT" }, tf: "1h", fromTime: page.time[0]! }, true);
+    s.setAgent(marks.indicators);
+    expect(s.isAgent("i1")).toBe(true);
+    await vi.waitFor(() => expect(s.result("i1")?.computed).not.toBeNull());
+    expect(s.layers().map((l) => l.instance)).toEqual(["i1"]);
+    expect(s.instances).toEqual([]);
+    s.setAgent([]);
+    expect(s.layers()).toEqual([]);
+    expect(save).not.toHaveBeenCalled();
   });
 });

@@ -1264,3 +1264,100 @@ describe("watching an agent's session", () => {
     expect(c.error).toBe("cannot show the agent's session: its candles differ from this cache");
   });
 });
+
+describe("a replay's marks", () => {
+  async function watching() {
+    const backend = createMockBackend({ candles: 2000 });
+    const c = new ReplayController(backend, () => undefined);
+    backend.onAgentSession((e) => c.agentEvent(e));
+    const id = backend.agent.begin({ back: 300 });
+    c.pick();
+    await c.follow(id);
+    await c.setFollowSpeed(null);
+    return { backend, c };
+  }
+
+  it("reads the marks only when their version changed, and derives the note line from them", async () => {
+    const { backend, c } = await watching();
+    const read = vi.spyOn(backend, "replayMarks");
+    expect(c.marks).toEqual({ drawings: [], notes: [], indicators: [] });
+    expect(c.noteLine).toBeNull();
+    backend.agent.step(3);
+    await vi.waitFor(() => expect(c.behind).toBe(0));
+    await vi.waitFor(() => expect(c.view!.current).toBeGreaterThan(0));
+    expect(read).not.toHaveBeenCalled();
+    backend.agent.draw({ shape: "level", p: 10_000 }, "support");
+    await vi.waitFor(() => expect(c.marks?.drawings.map((d) => d.id)).toEqual(["d1"]));
+    expect(read).toHaveBeenCalledTimes(1);
+    backend.agent.note("first");
+    backend.agent.step(2);
+    backend.agent.note("second, newer");
+    await vi.waitFor(() => expect(c.noteLine?.text).toBe("second, newer"));
+    expect(c.noteLine!.time).toBe(c.view!.cut);
+    const reads = read.mock.calls.length;
+    backend.agent.step(1);
+    await vi.waitFor(() => expect(c.view!.cut).toBe(c.noteLine!.time + 3_600_000));
+    expect(read.mock.calls.length).toBe(reads);
+    expect(c.noteLine!.text).toBe("second, newer");
+  });
+
+  it("switches the results between trades and notes only when there are notes", async () => {
+    const { backend, c } = await watching();
+    c.setResultsTab("notes");
+    expect(c.resultsTab).toBe("trades");
+    backend.agent.note("why I wait");
+    await vi.waitFor(() => expect(c.marks?.notes).toHaveLength(1));
+    c.setResultsTab("notes");
+    expect(c.resultsTab).toBe("notes");
+    await c.disconnect();
+    await c.requestExit();
+    expect(c.marks).toBeNull();
+    expect(c.resultsTab).toBe("trades");
+  });
+
+  it("says it is waiting for the agent only when it shows everything and the agent goes on", async () => {
+    vi.useFakeTimers();
+    const { backend, c } = await watching();
+    expect(c.waiting).toBe(true);
+    await c.setFollowSpeed(1);
+    backend.agent.step(5);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(c.behind).toBeGreaterThan(0);
+    expect(c.waiting).toBe(false);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(c.behind).toBe(0);
+    expect(c.waiting).toBe(true);
+    backend.agent.corrupt();
+    expect(c.waiting).toBe(false);
+    backend.agent.step(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(c.waiting).toBe(true);
+    backend.agent.end();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(c.waiting).toBe(false);
+    await c.disconnect();
+    expect(c.waiting).toBe(false);
+  });
+
+  it("holds a paced follow 2 s on a note's bar", async () => {
+    vi.useFakeTimers();
+    const { backend, c } = await watching();
+    await c.setFollowSpeed(1);
+    const start = c.view!.cut;
+    backend.agent.step(1);
+    backend.agent.step(1);
+    backend.agent.note("look here");
+    backend.agent.step(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(c.view!.cut).toBe(start + H);
+    expect(c.noteLine).toBeNull();
+    // The note's bar comes a second later, with its note; the next one 2 s after that.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(c.view!.cut).toBe(start + 2 * H);
+    expect(c.noteLine?.text).toBe("look here");
+    await vi.advanceTimersByTimeAsync(1_900);
+    expect(c.view!.cut).toBe(start + 2 * H);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(c.view!.cut).toBe(start + 3 * H);
+  });
+});
