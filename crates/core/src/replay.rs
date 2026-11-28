@@ -525,8 +525,8 @@ struct BodyV1 {
     sha256: String,
     #[serde(deserialize_with = "capped_commands_v1")]
     commands: Vec<CommandV1>,
-    /// Never valid here: read only to refuse it with a reason.
-    #[serde(default)]
+    /// Never valid here: read only to refuse it with a reason, `null` too.
+    #[serde(default, deserialize_with = "present")]
     marks: Option<serde::de::IgnoredAny>,
     #[serde(deserialize_with = "capped_candles")]
     candles: Vec<[i64; 6]>,
@@ -663,6 +663,13 @@ fn capped_commands<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Command
 
 fn capped_commands_v1<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<CommandV1>, D::Error> {
     d.deserialize_seq(Capped::new(MAX_COMMANDS, "commands"))
+}
+
+/// Any value, `null` included, as present.
+fn present<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<serde::de::IgnoredAny>, D::Error> {
+    serde::de::IgnoredAny::deserialize(d).map(Some)
 }
 
 fn capped_marks<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<Mark>>, D::Error> {

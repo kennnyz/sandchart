@@ -2,8 +2,8 @@
 //! cut, the rules `check` applies before a mark is appended, and the ids the engine gives.
 
 use sandchart_core::marks::{
-    MAX_ACTIVE_DRAWINGS, MAX_ACTIVE_INDICATORS, MAX_MARKS, Mark, MarkBody, ParamValue, Shape,
-    check, check_all, next_id, view,
+    MAX_ACTIVE_DRAWINGS, MAX_ACTIVE_INDICATORS, MAX_MARKS, Mark, MarkBody, MarksView, ParamValue,
+    Shape, check, check_all, next_id, view,
 };
 use sandchart_core::{Candle, Timeframe};
 use serde::Deserialize;
@@ -215,9 +215,62 @@ fn check_refuses_an_oversized_label() {
     };
     assert_eq!(
         check_after(&[], &labelled("x".repeat(41))).unwrap_err(),
-        "a label needs at most 40 bytes, not 41"
+        "a label needs 1 to 40 bytes, not 41"
     );
     check_after(&[], &labelled("x".repeat(40))).unwrap();
+    check_after(&[], &labelled("x".into())).unwrap();
+}
+
+#[test]
+fn check_refuses_an_empty_label() {
+    let empty = Mark {
+        time: 3 * H,
+        body: MarkBody::Draw {
+            id: "d1".into(),
+            shape: Shape::Level { p: 100 },
+            label: Some(String::new()),
+        },
+    };
+    assert_eq!(
+        check_after(&[], &empty).unwrap_err(),
+        "a label needs 1 to 40 bytes, not 0"
+    );
+}
+
+#[test]
+fn check_refuses_a_parameter_given_twice() {
+    let twice = indicator(
+        3 * H,
+        1,
+        vec![
+            ("period".into(), ParamValue::Int(20)),
+            ("k".into(), ParamValue::Float(2.0)),
+            ("period".into(), ParamValue::Int(30)),
+        ],
+    );
+    assert_eq!(
+        check_after(&[], &twice).unwrap_err(),
+        "parameter \"period\" is given twice; give it once"
+    );
+}
+
+#[test]
+fn check_refuses_an_erase_that_names_an_indicator() {
+    let on = indicator(3 * H, 1, vec![]);
+    let erase = Mark {
+        time: 3 * H,
+        body: MarkBody::Erase { id: "i1".into() },
+    };
+    assert_eq!(
+        check_after(&[on], &erase).unwrap_err(),
+        "no drawing i1 to erase"
+    );
+}
+
+#[test]
+fn view_of_no_marks_is_empty() {
+    assert_eq!(view(&[], 0), MarksView::default());
+    assert_eq!(view(&[], i64::MAX), MarksView::default());
 }
 
 #[test]

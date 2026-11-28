@@ -710,3 +710,70 @@ fn marks_do_not_change_simulation() {
         (without.commands, without.candles)
     );
 }
+
+#[test]
+fn notes_and_labels_with_quotes_escapes_newlines_and_astral_characters_round_trip() {
+    let m = fixture().marks;
+    let (mut file, _) = read(&m.v3.file).unwrap();
+    let odd = "a \"quote\", a \\ backslash,\na newline and \u{1F600}";
+    let label = "\"\\\n\u{1F600}";
+    for mark in &mut file.marks {
+        match &mut mark.body {
+            MarkBody::Note { text } => *text = odd.into(),
+            MarkBody::Draw { label: l, .. } => *l = Some(label.into()),
+            _ => {}
+        }
+    }
+    let written = file.to_json();
+    let (back, _) = ReplayFile::from_json(written.as_bytes()).unwrap();
+    assert_eq!(back, file);
+    assert!(
+        back.marks
+            .iter()
+            .any(|m| m.body == MarkBody::Note { text: odd.into() })
+    );
+}
+
+#[test]
+fn a_file_with_2001_marks_is_refused() {
+    let m = fixture().marks;
+    let mut file = m.v3.file.clone();
+    let start = file["start"].clone();
+    let note = serde_json::json!({"kind": "note", "time": start, "text": "x"});
+    file["marks"] = serde_json::Value::Array(vec![note.clone(); 2_000]);
+    assert_eq!(read(&file).unwrap().0.marks.len(), 2_000);
+    file["marks"] = serde_json::Value::Array(vec![note; 2_001]);
+    let err = read(&file).unwrap_err();
+    assert!(
+        err.starts_with("not a replay file: at most 2000 marks"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_file_with_marks_twice_is_refused() {
+    let m = fixture().marks;
+    let text = serde_json::to_string(&m.v3.file).unwrap();
+    let twice = text.replacen("\"marks\":", "\"marks\":[],\"marks\":", 1);
+    assert_ne!(twice, text);
+    let err = ReplayFile::from_json(twice.as_bytes()).unwrap_err();
+    assert!(
+        err.starts_with("not a replay file: duplicate field `marks`"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_version_1_file_with_null_marks_is_refused() {
+    let f = fixture();
+    let v1 = &f.marks.v1_with_marks;
+    let mut file = f
+        .files
+        .iter()
+        .find(|c| c.name == v1.case)
+        .unwrap()
+        .file
+        .clone();
+    file["marks"] = serde_json::Value::Null;
+    assert_eq!(read(&file).unwrap_err(), v1.error);
+}

@@ -429,7 +429,10 @@ fn check_params(params: &[(String, ParamValue)]) -> Result<(), String> {
             params.len()
         ));
     }
-    for (name, v) in params {
+    for (i, (name, v)) in params.iter().enumerate() {
+        if params[..i].iter().any(|(n, _)| n == name) {
+            return Err(format!("parameter {name:?} is given twice; give it once"));
+        }
         if name.is_empty() || name.len() > MAX_PARAM_NAME_BYTES {
             return Err(format!(
                 "a parameter name needs 1 to {MAX_PARAM_NAME_BYTES} bytes, not {}",
@@ -475,10 +478,10 @@ pub fn check(
                 ));
             }
             if let Some(l) = label
-                && l.len() > MAX_MARK_LABEL_BYTES
+                && (l.is_empty() || l.len() > MAX_MARK_LABEL_BYTES)
             {
                 return Err(format!(
-                    "a label needs at most {MAX_MARK_LABEL_BYTES} bytes, not {}",
+                    "a label needs 1 to {MAX_MARK_LABEL_BYTES} bytes, not {}",
                     l.len()
                 ));
             }
