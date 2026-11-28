@@ -566,27 +566,49 @@ describe("⌘ snapping and handles", () => {
   });
 });
 
+/**
+ * Elements the array scans run by `fn` look at (includes, indexOf, find, findIndex, some, every,
+ * filter): a count of work, not a time, so the machine's load cannot change it. Lookups in a Set
+ * or a Map count nothing.
+ */
+function scanned(fn: () => void): number {
+  let n = 0;
+  const methods = ["includes", "indexOf", "find", "findIndex", "some", "every", "filter"] as const;
+  const spies = methods.map((m) => {
+    const orig = Array.prototype[m] as (...a: unknown[]) => unknown;
+    return vi.spyOn(Array.prototype, m).mockImplementation(function (this: unknown[], ...a: unknown[]) {
+      n += this.length;
+      return orig.apply(this, a);
+    } as never);
+  });
+  try {
+    fn();
+  } finally {
+    for (const s of spies) s.mockRestore();
+  }
+  return n;
+}
+
 describe("many selected drawings", () => {
   it("hit-tests 2000 selected drawings in about linear time", () => {
-    /** Time of 200 pointer moves over `n` selected drawings: each move checks every drawing's selection twice. */
-    const moves = (n: number) => {
+    /** Array elements looked at by 200 pointer moves over `n` selected drawings (each checks every drawing's selection twice). */
+    const work = (n: number) => {
       const l = layer();
       const list = Array.from({ length: n }, (_, i) => drawing({ kind: "hline", p: 1_000 + i * 4 }));
       l.setDrawings(list);
       l.state.setSelection(list.map((d) => d.id));
       l.paintBase(ctx, coords(), 1, dark, () => {});
-      const t0 = performance.now();
-      for (let i = 0; i < 200; i++) l.pointerMove(5 + (i % 100), 5, false);
-      const ms = performance.now() - t0;
+      const looked = scanned(() => {
+        for (let i = 0; i < 200; i++) l.pointerMove(5 + (i % 100), 5, false);
+      });
       expect(l.state.selection).toHaveLength(n);
-      return ms;
+      return looked;
     };
-    moves(500); // warm up the JIT
-    const small = moves(500);
-    const big = moves(2000);
-    // Four times the drawings: about four times the time. A scan of the selection per drawing
-    // would take sixteen times as long (seconds here); the floor keeps tiny timings from flaking.
-    expect(big).toBeLessThan(Math.max(8 * small, 150));
+    const small = work(500);
+    const big = work(2000);
+    // Four times the drawings: at most about four times the work. A scan of the selection per
+    // drawing would be sixteen times as much.
+    expect(big).toBeLessThanOrEqual(4 * small + 4 * 200);
   });
 });
 
