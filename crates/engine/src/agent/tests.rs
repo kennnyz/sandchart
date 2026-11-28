@@ -899,6 +899,21 @@ mod marks {
         MarkBody::Note { text: text.into() }
     }
 
+    fn sma(period: i64) -> MarkBody {
+        MarkBody::IndicatorOn {
+            id: String::new(),
+            module: "builtin.sma".into(),
+            params: vec![(
+                "period".into(),
+                sandchart_core::marks::ParamValue::Int(period),
+            )],
+        }
+    }
+
+    fn mark_calls(e: &Engine) -> u64 {
+        e.indicators.mark_calls.load(Ordering::SeqCst)
+    }
+
     impl Setup {
         /// The agent marks `body` at its cut and publishes.
         async fn mark(&self, body: MarkBody) {
@@ -1216,6 +1231,191 @@ mod marks {
         );
         t.app.replay_unfollow();
         refused(t.app.replay_follow("a").await, MARKS_FAILED);
+    }
+
+    #[tokio::test]
+    async fn a_mark_for_a_session_replaced_meanwhile_is_refused() {
+        let t = setup();
+        t.begin().await;
+        // The mark stops after its module check; meanwhile a new session replaces this one.
+        let gate = t.agent.mark_gate.write().await;
+        let (marked, ()) = tokio::join!(t.agent.replay_mark(sma(3)), async {
+            t.agent.replay_start(&id(), TF, T0 + 60 * H).await.unwrap();
+            drop(gate);
+        });
+        refused(
+            marked,
+            "the replay changed while the mark was checked; mark it again",
+        );
+        assert_eq!(t.agent_state().marks, MarksView::default());
+        assert_eq!(
+            t.agent.replay_mark(sma(3)).await.unwrap(),
+            Some("i1".into())
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_row_with_unchanged_marks_skips_the_check() {
+        let t = setup();
+        t.begin().await;
+        t.mark(level(10_000)).await;
+        t.app.replay_follow("a").await.unwrap();
+        t.app.replay_follow_speed(None).unwrap();
+        let _run = t.follow_loop();
+        let checks = || t.app.follow.marks_checks.load(Ordering::SeqCst);
+        t.step(2).await;
+        sleep(one_check()).await;
+        t.assert_same();
+        assert_eq!(checks(), 0, "the same marks over more confirmed candles");
+        t.mark(note("new")).await;
+        sleep(one_check()).await;
+        t.assert_same();
+        assert_eq!(checks(), 1);
+        t.step(1).await;
+        sleep(one_check()).await;
+        t.assert_same();
+        assert_eq!(checks(), 1);
+    }
+
+    #[tokio::test]
+    async fn mark_indicators_are_computed_once_per_change_of_the_session() {
+        let t = setup();
+        t.begin().await;
+        t.agent.replay_mark(sma(3)).await.unwrap();
+        let a = t.agent.replay_mark_indicators(TF, 0).await.unwrap();
+        let b = t.agent.replay_mark_indicators(TF, 0).await.unwrap();
+        assert_eq!(format!("{a:?}"), format!("{b:?}"));
+        assert_eq!(mark_calls(&t.agent), 1);
+        // Other bars asked for, a step, a mark: computed again.
+        t.agent
+            .replay_mark_indicators(Timeframe::H4, 0)
+            .await
+            .unwrap();
+        assert_eq!(mark_calls(&t.agent), 2);
+        t.agent.replay_step(1).await.unwrap();
+        t.agent.replay_mark_indicators(TF, 0).await.unwrap();
+        assert_eq!(mark_calls(&t.agent), 3);
+        t.agent.replay_mark(sma(5)).await.unwrap();
+        let both = t.agent.replay_mark_indicators(TF, 0).await.unwrap();
+        assert_eq!(both.len(), 2);
+        assert_eq!(mark_calls(&t.agent), 5);
+        t.agent.replay_mark_indicators(TF, 0).await.unwrap();
+        assert_eq!(mark_calls(&t.agent), 5);
+        // A new session starts afresh, though at the same version.
+        t.begin().await;
+        t.agent.replay_mark(sma(3)).await.unwrap();
+        t.agent.replay_mark_indicators(TF, 0).await.unwrap();
+        assert_eq!(mark_calls(&t.agent), 6);
+    }
+
+    #[tokio::test]
+    async fn mark_indicators_after_catch_up_read_the_session_not_the_cache() {
+        let t = setup();
+        t.begin().await;
+        t.agent.replay_mark(sma(3)).await.unwrap();
+        // Bar 99 is the last closed one: the session catches up there.
+        t.agent.replay_step(60).await.unwrap();
+        let st = t.agent_state();
+        assert!(st.caught_up);
+        assert_eq!(st.cut, cut_after(BARS - 1));
+        let before = t.agent.replay_mark_indicators(TF, 0).await.unwrap();
+        let computed = before[0].result.as_ref().unwrap();
+        assert_eq!(computed.last_time, bar(BARS - 1).open_time);
+        // The cache gets bars after the cut, which a chart of the pair would show.
+        t.store(&bars(BARS, BARS + 3));
+        t.now.store(cut_after(BARS + 2) + H / 2, Ordering::SeqCst);
+        let after = t.agent.replay_mark_indicators(TF, 0).await.unwrap();
+        assert_eq!(format!("{before:?}"), format!("{after:?}"));
+        assert_eq!(
+            t.agent
+                .replay_mark_indicators(Timeframe::H4, 0)
+                .await
+                .unwrap()[0]
+                .result
+                .as_ref()
+                .unwrap()
+                .last_time,
+            Timeframe::H4.bucket_start(bar(BARS - 1).open_time)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_follower_behind_an_indicator_on_gets_none_until_it_reaches_it() {
+        let t = setup();
+        let start = t.begin().await.cut;
+        t.app.replay_follow("a").await.unwrap();
+        t.app.replay_follow_speed(Some(5)).unwrap();
+        let mut rx = t.app.follow_events();
+        t.step(3).await;
+        t.mark(sma(3)).await;
+        t.step(3).await;
+        // The loop starts once the agent is done, so its first check reads the last row.
+        let _run = t.follow_loop();
+        assert_eq!(rx.recv().await.unwrap(), FollowEvent::Changed);
+        let moved = Instant::now();
+        for ms in [0, 200] {
+            sleep_until(moved + Duration::from_millis(ms)).await;
+            assert!(t.app_state().cut < start + 3 * H);
+            assert!(
+                t.app
+                    .replay_mark_indicators(TF, 0)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        sleep_until(moved + Duration::from_millis(450)).await;
+        assert_eq!(t.app_state().cut, start + 3 * H);
+        let shown = t.app.replay_mark_indicators(TF, 0).await.unwrap();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].instance, "i1");
+        sleep_until(moved + Duration::from_millis(1000)).await;
+        t.assert_same();
+        assert_eq!(
+            format!("{:?}", t.app.replay_mark_indicators(TF, 0).await.unwrap()),
+            format!("{:?}", t.agent.replay_mark_indicators(TF, 0).await.unwrap())
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn marks_version_changes_only_with_the_marks() {
+        let t = setup();
+        t.begin().await;
+        let v0 = t.agent_state().marks_version;
+        assert_eq!(
+            v0,
+            t.app
+                .replay_open(&t.agent.replay_export().unwrap())
+                .unwrap()
+                .marks_version
+        );
+        t.app.replay_exit();
+        t.step(2).await;
+        assert_eq!(t.agent_state().marks_version, v0, "a step leaves the marks");
+        t.mark(level(10_000)).await;
+        let v1 = t.agent_state().marks_version;
+        assert_ne!(v1, v0);
+        t.step(1).await;
+        assert_eq!(t.agent_state().marks_version, v1);
+        assert_eq!(
+            t.agent
+                .replay_state(Timeframe::H4, 0, 0)
+                .unwrap()
+                .marks_version,
+            v1
+        );
+        // A follower's changes when its shown cut reaches a mark.
+        let st = t.app.replay_follow("a").await.unwrap();
+        assert_eq!(st.marks_version, v1, "the same marks in another session");
+        t.app.replay_follow_speed(Some(1)).unwrap();
+        t.step(2).await;
+        t.mark(note("later")).await;
+        let _run = t.follow_loop();
+        sleep(Duration::from_millis(500)).await;
+        let w = t.app_state().marks_version;
+        assert_eq!(w, st.marks_version, "one bar on, no new mark");
+        sleep(Duration::from_millis(1500)).await;
+        assert_ne!(t.app_state().marks_version, w, "at the note");
     }
 
     /// Run with `cargo test --release -p sandchart-engine -- --ignored publishing_`.

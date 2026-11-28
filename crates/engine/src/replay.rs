@@ -80,7 +80,7 @@ pub(crate) struct Session {
     /// ([`marks`]). A followed session holds the agent's marks up to its shown cut.
     marks: Vec<marks::Mark>,
     /// [`marks::view`] of `marks` at the cut, for the session `id` and `version` it was made at.
-    marks_view: Option<(u64, u64, MarksView)>,
+    marks_view: Option<MarksCache>,
 }
 
 /// The agent's row a followed session last matched: what its shown cut moves toward.
@@ -121,6 +121,25 @@ pub(crate) struct FollowStatus {
     pub active: bool,
     /// The shown cut is not the agent's yet.
     pub behind: bool,
+}
+
+/// The marks view of one session version and the number it is shown with.
+struct MarksCache {
+    id: u64,
+    version: u64,
+    view: MarksView,
+    /// [`ReplayState::marks_version`] of `view`.
+    number: u64,
+}
+
+/// A 64-bit hash of the view's JSON: equal views have equal numbers in any session.
+fn marks_number(view: &MarksView) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    serde_json::to_string(view)
+        .expect("a marks view is plain data")
+        .hash(&mut h);
+    h.finish()
 }
 
 struct View {
@@ -169,6 +188,10 @@ pub struct ReplayState {
     pub stats: Stats,
     /// What the session's marks leave on the chart at the cut.
     pub marks: MarksView,
+    /// A hash of `marks`: it changes when they do (not on every step), barring a 64-bit
+    /// collision, and is the same for the same marks in any session, so a caller can send
+    /// `marks` on only when this differs from the last one it sent.
+    pub marks_version: u64,
 }
 
 /// Most base bars one [`Engine::replay_step_until`] reveals.
@@ -283,6 +306,10 @@ struct Stepped {
     /// The last revealed base candle and the close of the one before it.
     bar: Candle,
     prev_close: Option<i64>,
+}
+
+fn changed_while_marking() -> EngineError {
+    EngineError::Replay("the replay changed while the mark was checked; mark it again".into())
 }
 
 fn changed_while_stepping() -> EngineError {
@@ -508,16 +535,32 @@ impl Session {
             .map(|v| Arc::clone(&v.bars))
     }
 
-    /// [`marks::view`] at the cut, once per change of the session.
-    fn marks_view(&mut self) -> MarksView {
-        match &self.marks_view {
-            Some((id, version, v)) if (*id, *version) == (self.id, self.version) => v.clone(),
+    /// [`marks::view`] at the cut and its number, computed once per change of the session;
+    /// the number changes only when the view does.
+    fn marks_view(&mut self) -> (MarksView, u64) {
+        let (id, version) = (self.id, self.version);
+        match &mut self.marks_view {
+            Some(c) if (c.id, c.version) == (id, version) => {}
+            Some(c) if c.id == id => {
+                let view = marks::view(&self.marks, self.cut);
+                if view != c.view {
+                    c.number = marks_number(&view);
+                    c.view = view;
+                }
+                c.version = version;
+            }
             _ => {
-                let v = marks::view(&self.marks, self.cut);
-                self.marks_view = Some((self.id, self.version, v.clone()));
-                v
+                let view = marks::view(&self.marks, self.cut);
+                self.marks_view = Some(MarksCache {
+                    id,
+                    version,
+                    number: marks_number(&view),
+                    view,
+                });
             }
         }
+        let c = self.marks_view.as_ref().expect("set above");
+        (c.view.clone(), c.number)
     }
 
     fn state(
@@ -532,6 +575,7 @@ impl Session {
             Some(sim) => sim,
             None => self.simulate(&self.commands)?,
         };
+        let (marks, marks_version) = self.marks_view();
         let shown = revealed(self.base, &self.candles, self.cut);
         let bars: &[Candle] = view.as_deref().map_or(shown, Vec::as_slice);
         // The base candle that closes at the start (the session simulated, so it exists).
@@ -578,7 +622,8 @@ impl Session {
             trades_from: tfrom as u32,
             trades: sim.trades[tfrom..].to_vec(),
             stats: sim.stats,
-            marks: self.marks_view(),
+            marks,
+            marks_version,
         };
         self.sim = Some(sim);
         Ok(st)
@@ -805,14 +850,15 @@ impl Shared {
     }
 
     /// The session's active mark indicators at its cut and a snapshot of its revealed bars of
-    /// `tf`, also once it has caught up.
+    /// `tf`, also once it has caught up, with the session's id and version they are of.
     pub(crate) fn session_mark_indicators(
         &self,
         tf: Timeframe,
-    ) -> Result<(Vec<ViewIndicator>, ReplayBars), EngineError> {
+    ) -> Result<(u64, u64, Vec<ViewIndicator>, ReplayBars), EngineError> {
         let guard = self.session();
         let s = guard.as_ref().ok_or_else(no_session)?;
-        Ok((marks::view(&s.marks, s.cut).indicators, s.bars(tf)?))
+        let active = marks::view(&s.marks, s.cut).indicators;
+        Ok((s.id, s.version, active, s.bars(tf)?))
     }
 
     /// Live events of this instrument are held back while it is replayed, until the replay
@@ -1481,13 +1527,19 @@ impl Engine {
     /// its parameters as given ([`Engine::check_indicator_params`]), so a stored mark always
     /// computes. A mark changes no trade.
     pub async fn replay_mark(&self, body: MarkBody) -> Result<Option<String>, EngineError> {
-        let mark = self.with_session(|s| s.mark(body.clone()))?;
+        let (sid, mark) = self.with_session(|s| Ok((s.id, s.mark(body.clone())?)))?;
         if let MarkBody::IndicatorOn { module, params, .. } = &mark.body {
             self.check_indicator_params(module, &crate::indicators::host_params(params))
                 .await?;
         }
+        #[cfg(test)]
+        let _gate = self.mark_gate.read().await;
         self.with_session(|s| {
-            // Made again: the session may have moved while the module was checked.
+            // Replaced or re-based while the module was checked: the mark was for another one.
+            if s.id != sid {
+                return Err(changed_while_marking());
+            }
+            // Made again: the cut may have moved while the module was checked.
             let mark = s.mark(body)?;
             let id = match &mark.body {
                 MarkBody::Draw { id, .. } | MarkBody::IndicatorOn { id, .. } => Some(id.clone()),
@@ -1748,6 +1800,20 @@ impl Engine {
         })
     }
 
+    /// [`marks_fit`] for a followed row, counted in tests.
+    async fn follow_marks_fit(
+        &self,
+        marks: Vec<marks::Mark>,
+        base: Timeframe,
+        candles: Arc<Vec<Candle>>,
+        start: i64,
+        cut: i64,
+    ) -> Result<bool, EngineError> {
+        #[cfg(test)]
+        self.follow.marks_checks.fetch_add(1, Ordering::SeqCst);
+        marks_fit(marks, base, candles, start, cut).await
+    }
+
     /// Whether followed session `sid` shows the cut of one of the agent's notes.
     pub(crate) fn follow_on_note(&self, sid: u64) -> bool {
         self.shared
@@ -1809,16 +1875,20 @@ impl Engine {
             }
             return Ok(false);
         };
-        let Some((instrument, base, start, old)) = self.shared.session().as_ref().and_then(|s| {
-            (s.id == sid && s.follows.is_some()).then(|| {
-                (
+        let Some((instrument, base, start, old, confirmed)) =
+            self.shared.session().as_ref().and_then(|s| {
+                let f = s.follows.as_ref().filter(|_| s.id == sid)?;
+                // The row's marks are the confirmed target's, and its cut is not before it.
+                let confirmed = f.marks == row.marks && row.cut >= f.cut;
+                Some((
                     s.instrument.clone(),
                     s.base,
                     s.start,
                     Arc::clone(&s.candles),
-                )
+                    confirmed,
+                ))
             })
-        }) else {
+        else {
             return Ok(false);
         };
         let fits = row.instrument == instrument.id
@@ -1858,17 +1928,23 @@ impl Engine {
                 row.candle_hash.clone(),
             )
             .await?;
-        // Checked only over candles that match: they are the agent's.
+        // Checked only over candles that match: they are the agent's. Marks equal to the
+        // confirmed target's need no new check: they fit the candles up to its cut, and a row
+        // is taken only over candles hash-confirmed from the start to its cut, which keep that
+        // prefix (this loop only appends to it, or drops what lies past the last good cut), so
+        // every anchor and every mark time is still a candle's open and close time there.
         let failed = if !matches {
             Some(follow_failed())
-        } else if !marks_fit(
-            row.marks.clone(),
-            base,
-            Arc::clone(&candles),
-            start,
-            row.cut,
-        )
-        .await?
+        } else if !confirmed
+            && !self
+                .follow_marks_fit(
+                    row.marks.clone(),
+                    base,
+                    Arc::clone(&candles),
+                    start,
+                    row.cut,
+                )
+                .await?
         {
             Some(marks_failed())
         } else {

@@ -1229,6 +1229,7 @@ mod tests {
             trades: simulation.trades,
             stats: simulation.stats,
             marks: Default::default(),
+            marks_version: 0,
         };
         let json = serde_json::to_value(to_replay_state_dto(state).unwrap()).unwrap();
         assert_eq!(

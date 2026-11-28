@@ -191,8 +191,25 @@ pub(crate) struct Service {
     /// `<data_dir>/indicators`, the installed module files.
     dir: PathBuf,
     memo: Mutex<HashMap<String, Memo>>,
+    /// The last results of [`Engine::replay_mark_indicators`] and what they were computed from.
+    mark_memo: Mutex<Option<(MarkMemoKey, Vec<InstanceResult>)>>,
     store_reads: AtomicU64,
     module_calls: AtomicU64,
+    /// `compute` calls by [`Engine::replay_mark_indicators`].
+    #[cfg(test)]
+    pub(crate) mark_calls: AtomicU64,
+}
+
+/// What the results of [`Engine::replay_mark_indicators`] depend on: the session at one
+/// version (its marks and revealed bars), the chart's timeframe and cut-off, and the
+/// module each active indicator resolved to (`None` when it did not).
+#[derive(PartialEq)]
+struct MarkMemoKey {
+    session: u64,
+    version: u64,
+    tf: Timeframe,
+    from_time: i64,
+    modules: Vec<Option<[u8; 32]>>,
 }
 
 fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -241,8 +258,11 @@ impl Service {
             ready: Arc::new(ready),
             dir: data_dir.join("indicators"),
             memo: Mutex::default(),
+            mark_memo: Mutex::default(),
             store_reads: AtomicU64::new(0),
             module_calls: AtomicU64::new(0),
+            #[cfg(test)]
+            mark_calls: AtomicU64::new(0),
         };
         let done = ReadyOnDrop(Arc::clone(&service.ready));
         let Ok(runtime) = service.runtime.clone() else {
@@ -962,35 +982,59 @@ impl Engine {
     /// computes the chart's instances during a replay, cut to the bars with
     /// `open_time >= from_time`. The instance is the mark's id (`i1`, …). Also once it has
     /// caught up, it never reads the cache. One failing indicator gets its error as its
-    /// result; the others still compute.
+    /// result; the others still compute. The last results are kept until the session changes
+    /// (a step, a mark, a re-base, a new session) or the call asks for other bars.
     pub async fn replay_mark_indicators(
         &self,
         tf: Timeframe,
         from_time: i64,
     ) -> Result<Vec<InstanceResult>, EngineError> {
-        let (active, snapshot) = self.shared.session_mark_indicators(tf)?;
+        let svc = &self.indicators;
+        let (session, version, active, snapshot) = self.shared.session_mark_indicators(tf)?;
         if active.is_empty() {
             return Ok(Vec::new());
         }
+        let mut resolved = Vec::with_capacity(active.len());
+        for ind in &active {
+            let r = self
+                .resolve_strict(&ind.module, &host_params(&ind.params))
+                .await;
+            resolved.push(r.map_err(|e| e.to_string()));
+        }
+        let key = MarkMemoKey {
+            session,
+            version,
+            tf,
+            from_time,
+            modules: resolved
+                .iter()
+                .map(|r| r.as_ref().ok().map(|(l, _)| l.hash))
+                .collect(),
+        };
+        if let Some((k, results)) = guard(&svc.mark_memo).as_ref()
+            && *k == key
+        {
+            return Ok(results.clone());
+        }
         let bars = revealed_bars(snapshot, None).await?;
         let mut out = Vec::with_capacity(active.len());
-        for ind in active {
-            let result = match self
-                .resolve_strict(&ind.module, &host_params(&ind.params))
-                .await
-            {
-                Ok((loaded, resolved)) => {
+        for (ind, r) in active.into_iter().zip(resolved) {
+            let result = match r {
+                Ok((loaded, params)) => {
+                    #[cfg(test)]
+                    svc.mark_calls.fetch_add(1, Ordering::SeqCst);
                     let (module, bars) = (loaded.module.clone(), Arc::clone(&bars));
-                    spawn_blocking(move || Ok(compute_one(&module, &resolved, &bars, from_time)))
+                    spawn_blocking(move || Ok(compute_one(&module, &params, &bars, from_time)))
                         .await?
                 }
-                Err(e) => Err(e.to_string()),
+                Err(e) => Err(e),
             };
             out.push(InstanceResult {
                 instance: ind.id,
                 result,
             });
         }
+        *guard(&svc.mark_memo) = Some((key, out.clone()));
         Ok(out)
     }
 

@@ -51,6 +51,9 @@ pub(crate) struct FollowHub {
     /// `data_version` reads of the follow loop.
     #[cfg(test)]
     pub(crate) reads: std::sync::atomic::AtomicU64,
+    /// [`sandchart_core::marks::check_all`] runs over a followed row's marks.
+    #[cfg(test)]
+    pub(crate) marks_checks: std::sync::atomic::AtomicU64,
 }
 
 impl Default for FollowHub {
@@ -62,6 +65,8 @@ impl Default for FollowHub {
             running: AtomicBool::new(false),
             #[cfg(test)]
             reads: Default::default(),
+            #[cfg(test)]
+            marks_checks: Default::default(),
         }
     }
 }

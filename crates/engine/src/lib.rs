@@ -123,6 +123,9 @@ pub struct Engine {
     agent_updates: tokio::sync::Mutex<HashMap<String, i64>>,
     /// The loop that follows an agent's session ([`Engine::run_follow`]).
     follow: agent::FollowHub,
+    /// Held by a test to stop [`Engine::replay_mark`] between its module check and its append.
+    #[cfg(test)]
+    pub(crate) mark_gate: tokio::sync::RwLock<()>,
 }
 
 /// Locks the store; a poisoned lock is safe to reuse because every store write is a transaction.
@@ -297,6 +300,8 @@ impl Engine {
             indicators,
             refresh_newest: !housekeeping,
             agent_updates: tokio::sync::Mutex::default(),
+            #[cfg(test)]
+            mark_gate: tokio::sync::RwLock::default(),
             follow: agent::FollowHub::default(),
         })
     }
