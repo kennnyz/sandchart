@@ -156,6 +156,9 @@ pub struct StatusInput {
     /// Only the bars revealed since the last replay_status of this session (still at most
     /// lastBars); default false.
     pub new_only: Option<bool>,
+    /// A timeframe that builds from the base, for the bigger picture; default the base. Its
+    /// last bar may still be forming.
+    pub timeframe: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

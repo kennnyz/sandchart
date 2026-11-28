@@ -1201,6 +1201,15 @@ async fn anonymized_answers_hide_symbol_times_and_prices() {
         ),
         ("replay_indicator_off", json!({ "id": "i1" })),
         ("replay_status", json!({ "newOnly": true })),
+        (
+            "replay_status",
+            json!({ "timeframe": "4h", "lastBars": 50, "indicators": indicators }),
+        ),
+        (
+            "replay_status",
+            json!({ "timeframe": "1d", "indicators": indicators }),
+        ),
+        ("replay_status", json!({ "timeframe": "30m" })),
     ];
     let mut mark_answers = Vec::new();
     for (name, args) in marks {
@@ -1477,6 +1486,16 @@ async fn script(h: &Harness, anonymize: bool, catch_up: bool) -> Run {
         .raw("replay_open_trade", open_args(&st2, "buy", 992, 1015))
         .await);
     say(h.raw("replay_status", json!({ "lastBars": 5 })).await);
+    // Higher timeframes at a cut inside their bars, with indicators.
+    let higher = |tf: &str| json!({ "timeframe": tf, "lastBars": 30, "indicators": indicators });
+    say(h.raw("replay_status", higher("4h")).await);
+    say(h.raw("replay_status", higher("1d")).await);
+    say(h
+        .raw(
+            "replay_status",
+            json!({ "timeframe": "4h", "newOnly": true }),
+        )
+        .await);
     say(h
         .raw("replay_open_trade", open_args(&st2, "buy", 992, 1015))
         .await);
@@ -1565,6 +1584,15 @@ async fn script(h: &Harness, anonymize: bool, catch_up: bool) -> Run {
         say(h.raw(name, args).await);
         say(h.raw("replay_status", json!({ "lastBars": 3 })).await);
     }
+    say(h
+        .raw(
+            "replay_status",
+            json!({ "timeframe": "4h", "newOnly": true, "indicators": indicators }),
+        )
+        .await);
+    say(h
+        .raw("replay_status", json!({ "timeframe": "1d", "lastBars": 3 }))
+        .await);
     say(h
         .raw(
             "replay_step",
@@ -1656,6 +1684,19 @@ async fn script(h: &Harness, anonymize: bool, catch_up: bool) -> Run {
             json!({ "lastBars": 200, "indicators": indicators }),
         )
         .await);
+    say(h
+        .raw(
+            "replay_status",
+            json!({ "timeframe": "4h", "lastBars": 200, "indicators": indicators }),
+        )
+        .await);
+    say(h
+        .raw(
+            "replay_status",
+            json!({ "timeframe": "1d", "lastBars": 20, "indicators": indicators }),
+        )
+        .await);
+    say(h.raw("replay_status", json!({ "timeframe": "30m" })).await);
     let last = say(h.raw("replay_status", json!({ "lastBars": 5 })).await);
     let path = h.dir.path().join("leak.replay");
     say(h.raw("replay_save", json!({ "path": path })).await);
@@ -1746,6 +1787,7 @@ async fn no_answer_depends_on_bars_after_the_cut() {
         assert_contains(&all, "\"ind\":{");
         assert_contains(&all, "\"drawings\":[{");
         assert_contains(&all, "\"activeIndicators\":[{");
+        assert_contains(&all, "\"partial\":true");
         let file: Value = serde_json::from_slice(&ra.file).unwrap();
         assert_eq!(file["version"], 3, "the saved file has the marks");
     }
@@ -3023,4 +3065,156 @@ async fn preset_session_marks_never_name_the_pair() {
         assert_hidden(text, &candles);
     }
     assert_contains(&seen.join("\n"), "\"drawings\":[{");
+}
+
+// ---- A higher timeframe in replay_status ----
+
+#[tokio::test]
+async fn a_partial_higher_bar_never_shows_its_future() {
+    let candles = history(40);
+    let h = harness(candles.clone(), now_after(40)).await;
+    h.begin(false).await;
+    h.call("replay_step", json!({ "bars": 6 })).await;
+    let st = h
+        .call("replay_status", json!({ "timeframe": "4h", "lastBars": 2 }))
+        .await;
+    let cut = st["state"]["cut"].as_i64().unwrap();
+    let four = 4 * H;
+    let opens = (cut - 1).div_euclid(four) * four;
+    assert!(cut - opens < four, "the cut is inside a 4h bar");
+    let inside: Vec<&Candle> = candles
+        .iter()
+        .filter(|c| c.open_time >= opens && c.open_time < cut)
+        .collect();
+    assert!(!inside.is_empty() && inside.len() < 4, "{}", inside.len());
+    let last = &st["bars"][1];
+    assert_eq!(last["partial"], true);
+    assert!(st["bars"][0].get("partial").is_none());
+    assert_eq!(last["label"], json!(iso(opens)));
+    assert_eq!(last["open"], price(inside[0].open));
+    assert_eq!(
+        last["high"],
+        price(inside.iter().map(|c| c.high).max().unwrap())
+    );
+    assert_eq!(
+        last["low"],
+        price(inside.iter().map(|c| c.low).min().unwrap())
+    );
+    assert_eq!(last["close"], price(inside.last().unwrap().close));
+    let volume: i64 = inside.iter().map(|c| c.volume).sum();
+    assert_eq!(last["volume"], format_scaled(volume, 5));
+    // The whole 4h bar, which the exchange has, is not what the status shows.
+    let whole: Vec<&Candle> = candles
+        .iter()
+        .filter(|c| c.open_time >= opens && c.open_time < opens + four)
+        .collect();
+    assert_eq!(whole.len(), 4);
+    assert_ne!(
+        last["volume"],
+        format_scaled(whole.iter().map(|c| c.volume).sum(), 5)
+    );
+}
+
+#[tokio::test]
+async fn a_timeframe_that_does_not_build_from_the_base_is_refused() {
+    let h = harness(history(40), now_after(40)).await;
+    h.begin(false).await;
+    let e = h.fail("replay_status", json!({ "timeframe": "30m" })).await;
+    assert_eq!(
+        e,
+        "the replay steps 1h candles, so 30m candles cannot be built from them; re-base it to 30m first"
+    );
+    let e = h.fail("replay_status", json!({ "timeframe": "3d" })).await;
+    assert_eq!(e, "3d candles cannot be built from 1h candles");
+    h.call("replay_end", json!({})).await;
+    h.begin(true).await;
+    for tf in ["30m", "1m", "3d"] {
+        let e = h.fail("replay_status", json!({ "timeframe": tf })).await;
+        assert_eq!(
+            e, "this timeframe cannot be built from the session's bars",
+            "{tf}"
+        );
+    }
+    let e = h.fail("replay_status", json!({ "timeframe": "2m" })).await;
+    assert_contains(&e, "unknown timeframe \"2m\"");
+    h.call("replay_status", json!({ "timeframe": "1h" })).await;
+}
+
+#[tokio::test]
+async fn higher_timeframe_labels_use_base_bar_numbers() {
+    let h = harness(history(40), now_after(40)).await;
+    let st = h.begin(true).await["state"].clone();
+    h.call("replay_step", json!({ "bars": 9 })).await;
+    let base = h.call("replay_status", json!({ "lastBars": 30 })).await;
+    let four = h
+        .call("replay_status", json!({ "timeframe": "4h", "lastBars": 3 }))
+        .await;
+    let labels: Vec<String> = base["bars"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["label"].as_str().unwrap().to_owned())
+        .collect();
+    for b in four["bars"].as_array().unwrap() {
+        let label = b["label"].as_str().unwrap();
+        // The higher bar is labelled as the base bar it opens with.
+        assert!(
+            labels.iter().any(|l| l == label),
+            "{label} not among {labels:?}"
+        );
+        let n: i64 = label["bar ".len()..label.find(',').unwrap()]
+            .parse()
+            .unwrap();
+        // The number goes straight into replay_draw.
+        let args = json!({ "kind": "trend", "from": { "bar": n, "price": level(&st, 990) },
+                           "to": { "bar": 9, "price": level(&st, 1010) } });
+        if n != 9 {
+            h.call("replay_draw", args).await;
+        }
+    }
+    let last = four["bars"][2]["label"].as_str().unwrap();
+    assert!(
+        last.ends_with(":00 UTC") && last.starts_with("bar "),
+        "{last}"
+    );
+}
+
+#[tokio::test]
+async fn new_only_is_tracked_per_timeframe() {
+    let h = harness(history(80), now_after(80)).await;
+    h.begin(true).await;
+    h.call("replay_status", json!({ "lastBars": 1 })).await;
+    let before = h
+        .call("replay_status", json!({ "timeframe": "4h", "lastBars": 1 }))
+        .await;
+    let forming = before["bars"][0]["label"].clone();
+    assert_eq!(
+        before["bars"][0]["partial"], true,
+        "bar 0 is inside a 4h bar"
+    );
+    h.call("replay_step", json!({ "bars": 8 })).await;
+    let base = h.call("replay_status", json!({ "newOnly": true })).await;
+    assert_eq!(base["bars"].as_array().unwrap().len(), 8);
+    let four = h
+        .call(
+            "replay_status",
+            json!({ "timeframe": "4h", "newOnly": true }),
+        )
+        .await;
+    let bars = four["bars"].as_array().unwrap();
+    // The 4h bar that was forming shows again, completed, then the new ones.
+    assert_eq!(bars[0]["label"], forming);
+    assert!(bars[0].get("partial").is_none());
+    assert_eq!(bars.len(), 3, "{four}");
+    // Each timeframe remembers its own look.
+    let none = h.call("replay_status", json!({ "newOnly": true })).await;
+    assert_eq!(none["bars"], json!([]));
+    let again = h
+        .call(
+            "replay_status",
+            json!({ "timeframe": "4h", "newOnly": true }),
+        )
+        .await;
+    let n = again["bars"].as_array().unwrap().len();
+    assert_eq!(n, usize::from(bars[2].get("partial").is_some()));
 }

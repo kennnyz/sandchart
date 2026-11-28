@@ -941,6 +941,22 @@ impl Engine {
         compute_last(&loaded, resolved, bars, last_n).await
     }
 
+    /// [`Engine::replay_indicator`] over the open replay's revealed bars of `tf`, the base or
+    /// a timeframe that builds from it (the base candles aggregated; the last bar may be
+    /// forming). Never reads the cache, which holds the forming bar's future part.
+    pub async fn replay_indicator_at(
+        &self,
+        tf: Timeframe,
+        module_id: &str,
+        params: Vec<(String, ParamValue)>,
+        last_n: usize,
+        anon: Option<Anon>,
+    ) -> Result<(Vec<i64>, Computed), EngineError> {
+        let (loaded, resolved) = self.resolve_strict(module_id, &params).await?;
+        let bars = revealed_bars(self.shared.session_bars_at(tf)?, anon).await?;
+        compute_last(&loaded, resolved, bars, last_n).await
+    }
+
     /// The indicators the open replay's marks have switched on at its cut, computed over its
     /// revealed bars of `tf` (the newest [`MAX_INDICATOR_BARS`]) as [`Engine::compute_indicators`]
     /// computes the chart's instances during a replay, cut to the bars with

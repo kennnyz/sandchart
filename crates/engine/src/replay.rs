@@ -796,6 +796,14 @@ impl Shared {
         s.bars(s.base)
     }
 
+    /// [`Shared::session_bars`] at `tf`, a timeframe that builds from the base: the revealed
+    /// base candles aggregated (the last bar may be forming), never the cache.
+    pub(crate) fn session_bars_at(&self, tf: Timeframe) -> Result<ReplayBars, EngineError> {
+        let guard = self.session();
+        let s = guard.as_ref().ok_or_else(no_session)?;
+        s.bars(tf)
+    }
+
     /// The session's active mark indicators at its cut and a snapshot of its revealed bars of
     /// `tf`, also once it has caught up.
     pub(crate) fn session_mark_indicators(

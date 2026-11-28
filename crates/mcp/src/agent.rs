@@ -8,8 +8,9 @@
 //! through [`ReplayAgent::reply`], which hides the pair, times and real prices of an
 //! anonymized session from engine errors as well.
 
+use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -173,9 +174,9 @@ struct Session {
     allow_short: bool,
     /// Preset by the owner: the agent cannot begin it any other way.
     preset: bool,
-    /// Index of the last base bar the previous `replay_status` showed, -1 before the first;
-    /// `newOnly` shows the bars after it.
-    seen: AtomicI64,
+    /// Per timeframe, the last bar the previous `replay_status` of it showed: its index and
+    /// whether it was still forming (then `newOnly` shows it again, as it changed).
+    seen: std::sync::Mutex<HashMap<Timeframe, (i64, bool)>>,
 }
 
 /// Why the span of a session could not be stored.
@@ -294,12 +295,11 @@ impl ReplayAgent {
         }
     }
 
-    /// The session's state with the last `last` revealed base bars (none for 0).
-    fn snapshot(&self, s: &Session, last: usize) -> Result<(ReplayState, i64), Fail> {
-        let base = s.view.base;
-        let head = self.engine.replay_state(base, u32::MAX, 0)?;
+    /// The session's state with the last `last` revealed bars of `tf` (none for 0).
+    fn snapshot(&self, tf: Timeframe, last: usize) -> Result<(ReplayState, i64), Fail> {
+        let head = self.engine.replay_state(tf, u32::MAX, 0)?;
         let from = (head.current + 1).saturating_sub(last.max(1) as u32);
-        let mut st = self.engine.replay_state(base, from, 0)?;
+        let mut st = self.engine.replay_state(tf, from, 0)?;
         let close = st
             .bars
             .last()
@@ -312,7 +312,7 @@ impl ReplayAgent {
     }
 
     fn state(&self, s: &Session) -> Answer {
-        let (st, close) = self.snapshot(s, 0)?;
+        let (st, close) = self.snapshot(s.view.base, 0)?;
         Ok(s.view.state(&st, close))
     }
 
@@ -499,7 +499,7 @@ impl ReplayAgent {
             instrument,
             allow_short,
             preset: self.preset.is_some(),
-            seen: AtomicI64::new(-1),
+            seen: Default::default(),
         })
     }
 
@@ -546,7 +546,7 @@ impl ReplayAgent {
                 return Err(step_failed(&e, s.view.anon.is_some(), now != before).into());
             }
         };
-        let (st, close) = self.snapshot(s, 0)?;
+        let (st, close) = self.snapshot(s.view.base, 0)?;
         let mut out = json!({
             "stopped": stopped_name(o.stopped),
             "bars": o.bars,
@@ -585,7 +585,7 @@ impl ReplayAgent {
         self.check_price_scale(s, p.price_scale)?;
         let stop = s.view.ticks("stop", &p.stop, rounding(side, true))?;
         let take = s.view.ticks("take", &p.take, rounding(side, false))?;
-        let (st, close) = self.snapshot(s, 0)?;
+        let (st, close) = self.snapshot(s.view.base, 0)?;
         if st
             .trades
             .last()
@@ -610,7 +610,7 @@ impl ReplayAgent {
             return Err("replay_edit_trade needs a stop, a take or both".into());
         }
         self.check_price_scale(s, p.price_scale)?;
-        let (st, close) = self.snapshot(s, 0)?;
+        let (st, close) = self.snapshot(s.view.base, 0)?;
         let Some(t) = st.trades.last().filter(|t| t.reason == ExitReason::Open) else {
             return Err(NO_TRADE.into());
         };
@@ -649,9 +649,10 @@ impl ReplayAgent {
         Ok(json!({ "state": self.state(s)? }))
     }
 
-    /// The status answer, and the index of the newest bar it shows, which the handler
-    /// stores as the session's last look only once the answer was delivered.
-    async fn status(&self, s: &Session, p: StatusInput) -> Result<(Value, i64), Fail> {
+    /// The status answer, and the timeframe, index and forming flag of the newest bar it
+    /// shows, which the handler stores as the session's last look of that timeframe only
+    /// once the answer was delivered.
+    async fn status(&self, s: &Session, p: StatusInput) -> Result<(Value, Look), Fail> {
         let n = capped("lastBars", p.last_bars, 30, MAX_SUMMARY_BARS as u32)?;
         let specs = p.indicators.unwrap_or_default();
         if specs.len() > MAX_STATUS_INDICATORS {
@@ -661,7 +662,20 @@ impl ReplayAgent {
             )
             .into());
         }
-        let head = self.engine.replay_state(s.view.base, u32::MAX, u32::MAX)?;
+        let tf = match &p.timeframe {
+            None => s.view.base,
+            Some(code) => timeframe(code)?,
+        };
+        let anon = s.view.anon.is_some();
+        // A timeframe the base does not build (a lower one too): the engine's words, or one
+        // fixed text when anonymized.
+        let head = self
+            .engine
+            .replay_state(tf, u32::MAX, u32::MAX)
+            .map_err(|e| match anon {
+                true => Fail::Said(TF_REFUSED.into()),
+                false => Fail::Engine(e),
+            })?;
         let active = head.marks.indicators;
         if active.len() + specs.len() > MAX_STATUS_INDICATORS {
             return Err(format!(
@@ -678,25 +692,31 @@ impl ReplayAgent {
         }
         // With newOnly, the bars after the last one the previous status showed.
         let current = i64::from(head.current);
-        let seen = s.seen.load(Ordering::SeqCst);
-        let (shown, omitted) = match p.new_only.unwrap_or(false) && seen >= 0 {
-            true => {
-                let new = usize::try_from(current - seen).unwrap_or(0);
+        let seen = lock_seen(s).get(&tf).copied();
+        let (shown, omitted) = match (p.new_only.unwrap_or(false), seen) {
+            (true, Some((at, forming))) => {
+                let new = usize::try_from(current - at + i64::from(forming)).unwrap_or(0);
                 (new.min(n), new.saturating_sub(n))
             }
-            false => (n, 0),
+            _ => (n, 0),
         };
-        let (st, close) = self.snapshot(s, shown)?;
+        let (st, close) = self.snapshot(tf, shown)?;
         let (scale, qty) = (s.instrument.price_scale, s.instrument.qty_scale);
         let summary = bar_summary(&st.bars, shown, scale, qty, s.view.anon.as_ref());
         let times: Vec<i64> = st.bars.iter().map(|c| c.open_time).collect();
         let mut bars: Vec<Value> = summary.iter().map(|b| json!(b)).collect();
+        // The last bar of a higher timeframe may still be forming.
+        if st.partial
+            && let Some(last) = bars.last_mut()
+        {
+            last["partial"] = true.into();
+        }
         let mut indicators = Vec::new();
         let mut asked: Vec<String> = Vec::new();
         for (meta, params) in resolved {
             let (at, computed) = self
                 .engine
-                .replay_indicator(&meta.id, params, times.len(), s.view.anon)
+                .replay_indicator_at(tf, &meta.id, params, times.len(), s.view.anon)
                 .await?;
             aligned(&meta.id, &at, &times, &computed)?;
             let (entry, values) = s.view.indicator(&meta, &times, computed);
@@ -722,7 +742,7 @@ impl ReplayAgent {
                 .collect();
             let (at, computed) = self
                 .engine
-                .replay_indicator(&i.module, params, times.len(), s.view.anon)
+                .replay_indicator_at(tf, &i.module, params, times.len(), s.view.anon)
                 .await?;
             aligned(&i.module, &at, &times, &computed)?;
             let meta = self.meta(&i.module).await?;
@@ -759,7 +779,7 @@ impl ReplayAgent {
         if omitted > 0 {
             out["omittedBars"] = omitted.into();
         }
-        Ok((out, current))
+        Ok((out, (tf, current, st.partial)))
     }
 
     /// The meta of an installed module.
@@ -903,13 +923,26 @@ impl ReplayAgent {
 
     async fn end(&self, slot: &mut Option<Session>) -> Answer {
         let s = slot.as_ref().ok_or(NO_SESSION)?;
-        let (st, _) = self.snapshot(s, 0)?;
+        let (st, _) = self.snapshot(s.view.base, 0)?;
         self.engine.agent_end(&s.id).await?;
         self.engine.replay_exit();
         let trades: Vec<Value> = st.trades.iter().map(|t| s.view.trade(t)).collect();
         *slot = None;
         Ok(json!({ "trades": trades, "stats": st.stats }))
     }
+}
+
+/// The last look of a timeframe: the timeframe, the index of its newest bar shown and
+/// whether that bar was still forming.
+type Look = (Timeframe, i64, bool);
+
+/// The refusal of a timeframe that cannot be built from the session's bars, when anonymized.
+const TF_REFUSED: &str = "this timeframe cannot be built from the session's bars";
+
+fn lock_seen(s: &Session) -> std::sync::MutexGuard<'_, HashMap<Timeframe, (i64, bool)>> {
+    s.seen
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// A mark's parameter as the indicator host takes it.
@@ -1009,10 +1042,10 @@ impl ReplayAgent {
     }
 
     #[tool(
-        description = "The session's state, the last revealed bars (lastBars, at most 200), \
-                       up to 5 indicators computed over the revealed bars (on index prices \
-                       when anonymized, so the last digits can differ from the chart), and \
-                       the levels of the pair's lines at the cut.",
+        description = "The session's state, the last revealed bars (lastBars, at most 200) \
+                       with up to 5 indicators' values, your drawings and the pair's lines at \
+                       the cut. Ask for a higher timeframe to see the bigger picture; its last \
+                       bar is still forming.",
         annotations(read_only_hint = true)
     )]
     async fn replay_status(&self, Parameters(p): Parameters<StatusInput>) -> ToolResult {
@@ -1021,14 +1054,14 @@ impl ReplayAgent {
             return Err(NO_SESSION.to_owned());
         };
         let shown = s.shown();
-        let (answer, current) = match self.status(s, p).await {
-            Ok((v, current)) => (Ok(v), Some(current)),
+        let (answer, look) = match self.status(s, p).await {
+            Ok((v, look)) => (Ok(v), Some(look)),
             Err(e) => (Err(e), None),
         };
         let r = Self::reply(Some(&shown), answer);
         // A look counts only once it reached the agent: not after an error, not withheld.
-        if let (Ok(_), Some(current)) = (&r, current) {
-            s.seen.store(current, Ordering::SeqCst);
+        if let (Ok(_), Some((tf, at, forming))) = (&r, look) {
+            lock_seen(s).insert(tf, (at, forming));
         }
         r
     }
