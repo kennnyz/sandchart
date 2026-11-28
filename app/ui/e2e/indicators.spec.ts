@@ -164,7 +164,7 @@ test("a_failed_load_shows_an_error_in_the_dialog_and_retry_works", async ({ page
   await expect(dialog.getByTestId("indicator-load-error")).toContainText("mock: engine starting");
   await dialog.getByRole("button", { name: "Retry" }).click();
   await expect(dialog.getByTestId("indicator-load-error")).toHaveCount(0);
-  await expect(dialog.getByTestId("indicator-option")).toHaveCount(5);
+  await expect(dialog.getByTestId("indicator-option")).toHaveCount(6);
 });
 
 test("modules_that_failed_to_load_and_the_service_error_are_shown", async ({ page }) => {
