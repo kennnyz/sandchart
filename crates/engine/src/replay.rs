@@ -19,12 +19,13 @@ use crate::{Engine, EngineError, PAGE, Shared, blocking, lock};
 use sandchart_core::aggregate::aggregate;
 use sandchart_core::alert::Level;
 use sandchart_core::replay::{
-    Command, ExitReason, MAX_CANDLES, ReplayFile, Simulation, Stats, Trade, check_candles,
-    revealed, simulate,
+    Command, ExitReason, MAX_CANDLES, ReplayFile, Simulation, Stats, Trade, candle_hash,
+    check_candles, revealed, simulate,
 };
 use sandchart_core::{Candle, Instrument, InstrumentId, JS_SAFE_MAX, Timeframe};
 use sandchart_data::Provider;
 use sandchart_indicators::{MarkerShape, ParamValue, SeriesData};
+use sandchart_store::AgentSessionRow;
 
 /// Base candles shown before the start, for context.
 pub const REPLAY_CONTEXT: usize = 500;
@@ -459,6 +460,32 @@ impl Session {
     }
 }
 
+impl Session {
+    /// The row of this session for the agent table; the writer sets `updated_at`.
+    pub(crate) fn agent_row(
+        &self,
+        id: &str,
+        anonymize: bool,
+        allow_short: bool,
+    ) -> AgentSessionRow {
+        AgentSessionRow {
+            id: id.to_owned(),
+            instrument: self.instrument.id.clone(),
+            price_scale: u32::from(self.instrument.price_scale),
+            base: self.base,
+            start: self.start,
+            cut: self.cut,
+            caught_up_at: self.caught_up_at,
+            anonymize,
+            allow_short,
+            commands: self.commands.clone(),
+            candle_hash: candle_hash(revealed(self.base, &self.candles, self.cut)),
+            active: true,
+            updated_at: 0,
+        }
+    }
+}
+
 impl Shared {
     fn session(&self) -> MutexGuard<'_, Option<Session>> {
         self.replay.lock().unwrap_or_else(PoisonError::into_inner)
@@ -517,7 +544,7 @@ struct Snapshot {
 }
 
 impl Engine {
-    fn with_session<T>(
+    pub(crate) fn with_session<T>(
         &self,
         f: impl FnOnce(&mut Session) -> Result<T, EngineError>,
     ) -> Result<T, EngineError> {

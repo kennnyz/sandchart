@@ -7,6 +7,7 @@
 //! * [`Engine::replay_start`] and the other `replay_*` methods run one replay session.
 //! * [`Engine::set_alert`] and [`Engine::run_alerts`] keep price and line alerts.
 
+mod agent;
 mod alerts;
 mod chart;
 mod csv_import;
@@ -33,6 +34,7 @@ pub use indicators::{
 };
 pub use live::{ConnectionState, LiveEvent, LiveHandle};
 pub use replay::{MAX_STEP_UNTIL, REPLAY_CONTEXT, ReplayState, StepOutcome, Stopped, Until};
+pub use sandchart_store::AgentSessionRow;
 
 /// Candles per provider request and per chart page.
 pub(crate) const PAGE: u16 = 1000;
@@ -111,6 +113,8 @@ pub struct Engine {
     /// may be one that was still forming when it was stored, so a load of the newest page
     /// always asks the provider (one request).
     refresh_newest: bool,
+    /// The last `updated_at` written per agent session id, so the next is strictly greater.
+    agent_updates: Mutex<HashMap<String, i64>>,
 }
 
 /// Locks the store; a poisoned lock is safe to reuse because every store write is a transaction.
@@ -273,6 +277,7 @@ impl Engine {
             clock,
             indicators,
             refresh_newest: !housekeeping,
+            agent_updates: Mutex::default(),
         })
     }
 
