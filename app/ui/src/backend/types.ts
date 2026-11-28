@@ -315,6 +315,40 @@ export interface ReplayState {
   tradesFrom: number;
   trades: ReplayTrade[];
   stats: ReplayStats;
+  /** A hash of the session's marks at the cut (a decimal string: a u64): read `replayMarks` only when it changed. */
+  marksVersion: string;
+}
+
+// Session marks (dto.rs, sandchart_core::marks; the agent marks plan). What a session's marks leave
+// on the chart at its cut; prices are ticks, times ms.
+/** A drawing's shape: a level, a trend line or a zone between two anchors (open times of revealed base bars). */
+export type MarkShape =
+  | { shape: "level"; p: number }
+  | { shape: "trend"; a: Anchor; b: Anchor; extendRight: boolean }
+  | { shape: "zone"; a: Anchor; b: Anchor; extendRight: boolean };
+/** An active drawing; `since` is the cut it was made at. */
+export interface MarkDrawing {
+  id: string;
+  shape: MarkShape;
+  label: string | null;
+  since: number;
+}
+/** A note, made at the cut `time` (the close of its bar). */
+export interface MarkNote {
+  time: number;
+  text: string;
+}
+/** An active indicator; `params` as `[name, value]`, a value plain (an integer and a float both read as numbers). */
+export interface MarkIndicator {
+  id: string;
+  module: string;
+  params: [string, number | boolean | string][];
+  since: number;
+}
+export interface MarksView {
+  drawings: MarkDrawing[];
+  notes: MarkNote[];
+  indicators: MarkIndicator[];
 }
 
 // Agent sessions (dto.rs; ADR 0009). An AI agent replays through the MCP server; the app follows its
@@ -459,6 +493,10 @@ export interface Backend {
   /** Checks a `.replay` file and opens it as the session; resolves to the state with every revealed bar. */
   replayOpen(bytes: Uint8Array): Promise<ReplayState>;
   replayExit(): Promise<void>;
+  /** What the session's marks leave on the chart at its cut; `tf` is the chart's timeframe. */
+  replayMarks(tf: TimeframeCode): Promise<MarksView>;
+  /** The indicators the session's marks switched on, over its revealed bars of `tf` from `fromTime` on; the instance is the mark id. */
+  replayMarkIndicators(tf: TimeframeCode, fromTime: number): Promise<IndicatorResult[]>;
   /** The agents' replay sessions, the active ones first. */
   agentSessions(): Promise<AgentSession[]>;
   /**

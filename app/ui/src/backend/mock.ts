@@ -26,6 +26,7 @@ import {
   type SeriesData,
   type SeriesSpec,
   type Problem,
+  type MarkShape,
   type Side,
   type TimeframeCode,
   type UpdateInfo,
@@ -46,6 +47,9 @@ import {
   mockSplit,
   mockViewError,
   mockWriteReplay,
+  mockMarksVersion,
+  mockMarksView,
+  type MockMark,
 } from "./mockReplay";
 
 const PAGE = 1000;
@@ -53,6 +57,8 @@ const PAGE = 1000;
 const REPLAY_CONTEXT = 500;
 /** Most candles of context a re-base to a lower timeframe keeps, as `REBASE_CONTEXT` in the engine. */
 const REBASE_CONTEXT = 5_000;
+/** How long a paced follow holds on a note's bar, as `FOLLOW_NOTE_DWELL` in the engine. */
+const MOCK_NOTE_DWELL_MS = 2_000;
 const DAY_MS = 86_400_000;
 const MINUTE = 60_000;
 const STEP_MS: Record<TimeframeCode, number> = {
@@ -629,6 +635,15 @@ export interface MockAgentControl {
   corrupt(): void;
   /** No update for a minute: `stale`. */
   stale(): void;
+  /** Draws a level, trend line or zone at the agent's cut; returns its id (`d1`, …). */
+  draw(shape: MarkShape, label?: string): string;
+  /** Removes an active drawing. */
+  erase(id: string): void;
+  /** A note at the agent's cut. */
+  note(text: string): void;
+  /** Switches a module on at the agent's cut; returns its id (`i1`, …). Params as `[name, value]`, defaults when left out. */
+  indicatorOn(module: string, params?: [string, number | boolean | string][]): string;
+  indicatorOff(id: string): void;
 }
 
 /** A replay session over base candles: the mock's (made as they are revealed) or a file's (ADR 0008). */
@@ -653,6 +668,8 @@ interface MockSession {
   caughtUpAt: number | null;
   /** Follows the agent session with this id: read-only, moved by the mock's follow loop. */
   follows?: string;
+  /** The session's marks, in order (a followed one: the agent's up to the shown cut). */
+  marks: MockMark[];
 }
 
 /** TEST-ONLY: an agent's session as its row holds it. */
@@ -666,6 +683,7 @@ interface MockAgent {
   /** Index of the agent's last revealed base candle. */
   current: number;
   commands: ReplayCommand[];
+  marks: MockMark[];
   active: boolean;
   updatedAt: number;
   /** The newest row cannot be shown, until the next step. */
@@ -995,6 +1013,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
       tradesFrom: tfrom,
       trades: trades.slice(tfrom),
       stats,
+      marksVersion: mockMarksVersion(mockMarksView(s.marks, cut)),
     };
   }
 
@@ -1066,8 +1085,10 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     s.current = at;
     const cut = cutOf(s);
     const commands = a.commands.filter((c) => c.time <= cut);
-    const changed = moved || commands.length !== s.commands.length;
+    const marks = a.marks.filter((m) => m.time <= cut);
+    const changed = moved || commands.length !== s.commands.length || marks.length !== s.marks.length;
     s.commands = commands;
+    s.marks = marks;
     return changed;
   }
 
@@ -1083,10 +1104,16 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     }
     showAt(s, a, s.current + 1);
     emitAgent({ kind: "changed" });
-    followTimer = setTimeout(() => {
-      followTimer = null;
-      pace();
-    }, 1000 / followSpeed);
+    // As the engine's FOLLOW_NOTE_DWELL: a bar with a note stays 2 s in all.
+    const cut = cutOf(s);
+    const note = a.marks.some((m) => m.kind === "note" && m.time === cut);
+    followTimer = setTimeout(
+      () => {
+        followTimer = null;
+        pace();
+      },
+      note ? MOCK_NOTE_DWELL_MS : 1000 / followSpeed,
+    );
   }
 
   /** The shown cut reached the agent's: a `stale` held back until then is sent. */
@@ -1124,6 +1151,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
         start: mockCloseTime(base, timeOf(i)),
         current: i - ctx,
         commands: [],
+        marks: [],
         active: true,
         updatedAt: 0,
         bad: false,
@@ -1169,7 +1197,47 @@ export function createMockBackend(opts: MockOptions): MockBackend {
       if (session && session.current < a.current) staleWhenCaughtUp = true;
       else emitAgent({ kind: "stale" });
     },
+    draw(shape, label) {
+      const id = nextMarkId("draw", "d");
+      agentMark({ kind: "draw", time: 0, id, shape, ...(label === undefined ? {} : { label }) });
+      return id;
+    },
+    erase(id) {
+      agentMark({ kind: "erase", time: 0, id });
+    },
+    note(text) {
+      agentMark({ kind: "note", time: 0, text });
+    },
+    indicatorOn(module, params) {
+      const id = nextMarkId("indicator_on", "i");
+      const meta = MOCK_BUILTINS.find((b) => b.meta.id === module)?.meta;
+      if (!meta) throw new Error(`no indicator ${module}`);
+      const plain = (v: ParamValue) => ("int" in v ? v.int : "float" in v ? v.float : "boolean" in v ? v.boolean : v.choice);
+      agentMark({ kind: "indicator_on", time: 0, id, module, params: params ?? meta.params.map((p) => [p.id, plain(p.default)]) });
+      return id;
+    },
+    indicatorOff(id) {
+      agentMark({ kind: "indicator_off", time: 0, id });
+    },
   };
+
+  /** The next id of a kind, as `marks::next_id`: how many were ever made, plus one. */
+  function nextMarkId(kind: "draw" | "indicator_on", prefix: string): string {
+    return `${prefix}${lastAgentOrThrow().marks.filter((m) => m.kind === kind).length + 1}`;
+  }
+
+  /** Appends a mark at the agent's cut (TEST-ONLY: only the id rules are checked). */
+  function agentMark(m: MockMark): void {
+    const a = lastAgentOrThrow();
+    const at = { ...m, time: agentCut(a) } as MockMark;
+    if (at.kind === "erase" || at.kind === "indicator_off") {
+      const v = mockMarksView(a.marks, at.time);
+      const known = at.kind === "erase" ? v.drawings.some((d) => d.id === at.id) : v.indicators.some((i) => i.id === at.id);
+      if (!known) throw new Error(`no active ${at.kind === "erase" ? "drawing" : "indicator"} ${at.id}`);
+    }
+    a.marks = [...a.marks, at];
+    agentChanged(a);
+  }
 
   function lastAgentOrThrow(): MockAgent {
     if (!lastAgent) throw new Error("no mock agent session: call agent.begin() first");
@@ -1304,6 +1372,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
         live: false,
         caughtUpAt: null,
         follows: a.id,
+        marks: [...a.marks],
       };
       session = s;
       // As the engine's follow_started: 5 bars a second.
@@ -1367,6 +1436,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
         commands: [],
         live: true,
         caughtUpAt: null,
+        marks: [],
       };
       catchUp(s);
       session = s;
@@ -1419,6 +1489,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
         cut: cutOf(s),
         commands: s.commands,
         caughtUpAt: s.caughtUpAt,
+        marks: s.marks.filter((m) => m.time <= cutOf(s)),
       });
       return `${s.instrument.id.symbol}-${s.base}.replay`;
     },
@@ -1443,6 +1514,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
         commands: f.commands,
         live: false,
         caughtUpAt: f.caughtUpAt,
+        marks: f.marks ?? [],
       };
       session = s;
       return replayStateOf(s, f.base, 0, 0);
@@ -1673,5 +1745,37 @@ export function createMockBackend(opts: MockOptions): MockBackend {
       const bars = replayed ? toPriceBars(replayed.candles.slice(-BAR_CAP), replayed.scale) : priceBars(id.symbol, tf);
       return visible.map((i) => computeInstance(i, bars, fromTime));
     },
+
+    async replayMarks(tf) {
+      await delay();
+      const s = openSession();
+      const bad = mockViewError(s.base, tf);
+      if (bad) throw problem(bad);
+      return structuredClone(mockMarksView(s.marks, cutOf(s)));
+    },
+
+    async replayMarkIndicators(tf, fromTime) {
+      await delay();
+      const s = openSession();
+      const active = mockMarksView(s.marks, cutOf(s)).indicators;
+      if (active.length === 0) return [];
+      const replayed = replayBars(s.instrument.id, tf);
+      const candles = replayed ? replayed.candles : reveal(s).slice(0, s.current + 1);
+      const bars = toPriceBars(candles.slice(-BAR_CAP), s.instrument.priceScale);
+      return active.map((ind) => {
+        const meta = infos().find((i) => i.meta.id === ind.module)?.meta;
+        const params = ind.params.map(([name, v]): [string, ParamValue] => [name, markParam(meta, name, v)]);
+        return computeInstance({ instance: ind.id, moduleId: ind.module, params, colors: {}, hidden: false }, bars, fromTime);
+      });
+    },
   };
+}
+
+/** A mark's plain parameter as the indicator host takes it, by the module's spec. */
+function markParam(meta: IndicatorMeta | undefined, name: string, v: number | boolean | string): ParamValue {
+  const kind = meta?.params.find((p) => p.id === name)?.kind;
+  if (typeof v === "boolean") return { boolean: v };
+  if (typeof v === "string") return { choice: v };
+  if (kind && typeof kind === "object" && "float" in kind) return { float: v };
+  return Number.isInteger(v) ? { int: v } : { float: v };
 }

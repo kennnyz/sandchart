@@ -548,3 +548,40 @@ describe("mock alerts", () => {
     });
   });
 });
+
+describe("mock agent marks (TEST-ONLY mirror of the engine)", () => {
+  it("shows the marks up to the cut, versions them, and keeps them in a version 3 file", async () => {
+    const b = createMockBackend({ candles: 2000 });
+    const id = b.agent.begin({ back: 50 });
+    const d1 = b.agent.draw({ shape: "level", p: 9_000 }, "support");
+    const i1 = b.agent.indicatorOn("builtin.bollinger");
+    b.agent.step(2);
+    b.agent.note("long at the support");
+    expect([d1, i1]).toEqual(["d1", "i1"]);
+    await b.replayFollow(id);
+    await b.replayFollowSpeed(null);
+    const v = await b.replayMarks("1h");
+    expect(v.drawings).toMatchObject([{ id: "d1", shape: { shape: "level", p: 9_000 }, label: "support" }]);
+    expect(v.notes.map((n) => n.text)).toEqual(["long at the support"]);
+    expect(v.indicators.map((i) => [i.id, i.module])).toEqual([["i1", "builtin.bollinger"]]);
+    const ind = await b.replayMarkIndicators("1h", 0);
+    expect(ind.map((r) => [r.instance, "ok" in r.result])).toEqual([["i1", true]]);
+
+    // A step without marks keeps the version; a mark changes it.
+    const v1 = (await b.replayState("1h", 0, 0)).marksVersion;
+    b.agent.step(1);
+    expect((await b.replayState("1h", 0, 0)).marksVersion).toBe(v1);
+    b.agent.erase(d1);
+    expect((await b.replayState("1h", 0, 0)).marksVersion).not.toBe(v1);
+    expect((await b.replayMarks("1h")).drawings).toEqual([]);
+    expect(() => b.agent.erase(d1)).toThrow("no active drawing d1");
+
+    await b.replaySave();
+    const text = b.replayFile()!;
+    expect(text).toContain('"version": 3');
+    expect(text).toContain('"marks": [');
+    await b.replayExit();
+    await b.replayOpen(new TextEncoder().encode(text));
+    expect((await b.replayMarks("1h")).notes.map((n) => n.text)).toEqual(["long at the support"]);
+  });
+});

@@ -189,8 +189,8 @@ describe("mock replay session", () => {
     const opened = await b.replayOpen(new TextEncoder().encode(text));
     expect(opened).toEqual({ ...before, atEnd: true });
     expect(text).toContain(`\n  "base": "1h",\n  "start": ${before.cut - 3 * H},\n  "cut": ${before.cut},\n`);
-    await expect(b.replayOpen(new TextEncoder().encode(text.replace('"version": 2', '"version": 3')))).rejects.toMatchObject({
-      message: "replay file version 3 is not supported (this app reads versions 1 and 2)",
+    await expect(b.replayOpen(new TextEncoder().encode(text.replace('"version": 2', '"version": 4')))).rejects.toMatchObject({
+      message: "replay file version 4 is not supported (this app reads versions 1 to 3)",
     });
   });
 

@@ -23,9 +23,10 @@ use sandchart_indicators::MAX_MODULE_BYTES;
 use crate::dto::{
     AgentSessionDto, AlertDto, AlertInputDto, CandlesDto, DayChangeDto, DrawingDto,
     DrawingInputDto, FollowStatusDto, IndicatorInfoDto, IndicatorListDto, InspectionDto,
-    InstanceDto, InstanceResultDto, InstrumentDto, InstrumentIdDto, LiveDto, PositionInputDto,
-    PositionOutcomeDto, ProblemDto, ReplayStateDto, connection_name, to_agent_session_dtos,
-    to_candles_dto, to_day_change_dto, to_live_dto, to_replay_state_dto,
+    InstanceDto, InstanceResultDto, InstrumentDto, InstrumentIdDto, LiveDto, MarksViewDto,
+    PositionInputDto, PositionOutcomeDto, ProblemDto, ReplayStateDto, connection_name,
+    to_agent_session_dtos, to_candles_dto, to_day_change_dto, to_live_dto, to_marks_view_dto,
+    to_replay_state_dto,
 };
 
 /// Most results one search returns.
@@ -437,6 +438,31 @@ pub async fn replay_state(
     let tf = timeframe(&tf)?;
     let st = blocking(&state, move |e| e.replay_state(tf, cursor, trades_from)).await?;
     Ok(to_replay_state_dto(st)?)
+}
+
+/// What the session's marks leave on the chart at its cut (drawings, notes, indicators). The
+/// UI asks only when `marksVersion` of the state changed. `tf` is the chart's timeframe (any
+/// that builds from the base: the view is the same).
+#[tauri::command]
+pub async fn replay_marks(state: State<'_, AppState>, tf: String) -> CmdResult<MarksViewDto> {
+    let tf = timeframe(&tf)?;
+    let st = blocking(&state, move |e| e.replay_state(tf, u32::MAX, u32::MAX)).await?;
+    Ok(to_marks_view_dto(st.marks)?)
+}
+
+/// The indicators the session's marks switched on, over its revealed bars of `tf` from
+/// `from_time` on; the instance is the mark's id.
+#[tauri::command]
+pub async fn replay_mark_indicators(
+    state: State<'_, AppState>,
+    tf: String,
+    from_time: i64,
+) -> CmdResult<Vec<InstanceResultDto>> {
+    let results = state
+        .engine
+        .replay_mark_indicators(timeframe(&tf)?, from_time)
+        .await?;
+    Ok(results.into_iter().map(Into::into).collect())
 }
 
 /// Asks where to save the session with the native save panel and writes the file there.

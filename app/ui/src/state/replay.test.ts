@@ -908,7 +908,7 @@ describe("refused replay files", () => {
   it("sorts the engine's words into what the user is told", () => {
     expect(replayFileProblem("not a replay file: expected value at line 1 column 1")).toBe("notFile");
     expect(replayFileProblem("not a replay file: missing field `version`")).toBe("notFile");
-    expect(replayFileProblem("replay file version 3 is not supported (this app reads versions 1 and 2)")).toBe("version");
+    expect(replayFileProblem("replay file version 4 is not supported (this app reads versions 1 to 3)")).toBe("version");
     expect(replayFileProblem("the replay file is 40 MiB; the limit is 32 MiB")).toBe("tooLarge");
     expect(replayFileProblem("the candles do not match the file's sha256")).toBe("damaged");
     expect(replayFileProblem("command 2: no open trade to close")).toBe("damaged");

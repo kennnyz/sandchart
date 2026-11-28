@@ -123,6 +123,11 @@ export const tauriBackend: Backend = {
   // A typed array goes as the raw request body: up to 32 MiB without a JSON array of numbers.
   replayOpen: (bytes) => invoke("replay_open", bytes),
   replayExit: () => invoke("replay_exit"),
+  replayMarks: (tf) => invoke("replay_marks", { tf }),
+  async replayMarkIndicators(tf, fromTime) {
+    const wire = await invoke<WireResult[]>("replay_mark_indicators", { tf, fromTime });
+    return wire.map(fromWire);
+  },
   agentSessions: () => invoke("agent_sessions"),
   replayFollow: (id) => invoke("replay_follow", { id }),
   replayUnfollow: () => invoke("replay_unfollow"),

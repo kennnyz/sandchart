@@ -3,11 +3,12 @@
 // answer, and mockReplay.test.ts checks it against the same fixture as Rust
 // (crates/core/tests/fixtures/replay.json). See ADR 0008.
 import { mockResolve } from "./mock";
-import type { Instrument, ReplayCommand, ReplayStats, ReplayTrade, Side, TimeframeCode } from "./types";
+import type { Instrument, MarkShape, MarksView, ReplayCommand, ReplayStats, ReplayTrade, Side, TimeframeCode } from "./types";
 import { TIMEFRAME_CODES } from "./types";
 import { bucketStart as mockBucketStart, buildsFrom as mockBuildsFrom, closeTime as mockCloseTime, FIXED_MS } from "../timeframes";
 
-export const MOCK_REPLAY_VERSION = 2;
+/** The newest file version: 3 when it has marks, else 2 (as Rust writes it). */
+export const MOCK_REPLAY_VERSION = 3;
 export const MOCK_MAX_REPLAY_CANDLES = 200_000;
 export const MOCK_MAX_REPLAY_COMMANDS = 10_000;
 export const MOCK_MAX_REPLAY_BYTES = 32 * 1024 * 1024;
@@ -303,6 +304,35 @@ export async function mockCandleHash(candles: MockCandle[]): Promise<string> {
   return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** A session mark as the file and Rust's `Mark` JSON write it (`marks.rs`). */
+export type MockMark =
+  | { kind: "draw"; time: number; id: string; shape: MarkShape; label?: string | null }
+  | { kind: "erase"; time: number; id: string }
+  | { kind: "note"; time: number; text: string }
+  | { kind: "indicator_on"; time: number; id: string; module: string; params: [string, number | boolean | string][] }
+  | { kind: "indicator_off"; time: number; id: string };
+
+/** `marks::view` from Rust: the marks with `time <= cut`, applied in order. */
+export function mockMarksView(marks: readonly MockMark[], cut: number): MarksView {
+  const v: MarksView = { drawings: [], notes: [], indicators: [] };
+  for (const m of marks) {
+    if (m.time > cut) break;
+    if (m.kind === "draw") v.drawings.push({ id: m.id, shape: m.shape, label: m.label ?? null, since: m.time });
+    else if (m.kind === "erase") v.drawings = v.drawings.filter((d) => d.id !== m.id);
+    else if (m.kind === "note") v.notes.push({ time: m.time, text: m.text });
+    else if (m.kind === "indicator_on") v.indicators.push({ id: m.id, module: m.module, params: m.params, since: m.time });
+    else v.indicators = v.indicators.filter((i) => i.id !== m.id);
+  }
+  return v;
+}
+
+/** A version of the view that changes when it does (Rust hashes the JSON; any change of text will do here). */
+export function mockMarksVersion(v: MarksView): string {
+  let h = 0n;
+  for (const ch of JSON.stringify(v)) h = (h * 131n + BigInt(ch.codePointAt(0)!)) % 18446744073709551557n;
+  return h.toString();
+}
+
 export interface MockReplayFile {
   instrument: Instrument;
   /** The step resolution, the timeframe of `candles`. */
@@ -315,6 +345,8 @@ export interface MockReplayFile {
   commands: ReplayCommand[];
   /** The cut at which the replay caught up with real time, or null. */
   caughtUpAt: number | null;
+  /** The session's marks (a version 3 file), in order. */
+  marks?: MockMark[];
 }
 
 /** `ReplayFile::simulate` from Rust: checks the catch-up time, simulates, ends the backtest there. */
@@ -327,17 +359,20 @@ export function mockSimulateFile(f: MockReplayFile) {
   return f.caughtUpAt === null ? sim : mockAtRealTime(sim);
 }
 
-/** The file text in Rust's layout (always version 2): one command and one candle per line. */
+/** The file text in Rust's layout (version 3 with marks, else 2): one command, mark and candle per line. */
 export async function mockWriteReplay(f: MockReplayFile): Promise<string> {
   const i = f.instrument;
   const instrument = { source: i.id.source, symbol: i.id.symbol, base: i.base, quote: i.quote, priceScale: i.priceScale, qtyScale: i.qtyScale };
   const lines = (items: string[]) => (items.length === 0 ? "[]" : `[\n    ${items.join(",\n    ")}\n  ]`);
   const commands = lines(f.commands.map((c) => JSON.stringify(c)));
   const candles = lines(f.candles.map((c) => `[${c.time}, ${c.open}, ${c.high}, ${c.low}, ${c.close}, ${c.volume}]`));
+  const marks = f.marks ?? [];
+  const version = marks.length > 0 ? MOCK_REPLAY_VERSION : 2;
+  const marksLine = marks.length > 0 ? `  "marks": ${lines(marks.map((m) => JSON.stringify(m)))},\n` : "";
   return (
-    `{\n  "version": ${MOCK_REPLAY_VERSION},\n  "instrument": ${JSON.stringify(instrument)},\n  "base": ${JSON.stringify(f.base)},\n` +
+    `{\n  "version": ${version},\n  "instrument": ${JSON.stringify(instrument)},\n  "base": ${JSON.stringify(f.base)},\n` +
     `  "start": ${f.start},\n  "cut": ${f.cut},\n${f.caughtUpAt === null ? "" : `  "caughtUpAt": ${f.caughtUpAt},\n`}  "sha256": "${await mockCandleHash(f.candles)}",\n` +
-    `  "commands": ${commands},\n  "candles": ${candles}\n}\n`
+    `  "commands": ${commands},\n${marksLine}  "candles": ${candles}\n}\n`
   );
 }
 
@@ -345,6 +380,7 @@ export async function mockWriteReplay(f: MockReplayFile): Promise<string> {
 const SHAPES = {
   1: { file: ["version", "instrument", "timeframe", "start", "current", "sha256", "commands", "candles"], may: [], at: "bar" },
   2: { file: ["version", "instrument", "base", "start", "cut", "sha256", "commands", "candles"], may: ["caughtUpAt"], at: "time" },
+  3: { file: ["version", "instrument", "base", "start", "cut", "sha256", "commands", "candles"], may: ["caughtUpAt", "marks"], at: "time" },
 } as const;
 const INSTRUMENT_FIELDS = ["source", "symbol", "base", "quote", "priceScale", "qtyScale"];
 
@@ -377,7 +413,7 @@ function str(v: unknown): string {
 }
 
 /** The shape serde checks in Rust's `Body` (or `BodyV1`), `FileInstrument` and `Command`. */
-function checkShape(raw: Record<string, unknown>, version: 1 | 2): void {
+function checkShape(raw: Record<string, unknown>, version: 1 | 2 | 3): void {
   const shape = SHAPES[version];
   fields(raw, shape.file, shape.may);
   if (raw.caughtUpAt !== undefined && raw.caughtUpAt !== null) int(raw.caughtUpAt);
@@ -451,9 +487,10 @@ export async function mockReadReplay(bytes: Uint8Array): Promise<MockReplayFile>
   // As serde reads the version first: missing, or not a whole number, it is no replay file at all.
   if (version === undefined) throw new Error("not a replay file: missing field `version`");
   if (!Number.isInteger(version) || (version as number) < 0) throw new Error(`not a replay file: invalid type for \`version\`: ${JSON.stringify(version)}`);
-  if (version !== 1 && version !== MOCK_REPLAY_VERSION) {
-    throw new Error(`replay file version ${String(version)} is not supported (this app reads versions 1 and ${MOCK_REPLAY_VERSION})`);
+  if (version !== 1 && version !== 2 && version !== MOCK_REPLAY_VERSION) {
+    throw new Error(`replay file version ${String(version)} is not supported (this app reads versions 1 to ${MOCK_REPLAY_VERSION})`);
   }
+  if (raw.marks !== undefined && raw.marks !== null && !Array.isArray(raw.marks)) throw new Error("not a replay file: invalid type: expected a sequence");
   try {
     checkShape(raw, version);
   } catch (e) {
@@ -510,6 +547,8 @@ export async function mockReadReplay(bytes: Uint8Array): Promise<MockReplayFile>
     candles,
     ...session,
     caughtUpAt,
+    // TEST-ONLY: the marks are taken as written (Rust checks each against the limits and the candles).
+    marks: version === 3 ? ((raw.marks as MockMark[] | null | undefined) ?? []) : [],
   };
   mockSimulateFile(file);
   return file;

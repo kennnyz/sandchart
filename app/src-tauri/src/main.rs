@@ -163,6 +163,8 @@ fn main() {
             commands::replay_save,
             commands::replay_open,
             commands::replay_exit,
+            commands::replay_marks,
+            commands::replay_mark_indicators,
             commands::agent_sessions,
             commands::replay_follow,
             commands::replay_unfollow,

@@ -2,6 +2,7 @@
 //! so a 200 000-candle history is six flat arrays, not 200 000 objects.
 
 use sandchart_core::alert::{Alert, AlertKind, Direction};
+use sandchart_core::marks::{MarksView, Shape};
 use sandchart_core::replay::{Stats, Trade};
 use sandchart_core::{
     Candle, Drawing, DrawingBody, Instrument, InstrumentId, JS_SAFE_MAX, Outcome, PositionBody,
@@ -654,6 +655,9 @@ pub struct ReplayStateDto {
     pub trades_from: u32,
     pub trades: Vec<Trade>,
     pub stats: Stats,
+    /// [`ReplayState::marks_version`] as a decimal string (a u64 does not fit a JS number):
+    /// the UI reads the marks with `replay_marks` only when it changed.
+    pub marks_version: String,
 }
 
 pub fn to_replay_state_dto(s: ReplayState) -> Result<ReplayStateDto, DtoError> {
@@ -695,7 +699,39 @@ pub fn to_replay_state_dto(s: ReplayState) -> Result<ReplayStateDto, DtoError> {
         trades_from: s.trades_from,
         trades: s.trades,
         stats: s.stats,
+        marks_version: s.marks_version.to_string(),
     })
+}
+
+/// What a session's marks leave on the chart at its cut ([`MarksView`]), as the core writes it:
+/// drawings `{id, shape, label, since}` (a shape tagged by `shape`, anchors `{t, p}`), notes
+/// `{time, text}` and indicators `{id, module, params, since}` (params as `[name, value]`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct MarksViewDto(MarksView);
+
+/// The view with every time and tick checked for the UI.
+pub fn to_marks_view_dto(v: MarksView) -> Result<MarksViewDto, DtoError> {
+    for d in &v.drawings {
+        safe(d.since)?;
+        match d.shape {
+            Shape::Level { p } => {
+                safe(p)?;
+            }
+            Shape::Trend { a, b, .. } | Shape::Zone { a, b, .. } => {
+                for x in [a.t, a.p, b.t, b.p] {
+                    safe(x)?;
+                }
+            }
+        }
+    }
+    for n in &v.notes {
+        safe(n.time)?;
+    }
+    for i in &v.indicators {
+        safe(i.since)?;
+    }
+    Ok(MarksViewDto(v))
 }
 
 /// An agent's replay session the app can follow (ADR 0009), without its commands.
@@ -1229,7 +1265,7 @@ mod tests {
             trades: simulation.trades,
             stats: simulation.stats,
             marks: Default::default(),
-            marks_version: 0,
+            marks_version: u64::MAX,
         };
         let json = serde_json::to_value(to_replay_state_dto(state).unwrap()).unwrap();
         assert_eq!(
@@ -1259,9 +1295,95 @@ mod tests {
                     "count": 0, "wins": 0, "losses": 0, "winRate": 0.0, "totalR": 0.0,
                     "averageR": 0.0, "profitFactor": null,
                     "maxDrawdownR": 0.0, "longestLosingStreak": 0
-                }
+                },
+                "marksVersion": "18446744073709551615"
             })
         );
+    }
+
+    fn marks_view() -> MarksView {
+        use sandchart_core::Anchor;
+        use sandchart_core::marks::{Mark, MarkBody, ParamValue, view};
+        let at = |t| Anchor { t, p: 120 };
+        let marks = vec![
+            Mark {
+                time: 3_600_000,
+                body: MarkBody::Draw {
+                    id: "d1".into(),
+                    shape: Shape::Level { p: 95 },
+                    label: Some("support".into()),
+                },
+            },
+            Mark {
+                time: 7_200_000,
+                body: MarkBody::Draw {
+                    id: "d2".into(),
+                    shape: Shape::Zone {
+                        a: at(0),
+                        b: Anchor {
+                            t: 3_600_000,
+                            p: 130,
+                        },
+                        extend_right: true,
+                    },
+                    label: None,
+                },
+            },
+            Mark {
+                time: 7_200_000,
+                body: MarkBody::Note {
+                    text: "long at the support".into(),
+                },
+            },
+            Mark {
+                time: 7_200_000,
+                body: MarkBody::IndicatorOn {
+                    id: "i1".into(),
+                    module: "builtin.bollinger".into(),
+                    params: vec![
+                        ("period".into(), ParamValue::Int(20)),
+                        ("k".into(), ParamValue::Float(2.0)),
+                    ],
+                },
+            },
+        ];
+        view(&marks, 7_200_000)
+    }
+
+    #[test]
+    fn marks_view_json_matches_the_ui_types() {
+        let json = serde_json::to_value(to_marks_view_dto(marks_view()).unwrap()).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "drawings": [
+                    { "id": "d1", "shape": { "shape": "level", "p": 95 }, "label": "support", "since": 3_600_000 },
+                    {
+                        "id": "d2",
+                        "shape": {
+                            "shape": "zone", "a": { "t": 0, "p": 120 }, "b": { "t": 3_600_000, "p": 130 },
+                            "extendRight": true
+                        },
+                        "label": null, "since": 7_200_000
+                    }
+                ],
+                "notes": [{ "time": 7_200_000, "text": "long at the support" }],
+                "indicators": [{
+                    "id": "i1", "module": "builtin.bollinger",
+                    "params": [["period", 20], ["k", 2.0]], "since": 7_200_000
+                }]
+            })
+        );
+    }
+
+    #[test]
+    fn marks_with_unsafe_ticks_are_refused() {
+        let mut v = marks_view();
+        v.drawings[0].shape = Shape::Level { p: JS_SAFE_MAX + 1 };
+        assert_eq!(to_marks_view_dto(v).unwrap_err(), DtoError::UnsafeTicks);
+        let mut v = marks_view();
+        v.notes[0].time = -JS_SAFE_MAX - 1;
+        assert_eq!(to_marks_view_dto(v).unwrap_err(), DtoError::UnsafeTicks);
     }
 
     fn agent_row(id: &str, active: bool, updated_at: i64) -> AgentSessionRow {
