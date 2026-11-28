@@ -74,12 +74,25 @@ fn raw_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawRow> {
 
 /// A row this version cannot read is left out and logged, as with alerts.
 fn decode(raw: RawRow) -> Option<AgentSessionRow> {
-    let (id, source, symbol, price_scale, base, start, cut, caught_up_at, anonymize) = (
-        raw.0, raw.1, raw.2, raw.3, raw.4, raw.5, raw.6, raw.7, raw.8,
-    );
+    let (
+        id,
+        source,
+        symbol,
+        price_scale,
+        base,
+        start,
+        cut,
+        caught_up_at,
+        anonymize,
+        allow_short,
+        commands,
+        candle_hash,
+        active,
+        updated_at,
+    ) = raw;
     let decoded = (
         Timeframe::from_code(&base),
-        serde_json::from_str::<Vec<Command>>(&raw.10),
+        serde_json::from_str::<Vec<Command>>(&commands),
     );
     let (Some(base), Ok(commands)) = decoded else {
         eprintln!("agent session {id} cannot be read");
@@ -94,11 +107,11 @@ fn decode(raw: RawRow) -> Option<AgentSessionRow> {
         cut,
         caught_up_at,
         anonymize,
-        allow_short: raw.9,
+        allow_short,
         commands,
-        candle_hash: raw.11,
-        active: raw.12,
-        updated_at: raw.13,
+        candle_hash,
+        active,
+        updated_at,
     })
 }
 
