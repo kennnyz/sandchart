@@ -1076,17 +1076,9 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     const s = session;
     const a = s?.follows ? agents.get(s.follows) : undefined;
     if (!s || !a || a.bad || followTimer !== null) return;
-    if (s.current >= a.current) {
+    if (s.current >= a.current || followSpeed === null) {
       if (showAt(s, a, a.current)) emitAgent({ kind: "changed" });
-      if (staleWhenCaughtUp) {
-        staleWhenCaughtUp = false;
-        emitAgent({ kind: "stale" });
-      }
-      return;
-    }
-    if (followSpeed === null) {
-      showAt(s, a, a.current);
-      emitAgent({ kind: "changed" });
+      sendHeldStale();
       return;
     }
     showAt(s, a, s.current + 1);
@@ -1095,6 +1087,13 @@ export function createMockBackend(opts: MockOptions): MockBackend {
       followTimer = null;
       pace();
     }, 1000 / followSpeed);
+  }
+
+  /** The shown cut reached the agent's: a `stale` held back until then is sent. */
+  function sendHeldStale(): void {
+    if (!staleWhenCaughtUp) return;
+    staleWhenCaughtUp = false;
+    emitAgent({ kind: "stale" });
   }
 
   function stopPacing(): void {
@@ -1157,7 +1156,11 @@ export function createMockBackend(opts: MockOptions): MockBackend {
       const a = lastAgentOrThrow();
       a.bad = true;
       a.updatedAt++;
-      if (follower(a)) emitAgent({ kind: "failed", message: followFailed().message });
+      if (!follower(a) || !session) return;
+      // As the engine: the last good cut at once, so no paced move clears the banner.
+      stopPacing();
+      if (showAt(session, a, a.current)) emitAgent({ kind: "changed" });
+      emitAgent({ kind: "failed", message: followFailed().message });
     },
     stale() {
       const a = lastAgentOrThrow();

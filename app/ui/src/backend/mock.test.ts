@@ -511,4 +511,40 @@ describe("mock alerts", () => {
       b.setAlert({ id: "more", instrument: id, priceScale: 2, kind: { kind: "price", price: 1 }, direction: "cross" }),
     ).rejects.toMatchObject({ message: expect.stringContaining("at most 100 alerts can be active") });
   });
+
+  describe("follow, as the engine's", () => {
+    async function followed(speed: number | null) {
+      const b = createMockBackend({ candles: 2000 });
+      const events: string[] = [];
+      b.onAgentSession((e) => events.push(e.kind));
+      const id = b.agent.begin({ back: 300 });
+      await b.replayFollow(id);
+      await b.replayFollowSpeed(speed);
+      return { b, events };
+    }
+
+    it("a failed row while behind shows the last good cut at once, then no more moves", async () => {
+      const { b, events } = await followed(1);
+      b.agent.step(10);
+      await vi.waitFor(() => expect(events).toContain("changed"));
+      expect((await b.replayFollowStatus())!.behind).toBeGreaterThan(0);
+      events.length = 0;
+      b.agent.corrupt();
+      expect(events).toEqual(["changed", "failed"]);
+      expect((await b.replayFollowStatus())!.behind).toBe(0);
+      await new Promise((r) => setTimeout(r, 1200));
+      expect(events).toEqual(["changed", "failed"]);
+    });
+
+    it("at Live a stale held while behind is sent when the jump catches up", async () => {
+      const { b, events } = await followed(1);
+      b.agent.step(10);
+      await vi.waitFor(() => expect(events).toContain("changed"));
+      b.agent.stale();
+      expect(events).not.toContain("stale");
+      await b.replayFollowSpeed(null);
+      expect((await b.replayFollowStatus())!.behind).toBe(0);
+      expect(events.at(-1)).toBe("stale");
+    });
+  });
 });
