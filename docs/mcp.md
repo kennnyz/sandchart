@@ -551,7 +551,7 @@ A step also stops when the open trade exits, and at the `bars` cap (default 1, a
 | Bars per `replay_status` | 200 (`lastBars must be 1 to 200, not 201`) |
 | Indicators per `replay_status` | 5 (`at most 5 indicators, not 6`) |
 | Span stored by `replay_begin` | 60 pages of 1000 bars (60 000 bars) from the start to now. A longer one is refused with the earliest start that fits: `a replay stores at most 60000 1h bars from its start to now; the earliest start that fits is <Unix ms>` |
-| Trades | Longs only, unless `replay_begin` was called with `allowShort`: `this session takes longs only; replay_begin with allowShort to allow shorts`. The flag cannot change during a session |
+| Trades | Longs only, unless `replay_begin` was called with `allowShort`: `this session takes longs only; replay_begin with allowShort to allow shorts`. The flag cannot change during a session. In a preset session the text is `this session takes longs only; its owner did not allow shorts` |
 | Replay file | The limits of [Replay](replay.md#limits) |
 
 ### What the agent cannot see, and where that guarantee ends
@@ -576,11 +576,11 @@ sandchart-mcp --replay-agent --pair <source>/<symbol> --base <timeframe> --start
 | --- | --- |
 | `--pair <source>/<symbol>` | The pair, e.g. `binance/BTCUSDT`. |
 | `--base <timeframe>` | The step timeframe, one of `1m 3m 5m 15m 30m 1h 2h 4h 6h 8h 12h 1d 3d 1w 1M`. |
-| `--start <unix ms>` | The open time of a stored closed bar of that timeframe. |
+| `--start <unix ms>` | The open time of a stored closed bar of that timeframe, as plain digits (no sign, no decimals). |
 | `--no-anonymize` | Show the pair, dates and prices to the agent. Without it the session is anonymized. |
-| `--allow-short` | Allow sell trades. Without it the session takes longs only. |
+| `--allow-short` | Allow sell trades. Without it a sell is refused with `this session takes longs only; its owner did not allow shorts`. |
 
-`--pair`, `--base` and `--start` go together, the other two need them, and all five need `--replay-agent`; a wrong combination or value stops the server at start with a message (`a preset session needs --pair, --base and --start together; missing: --start`). With a preset, `replay_begin` takes no arguments (any field is refused, see above), and after `replay_end` another `replay_begin` starts the same session again. In an anonymized preset session, a `replay_begin` that cannot start says only `the preset session cannot start: its pair is unknown`, `... its start is not a stored bar of its timeframe`, `... its span is longer than this server loads` or `... its candles could not be loaded`; the detail goes to the server's stderr.
+`--pair`, `--base` and `--start` go together, the other two need them, and all five need `--replay-agent`; a wrong combination or value stops the server at start with a message (`a preset session needs --pair, --base and --start together; missing: --start`), and so does a flag given twice (`--pair is given twice; give it once`). With a preset, `replay_begin` takes no arguments (any field is refused, see above), and after `replay_end` another `replay_begin` starts the same session again. In an anonymized preset session, a `replay_begin` that cannot start says only `the preset session cannot start: its pair is unknown`, `... its start is not a stored bar of its timeframe`, `... its span is longer than this server loads` or `... its candles could not be loaded` (also when the failure comes after the session started); the detail goes to the server's stderr.
 
 **Simple mode:** `sandchart-mcp --replay-agent` without a preset. The agent chooses the pair, the timeframe and the start in `replay_begin` itself, so it knows them, and anonymizing only hides them from the answers.
 
