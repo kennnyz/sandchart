@@ -109,6 +109,8 @@ pub(crate) enum Source {
         /// The `updated_at` of the last row read, whether it matched or not.
         updated_at: i64,
     },
+    /// A review: the target is the session's own full state when the review began.
+    Review,
 }
 
 impl Follow {
@@ -132,6 +134,7 @@ impl Follow {
     fn ended(&self) -> bool {
         match &self.source {
             Source::Row { active, .. } => !active,
+            Source::Review => true,
         }
     }
 }
@@ -453,6 +456,10 @@ fn no_session() -> EngineError {
     EngineError::Replay("no replay is open".into())
 }
 
+fn reviewing_error() -> EngineError {
+    EngineError::Replay("this replay is being reviewed; leave the review to use it yourself".into())
+}
+
 fn not_watched() -> EngineError {
     EngineError::Replay("this replay is not being watched".into())
 }
@@ -744,6 +751,23 @@ impl Session {
         true
     }
 
+    /// Why the owner cannot step, trade, mark or re-base this session: it is followed or
+    /// reviewed.
+    fn watched(&self) -> Result<(), EngineError> {
+        match self.follows.as_ref().map(|f| &f.source) {
+            Some(Source::Row { .. }) => Err(following_error()),
+            Some(Source::Review) => Err(reviewing_error()),
+            None => Ok(()),
+        }
+    }
+
+    /// No bar is left to step to and none can load, or the backtest ended at real time: the
+    /// owner can no longer move it, so it can be reviewed.
+    fn finished(&self) -> bool {
+        self.caught_up_at.is_some()
+            || (self.revealed_len() == self.candles.len() && !self.wants_more())
+    }
+
     /// Shows the watched session at `cut`, a base close time from the start to the target's
     /// cut, and pauses it. Never past the target, so no candle the hash did not confirm is
     /// shown.
@@ -815,9 +839,7 @@ impl Session {
     /// The mark `body` made now, with its time and, for a drawing or an indicator, its id;
     /// refused as [`Engine::replay_mark`] says.
     fn mark(&self, body: MarkBody) -> Result<marks::Mark, EngineError> {
-        if self.follows.is_some() {
-            return Err(following_error());
-        }
+        self.watched()?;
         if self.caught_up_at.is_some() {
             return Err(caught_up_error("marks"));
         }
@@ -1052,10 +1074,12 @@ impl Engine {
     /// candles cannot be loaded: the state reports why (`newer_error`) and the next step
     /// tries again.
     pub async fn replay_step(&self, n: u32) -> Result<i64, EngineError> {
-        self.with_session(|s| match s.caught_up_at {
-            _ if s.follows.is_some() => Err(following_error()),
-            Some(_) => Err(caught_up_error("steps")),
-            None => Ok(()),
+        self.with_session(|s| {
+            s.watched()?;
+            match s.caught_up_at {
+                Some(_) => Err(caught_up_error("steps")),
+                None => Ok(()),
+            }
         })?;
         // A load that failed at the last step is tried again first, so this step can reveal;
         // failing again, it is not asked twice in one step.
@@ -1106,15 +1130,17 @@ impl Engine {
                 "a step reveals 1 to {MAX_STEP_UNTIL} bars, not {max_bars}"
             )));
         }
-        let (sid, pair, scale, base) = self.with_session(|s| match s.caught_up_at {
-            _ if s.follows.is_some() => Err(following_error()),
-            Some(_) => Err(caught_up_error("steps")),
-            None => Ok((
-                s.id,
-                s.instrument.id.clone(),
-                s.instrument.price_scale,
-                s.base,
-            )),
+        let (sid, pair, scale, base) = self.with_session(|s| {
+            s.watched()?;
+            match s.caught_up_at {
+                Some(_) => Err(caught_up_error("steps")),
+                None => Ok((
+                    s.id,
+                    s.instrument.id.clone(),
+                    s.instrument.price_scale,
+                    s.base,
+                )),
+            }
         })?;
         let check = match until {
             None => Check::Plain,
@@ -1402,9 +1428,7 @@ impl Engine {
     /// stays as it was. Returns the state of `base` with every revealed bar.
     pub async fn replay_set_base(&self, base: Timeframe) -> Result<ReplayState, EngineError> {
         let snap = self.with_session(|s| {
-            if s.follows.is_some() {
-                return Err(following_error());
-            }
+            s.watched()?;
             Ok(Snapshot {
                 id: s.id,
                 version: s.version,
@@ -1592,9 +1616,7 @@ impl Engine {
     /// after the cut.
     pub fn replay_command(&self, cmd: Command) -> Result<(), EngineError> {
         self.with_session(|s| {
-            if s.follows.is_some() {
-                return Err(following_error());
-            }
+            s.watched()?;
             if s.caught_up_at.is_some() {
                 return Err(caught_up_error("commands"));
             }
@@ -1839,6 +1861,37 @@ impl Engine {
         Ok(state)
     }
 
+    /// Puts a finished session (an opened file at its last bar, one that caught up, one left
+    /// by Disconnect) in review: its own full state becomes the target, with no row behind
+    /// it, and the shown cut goes back to its start, paused. Play, pause, seek and step then
+    /// work as on a followed session. Refused for a session the owner can still step, and
+    /// while following or reviewing. Returns the state at the start.
+    pub fn replay_review(&self) -> Result<ReplayState, EngineError> {
+        let state = self.with_session(|s| {
+            s.watched()?;
+            if !s.finished() {
+                return Err(EngineError::Replay(
+                    "a replay you can still step cannot be reviewed; step it to its end first"
+                        .into(),
+                ));
+            }
+            s.follows = Some(Follow {
+                cut: s.cut,
+                commands: s.commands.clone(),
+                marks: s.marks.clone(),
+                caught_up_at: s.caught_up_at,
+                source: Source::Review,
+                paused: true,
+                control: 0,
+            });
+            let start = s.start;
+            s.show(start);
+            s.state(s.base, 0, 0)
+        })?;
+        self.follow_started();
+        Ok(state)
+    }
+
     /// Stops following; the session stays open as an ordinary finished one (so it can be saved).
     ///
     /// It shows the agent's cut of the last row that matched, so a file saved now is the
@@ -1848,6 +1901,17 @@ impl Engine {
     /// then holds what one that never failed would.
     pub fn replay_unfollow(&self) {
         let (mut moved, tail) = match self.shared.session().as_mut() {
+            // Leaving a review restores the full session.
+            Some(s)
+                if s.follows
+                    .as_ref()
+                    .is_some_and(|f| matches!(f.source, Source::Review)) =>
+            {
+                let cut = s.follows.as_ref().map_or(s.cut, |f| f.cut);
+                let moved = s.show(cut);
+                s.follows = None;
+                (moved, None)
+            }
             Some(s) => {
                 let moved = s.follows.as_ref().map(|f| f.cut).is_some_and(|c| s.show(c));
                 let tail = s.follows.take().and_then(|_| {
@@ -1897,6 +1961,7 @@ impl Engine {
         Some(LoopStatus {
             row: match &f.source {
                 Source::Row { id, updated_at, .. } => Some((id.clone(), *updated_at)),
+                Source::Review => None,
             },
             ended: f.ended(),
             behind: s.cut != f.cut,
@@ -1938,7 +2003,7 @@ impl Engine {
         Some(FollowStatus {
             behind: u32::try_from(target.saturating_sub(s.revealed_len())).unwrap_or(u32::MAX),
             paused: f.paused,
-            reviewing: !matches!(f.source, Source::Row { .. }),
+            reviewing: matches!(f.source, Source::Review),
             at_start: s.cut == s.start,
             at_target: s.cut == f.cut,
         })
@@ -2099,10 +2164,13 @@ impl Engine {
         };
         let mut guard = self.shared.session();
         // Only this loop changes a followed session's candles, so they are still `old`.
-        let Some(s) = guard
-            .as_mut()
-            .filter(|s| s.id == sid && s.follows.is_some() && Arc::ptr_eq(&s.candles, &old))
-        else {
+        let Some(s) = guard.as_mut().filter(|s| {
+            s.id == sid
+                && s.follows
+                    .as_ref()
+                    .is_some_and(|f| matches!(f.source, Source::Row { .. }))
+                && Arc::ptr_eq(&s.candles, &old)
+        }) else {
             return Ok(false);
         };
         if let Some(failed) = failed {

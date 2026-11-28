@@ -396,3 +396,163 @@ async fn mark_indicators_at_a_seeked_cut_use_bars_up_to_it_only() {
         values(&full)
     );
 }
+
+const REVIEWING: &str = "this replay is being reviewed; leave the review to use it yourself";
+
+/// The follower's state at every shown cut from `start` to the target, by bar, played at
+/// 10 bars a second from the start.
+async fn record(
+    t: &Setup,
+    rx: &mut broadcast::Receiver<FollowEvent>,
+    start: i64,
+    bars: usize,
+) -> std::collections::BTreeMap<i64, ReplayState> {
+    let mut seen = std::collections::BTreeMap::new();
+    seen.insert(shown(t, start), t.app_state());
+    t.app.replay_follow_speed(Some(10)).unwrap();
+    t.app.replay_follow_pause(false).unwrap();
+    while seen.len() < bars {
+        assert_eq!(next(rx).await, FollowEvent::Changed);
+        seen.insert(shown(t, start), t.app_state());
+    }
+    seen
+}
+
+/// An agent's session of 8 bars: a level at bar 2, a long at bar 3 closed at bar 6, a note
+/// at bar 5.
+async fn agent_session(t: &Setup) -> i64 {
+    let start = t.begin().await.cut;
+    t.step(2).await;
+    mark(t, level(10_000)).await;
+    t.step(1).await;
+    t.open_trade().await;
+    t.step(2).await;
+    mark(t, note("holding")).await;
+    t.step(1).await;
+    close_trade(t).await;
+    t.step(2).await;
+    start
+}
+
+#[tokio::test(start_paused = true)]
+async fn review_of_an_opened_file_replays_it_from_the_start() {
+    let t = setup();
+    let start = agent_session(&t).await;
+    // A live viewer from the start.
+    t.app.replay_follow("a").await.unwrap();
+    t.app.replay_follow_seek(start).unwrap();
+    let mut rx = t.app.follow_events();
+    let _run = t.follow_loop();
+    let live = record(&t, &mut rx, start, 9).await;
+
+    // The agent's file, opened and reviewed.
+    t.app.replay_exit();
+    let file = t.agent.replay_export().unwrap();
+    let opened = t.app.replay_open(&file).unwrap();
+    let st = t.app.replay_review().unwrap();
+    assert_eq!(st.cut, start);
+    assert_eq!(t.app_state(), st);
+    assert_eq!(
+        status(&t),
+        FollowStatus {
+            behind: 8,
+            paused: true,
+            reviewing: true,
+            at_start: true,
+            at_target: false,
+        }
+    );
+    let reviewed = record(&t, &mut rx, start, 9).await;
+    for (bar, st) in &reviewed {
+        // At its last bar a review has ended; the agent's session had not.
+        let st = ReplayState {
+            at_end: live[bar].at_end,
+            ..st.clone()
+        };
+        assert_eq!(st, live[bar], "bar {bar}");
+    }
+    assert_eq!(reviewed[&8], opened);
+    assert!(reviewed[&8].at_end);
+    assert!(status(&t).at_target);
+}
+
+#[tokio::test(start_paused = true)]
+async fn review_of_a_manual_replay_in_progress_is_refused() {
+    let t = setup();
+    t.begin().await;
+    t.agent.replay_step(2).await.unwrap();
+    refused(
+        t.agent.replay_review(),
+        "a replay you can still step cannot be reviewed; step it to its end first",
+    );
+    assert_eq!(t.agent.replay_follow_status(), None);
+    t.agent.replay_step(1).await.unwrap();
+    // A followed session is reviewed only after Disconnect.
+    t.publish().await;
+    t.app.replay_follow("a").await.unwrap();
+    refused(t.app.replay_review(), REFUSED);
+}
+
+#[tokio::test(start_paused = true)]
+async fn leaving_a_review_restores_the_full_session() {
+    let t = setup();
+    let start = agent_session(&t).await;
+    let opened = t
+        .app
+        .replay_open(&t.agent.replay_export().unwrap())
+        .unwrap();
+    t.app.replay_review().unwrap();
+    let mut rx = t.app.follow_events();
+    t.app.replay_follow_seek(start + 4 * H).unwrap();
+    assert_eq!(next(&mut rx).await, FollowEvent::Changed);
+    // Nothing the owner does to a session works on a review.
+    refused(t.app.replay_step(1).await, REVIEWING);
+    refused(t.app.replay_step_until(None, 1).await, REVIEWING);
+    refused(
+        t.app.replay_command(Command::Close {
+            time: start + 4 * H,
+        }),
+        REVIEWING,
+    );
+    refused(t.app.replay_mark(note("mine")).await, REVIEWING);
+    refused(t.app.replay_set_base(Timeframe::H4).await, REVIEWING);
+    refused(t.app.replay_review(), REVIEWING);
+
+    t.app.replay_unfollow();
+    assert_eq!(next(&mut rx).await, FollowEvent::Changed);
+    assert_eq!(t.app.replay_follow_status(), None);
+    assert_eq!(t.app_state(), opened);
+    // Reviewed again, it starts at the start once more.
+    assert_eq!(t.app.replay_review().unwrap().cut, start);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_paused_review_runs_no_timer_and_reads_no_data_version() {
+    let t = setup();
+    agent_session(&t).await;
+    let _run = t.follow_loop();
+    t.app
+        .replay_open(&t.agent.replay_export().unwrap())
+        .unwrap();
+    t.app.replay_review().unwrap();
+    let mut rx = t.app.follow_events();
+    let turns = || t.app.follow.turns.load(Ordering::SeqCst);
+    // Let the loop see the review once, then it waits for a wake-up only.
+    sleep(Duration::from_millis(10)).await;
+    let parked = turns();
+    sleep(Duration::from_secs(120)).await;
+    assert_eq!(turns(), parked, "no timer while paused");
+    assert_eq!(t.reads(), 0, "a review has no row to read");
+
+    // Played to its end it parks again.
+    t.app.replay_follow_speed(Some(10)).unwrap();
+    t.app.replay_follow_pause(false).unwrap();
+    until("the review reaches its end", || status(&t).at_target).await;
+    drain(&mut rx);
+    // The beat planned with the last move runs out once.
+    sleep(Duration::from_secs(1)).await;
+    let parked = turns();
+    sleep(Duration::from_secs(120)).await;
+    assert_eq!(turns(), parked, "no timer at the end");
+    assert_eq!(t.reads(), 0);
+}
