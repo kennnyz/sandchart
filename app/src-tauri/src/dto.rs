@@ -9,8 +9,9 @@ use sandchart_core::{
 };
 use sandchart_data::{DayChange, ProviderError};
 use sandchart_engine::{
-    ChartPage, Computed, ConnectionState, EngineError, FailedIndicator, IndicatorInfo,
-    IndicatorList, Inspection, Instance, InstanceResult, LiveEvent, ReplayState,
+    AgentSessionRow, ChartPage, Computed, ConnectionState, EngineError, FailedIndicator,
+    FollowEvent, IndicatorInfo, IndicatorList, Inspection, Instance, InstanceResult, LiveEvent,
+    ReplayState,
 };
 use sandchart_indicators::{
     Marker, Meta, ParamKind, ParamSpec, ParamValue, SeriesData, SeriesOut, SeriesSpec,
@@ -697,6 +698,72 @@ pub fn to_replay_state_dto(s: ReplayState) -> Result<ReplayStateDto, DtoError> {
     })
 }
 
+/// An agent's replay session the app can follow (ADR 0009), without its commands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSessionDto {
+    pub id: String,
+    pub source: String,
+    pub symbol: String,
+    /// The step resolution.
+    pub base: &'static str,
+    /// The agent's cut.
+    pub cut: i64,
+    /// False once the agent ended it.
+    pub active: bool,
+    /// When the agent last wrote it, ms since the epoch.
+    pub updated_at: i64,
+}
+
+impl TryFrom<AgentSessionRow> for AgentSessionDto {
+    type Error = DtoError;
+
+    fn try_from(r: AgentSessionRow) -> Result<Self, DtoError> {
+        Ok(Self {
+            id: r.id,
+            source: r.instrument.source,
+            symbol: r.instrument.symbol,
+            base: r.base.code(),
+            cut: safe(r.cut)?,
+            active: r.active,
+            updated_at: safe(r.updated_at)?,
+        })
+    }
+}
+
+/// The agent sessions as the UI lists them: the active ones first, each part in the engine's
+/// order (newest first).
+pub fn to_agent_session_dtos(rows: Vec<AgentSessionRow>) -> Result<Vec<AgentSessionDto>, DtoError> {
+    let mut out = rows
+        .into_iter()
+        .map(AgentSessionDto::try_from)
+        .collect::<Result<Vec<_>, _>>()?;
+    // A stable sort keeps the order within each part.
+    out.sort_by_key(|s| !s.active);
+    Ok(out)
+}
+
+/// The payload of the `agent-session` event: what the follow loop said about the followed session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum AgentSessionEventDto {
+    Changed,
+    Ended,
+    Stale,
+    Failed { message: String },
+}
+
+impl From<FollowEvent> for AgentSessionEventDto {
+    fn from(e: FollowEvent) -> Self {
+        match e {
+            FollowEvent::Changed => Self::Changed,
+            FollowEvent::Ended => Self::Ended,
+            FollowEvent::Stale => Self::Stale,
+            FollowEvent::Failed(message) => Self::Failed { message },
+        }
+    }
+}
+
 // Updates.
 
 /// Why this copy cannot update itself in place; the UI shows a link to the release instead.
@@ -1184,6 +1251,78 @@ mod tests {
                     "maxDrawdownR": 0.0, "longestLosingStreak": 0
                 }
             })
+        );
+    }
+
+    fn agent_row(id: &str, active: bool, updated_at: i64) -> AgentSessionRow {
+        AgentSessionRow {
+            id: id.into(),
+            instrument: InstrumentId {
+                source: "binance".into(),
+                symbol: "BTCUSDT".into(),
+            },
+            price_scale: 2,
+            base: sandchart_core::Timeframe::H1,
+            start: 1_700_000_000_000,
+            cut: 1_700_003_600_000,
+            caught_up_at: None,
+            anonymize: false,
+            allow_short: false,
+            commands: vec![],
+            candle_hash: "00".into(),
+            active,
+            updated_at,
+        }
+    }
+
+    #[test]
+    fn agent_sessions_list_the_active_ones_first_in_the_engine_order() {
+        let rows = vec![
+            agent_row("ended", false, 40),
+            agent_row("new", true, 30),
+            agent_row("old-ended", false, 20),
+            agent_row("old", true, 10),
+        ];
+        let dtos = to_agent_session_dtos(rows).unwrap();
+        let ids: Vec<&str> = dtos.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, ["new", "old", "ended", "old-ended"]);
+        assert_eq!(
+            serde_json::to_value(&dtos[0]).unwrap(),
+            serde_json::json!({
+                "id": "new", "source": "binance", "symbol": "BTCUSDT", "base": "1h",
+                "cut": 1_700_003_600_000i64, "active": true, "updatedAt": 30
+            })
+        );
+    }
+
+    #[test]
+    fn agent_session_with_unsafe_times_is_refused() {
+        let mut row = agent_row("a", true, 1);
+        row.cut = JS_SAFE_MAX + 1;
+        assert_eq!(
+            AgentSessionDto::try_from(row).unwrap_err(),
+            DtoError::UnsafeTicks
+        );
+    }
+
+    #[test]
+    fn follow_events_match_the_ui_types() {
+        let json = |e: FollowEvent| serde_json::to_value(AgentSessionEventDto::from(e)).unwrap();
+        assert_eq!(
+            json(FollowEvent::Changed),
+            serde_json::json!({ "kind": "changed" })
+        );
+        assert_eq!(
+            json(FollowEvent::Ended),
+            serde_json::json!({ "kind": "ended" })
+        );
+        assert_eq!(
+            json(FollowEvent::Stale),
+            serde_json::json!({ "kind": "stale" })
+        );
+        assert_eq!(
+            json(FollowEvent::Failed("candles differ".into())),
+            serde_json::json!({ "kind": "failed", "message": "candles differ" })
         );
     }
 

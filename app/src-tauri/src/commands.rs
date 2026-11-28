@@ -21,11 +21,11 @@ use tauri_plugin_notification::NotificationExt;
 use sandchart_indicators::MAX_MODULE_BYTES;
 
 use crate::dto::{
-    AlertDto, AlertInputDto, CandlesDto, DayChangeDto, DrawingDto, DrawingInputDto,
-    IndicatorInfoDto, IndicatorListDto, InspectionDto, InstanceDto, InstanceResultDto,
-    InstrumentDto, InstrumentIdDto, LiveDto, PositionInputDto, PositionOutcomeDto, ProblemDto,
-    ReplayStateDto, connection_name, to_candles_dto, to_day_change_dto, to_live_dto,
-    to_replay_state_dto,
+    AgentSessionDto, AlertDto, AlertInputDto, CandlesDto, DayChangeDto, DrawingDto,
+    DrawingInputDto, IndicatorInfoDto, IndicatorListDto, InspectionDto, InstanceDto,
+    InstanceResultDto, InstrumentDto, InstrumentIdDto, LiveDto, PositionInputDto,
+    PositionOutcomeDto, ProblemDto, ReplayStateDto, connection_name, to_agent_session_dtos,
+    to_candles_dto, to_day_change_dto, to_live_dto, to_replay_state_dto,
 };
 
 /// Most results one search returns.
@@ -483,6 +483,36 @@ pub async fn replay_open(
 #[tauri::command]
 pub fn replay_exit(state: State<'_, AppState>) {
     state.engine.replay_exit();
+}
+
+/// The agents' replay sessions the app can follow, the active ones first.
+#[tauri::command]
+pub async fn agent_sessions(state: State<'_, AppState>) -> CmdResult<Vec<AgentSessionDto>> {
+    let rows = state.engine.agent_sessions().await?;
+    Ok(to_agent_session_dtos(rows)?)
+}
+
+/// Follows agent session `id` read-only, replacing any open replay; the state is of its base,
+/// with every revealed bar. Changes come as `agent-session` events.
+#[tauri::command]
+pub async fn replay_follow(state: State<'_, AppState>, id: String) -> CmdResult<ReplayStateDto> {
+    let st = state.engine.replay_follow(&id).await?;
+    Ok(to_replay_state_dto(st)?)
+}
+
+/// Stops following; the session stays open as an ordinary finished replay.
+#[tauri::command]
+pub fn replay_unfollow(state: State<'_, AppState>) {
+    state.engine.replay_unfollow();
+}
+
+/// Bars per second the followed session moves at (1, 2, 5 or 10); `None` jumps to the agent's cut.
+#[tauri::command]
+pub fn replay_follow_speed(
+    state: State<'_, AppState>,
+    bars_per_second: Option<u32>,
+) -> CmdResult<()> {
+    Ok(state.engine.replay_follow_speed(bars_per_second)?)
 }
 
 #[tauri::command]

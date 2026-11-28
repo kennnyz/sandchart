@@ -11,8 +11,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use sandchart_data::{Binance, ProviderError};
-use sandchart_engine::{Engine, EngineError};
+use sandchart_engine::{Engine, EngineError, FollowEvent};
 use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::broadcast;
 
 use commands::AppState;
 use update::UpdaterState;
@@ -46,6 +47,21 @@ async fn sync_instruments(engine: Arc<Engine>, ready: Arc<AtomicBool>, app: AppH
     ready.store(true, Ordering::Release);
     if let Err(e) = app.emit("instruments-synced", ()) {
         eprintln!("cannot emit instruments-synced: {e}");
+    }
+}
+
+/// Forwards the follow loop's events as `agent-session` until the engine goes away.
+async fn forward_follow(mut events: broadcast::Receiver<FollowEvent>, app: AppHandle) {
+    loop {
+        let event = match events.recv().await {
+            Ok(e) => e,
+            // Missed events: the UI reads the state again, which is where the session stands.
+            Err(broadcast::error::RecvError::Lagged(_)) => FollowEvent::Changed,
+            Err(broadcast::error::RecvError::Closed) => return,
+        };
+        if let Err(e) = app.emit("agent-session", dto::AgentSessionEventDto::from(event)) {
+            eprintln!("cannot emit agent-session: {e}");
+        }
     }
 }
 
@@ -95,6 +111,14 @@ fn main() {
                 russian.clone(),
             ));
 
+            // Agent sessions: the follow loop paces a followed session; its events go to the UI.
+            let follower = engine.clone();
+            tauri::async_runtime::spawn(async move { follower.run_follow().await });
+            tauri::async_runtime::spawn(forward_follow(
+                engine.follow_events(),
+                app.handle().clone(),
+            ));
+
             app.manage(AppState::new(engine, ready, russian));
             Ok(())
         })
@@ -139,6 +163,10 @@ fn main() {
             commands::replay_save,
             commands::replay_open,
             commands::replay_exit,
+            commands::agent_sessions,
+            commands::replay_follow,
+            commands::replay_unfollow,
+            commands::replay_follow_speed,
             commands::get_alerts,
             commands::set_alert,
             commands::rearm_alert,
