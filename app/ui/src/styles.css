@@ -445,6 +445,7 @@ select:focus-visible {
 }
 .replay-note-cell {
   white-space: normal;
+  overflow-wrap: anywhere;
 }
 /* News, not trouble (an agent finished its session). */
 .banner.info {

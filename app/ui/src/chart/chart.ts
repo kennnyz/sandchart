@@ -13,7 +13,7 @@ import {
   type TextResult,
 } from "./drawings/layer";
 import { cmdHeld, macContextClick } from "./drawings/keys";
-import type { ToolId } from "./drawings/registry";
+import type { Box, ToolId } from "./drawings/registry";
 import type { DrawingChange } from "./drawings/state";
 import { alignOffset, hasOwnPane, layoutPanes, overlayRange, paneRange, seriesValues, type IndicatorLayer } from "./indicators";
 import { draw, drawingTag, drawOverlay, plotSize, priceAxisWidth, RenderBuffers, type Crosshair, type FrameInput, type Series } from "./render";
@@ -575,6 +575,11 @@ export class Chart {
   setMarks(m: ChartMarks | null): void {
     this.marks.set(m);
     this.invalidate();
+  }
+
+  /** The HTML legend's box over the plot (CSS px): the marks' label pills keep out of it. */
+  setMarksAvoid(b: Box | null): void {
+    if (this.marks.setAvoid(b)) this.invalidate();
   }
 
   /** Puts the bar holding `t` in the middle of the plot (a note picked in the results). */

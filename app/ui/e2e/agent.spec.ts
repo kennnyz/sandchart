@@ -4,7 +4,9 @@ const H = 3_600_000;
 
 interface Debug {
   lastBarTime: number | null;
-  marks: { drawings: string[]; notes: number };
+  marks: { drawings: string[]; notes: number; levels: { id: string; y: number }[]; labels: { id: string; x: number; y: number; w: number; h: number }[] };
+  noteRowRenders: number;
+  plusButton: { x: number; y: number } | null;
   noteMarkers: { x: number; y: number }[];
   selectedDrawing: string | null;
   plotWidth: number;
@@ -427,19 +429,91 @@ test("the agent's level, trend and zone appear on the chart and vanish when it e
   expect([level, trend, zone]).toEqual(["d1", "d2", "d3"]);
   await expect.poll(async () => (await dbg(page)).marks.drawings).toEqual(["d1", "d2", "d3"]);
 
-  // Not the user's drawings: a click on the level selects nothing, and nothing is stored.
+  // Not the user's drawings: on the level itself, nothing selects, deletes, undoes, drags or alerts.
   const box = (await page.getByTestId("chart").boundingBox())!;
-  const plotW = (await dbg(page)).plotWidth;
-  await page.mouse.click(box.x + plotW / 2, box.y + 200);
+  const { plotWidth, marks } = await dbg(page);
+  const lx = box.x + plotWidth / 3;
+  const ly = box.y + marks.levels.find((l) => l.id === level)!.y;
+  await page.mouse.click(lx, ly);
   await frames(page);
   expect((await dbg(page)).selectedDrawing).toBeNull();
+  for (const k of ["Delete", "Backspace", "Meta+KeyZ", "Control+KeyZ", "Alt+KeyA"]) await page.keyboard.press(k);
+  await page.mouse.move(lx, ly);
+  await page.mouse.down();
+  await page.mouse.move(lx, ly + 60, { steps: 6 });
+  await page.mouse.up();
+  await page.mouse.click(lx, ly, { button: "right" });
+  await frames(page);
+  await expect(page.getByTestId("drawing-menu")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  // The "+" at the level's price offers only the user's own line, never an alert on the agent's.
+  const y = box.y + (await dbg(page)).marks.levels.find((l) => l.id === level)!.y;
+  await page.mouse.move(lx, y);
+  await frames(page);
+  const plus = (await dbg(page)).plusButton!;
+  await page.mouse.move(box.x + plus.x, box.y + plus.y);
+  await frames(page);
+  await page.mouse.click(box.x + plus.x, box.y + plus.y);
+  await expect(page.getByTestId("price-menu")).toBeVisible();
+  await expect(page.getByTestId("price-menu-alert")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  expect((await dbg(page)).selectedDrawing).toBeNull();
+  expect(await drawingWrites(page)).toBe(0);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("sandchart.mock.alerts") ?? "[]") as unknown[])).toEqual([]);
+  expect((await dbg(page)).marks.drawings).toEqual(["d1", "d2", "d3"]);
+
+  // The user's own level, drawn with the agent's on screen, still selects and deletes.
+  await page.getByTestId("tool-hline").click();
+  await page.mouse.click(lx, box.y + 60);
+  await expect.poll(async () => (await dbg(page)).selectedDrawing).not.toBeNull();
+  expect(await drawingWrites(page)).toBe(1);
+  await page.keyboard.press("Delete");
+  await expect.poll(async () => (await dbg(page)).selectedDrawing).toBeNull();
+  expect(await drawingWrites(page)).toBe(2);
+  expect((await dbg(page)).marks.drawings).toEqual(["d1", "d2", "d3"]);
 
   await agent(page, "erase", trend);
   await expect.poll(async () => (await dbg(page)).marks.drawings).toEqual(["d1", "d3"]);
   await agent(page, "erase", level);
   await agent(page, "erase", zone);
   await expect.poll(async () => (await dbg(page)).marks.drawings).toEqual([]);
-  expect(await drawingWrites(page)).toBe(0);
+});
+
+test("the notes list mounts at most 200 rows and draws none again when only the bars move", async ({ page }) => {
+  await openChart(page);
+  await watch(page);
+  await page.getByTestId("replay-follow-speed").click();
+  await page.getByTestId("replay-follow-speed-menu").getByRole("menuitemradio", { name: "Live" }).click();
+  await page.evaluate(() => {
+    const a = (window as unknown as { __sandchartMock: { agent: { note(t: string): void } } }).__sandchartMock.agent;
+    for (let i = 1; i <= 2000; i++) a.note(`note ${i}`);
+  });
+  await expect(page.getByTestId("replay-tab-notes")).toContainText("2000");
+  await page.getByTestId("replay-tab-notes").click();
+  const rows = page.getByTestId("replay-note-row");
+  await expect(rows).toHaveCount(200);
+  await expect(rows.first()).toContainText("note 2000");
+  await expect(page.getByTestId("replay-notes-older")).toHaveText("1800 older notes");
+  const renders = (await dbg(page)).noteRowRenders;
+  // New bars, no new marks: the controller changes several times, the rows stay as they are.
+  const before = await lastBar(page);
+  await agent(page, "step", 3);
+  await expect.poll(() => lastBar(page)).toBe(before + 3 * H);
+  await frames(page);
+  expect((await dbg(page)).noteRowRenders).toBe(renders);
+  await page.getByTestId("replay-notes-older").click();
+  await expect(rows).toHaveCount(400);
+});
+
+test("an agent's indicator that cannot be computed keeps its legend row with the error", async ({ page }) => {
+  await page.goto("/?mockLatency=5&mockIndicatorError=1");
+  await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
+  await watch(page);
+  await agent(page, "indicatorOn", "builtin.bollinger");
+  const row = page.locator('[data-testid="indicator-legend-row"][data-agent="true"]');
+  await expect(row).toHaveAttribute("data-error", "true");
+  await expect(row.getByTestId("indicator-error")).toContainText("mock: out of fuel");
+  await expect(row.getByTestId("indicator-agent")).toHaveText("Agent");
 });
 
 test("in a paced follow a note shows only when its bar is reached, and that bar holds about 2 s", async ({ page }) => {

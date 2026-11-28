@@ -60,8 +60,18 @@ export interface ChartDebug {
   alertLevels: { id: string; y: number }[];
   /** Centre of the "+" at the crosshair price at the last overlay frame, in CSS px of the chart; null when not shown. */
   plusButton: { x: number; y: number } | null;
-  /** A replay's marks painted at the last base frame: the drawing ids and how many note markers. */
-  marks: { drawings: string[]; notes: number };
+  /**
+   * A replay's marks painted at the last base frame: the drawing ids, how many note markers, each
+   * level's y and each label pill's box (CSS px of the chart).
+   */
+  marks: {
+    drawings: string[];
+    notes: number;
+    levels: { id: string; y: number }[];
+    labels: { id: string; x: number; y: number; w: number; h: number }[];
+  };
+  /** Note rows the results panel has rendered since the debug hook was enabled. */
+  noteRowRenders: number;
   /** Note markers at the last base frame, in CSS px of the chart. */
   noteMarkers: { x: number; y: number }[];
 }
@@ -82,7 +92,8 @@ export function enableChartDebug(): void {
     plotWidth: 0,
     historyLabel: null,
     panes: 0,
-    marks: { drawings: [], notes: 0 },
+    marks: { drawings: [], notes: 0, levels: [], labels: [] },
+    noteRowRenders: 0,
     noteMarkers: [],
     drawingsPainted: 0,
     selectedDrawing: null,

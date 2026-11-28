@@ -68,7 +68,9 @@ function NoteLine({ note }: { note: MarkNote }) {
     <div className="replay-note" data-testid="replay-note" data-time={note.time} title={note.text}>
       <span className="replay-note-time mono">{fillTime(note.time)}</span>
       <span className="replay-note-sep">·</span>
-      <span className="replay-note-text">{note.text}</span>
+      <span className="replay-note-text" dir="auto">
+        {note.text}
+      </span>
     </div>
   );
 }
@@ -202,6 +204,26 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
   useEffect(() => {
     ind.setAgent(marks?.indicators ?? []);
   }, [ind, marks]);
+  // The marks' label pills keep out of the legend's box: measured after every render while there are marks.
+  useLayoutEffect(() => {
+    const host = hostRef.current;
+    if (!chart || !host) return;
+    if (!marks) {
+      chart.setMarksAvoid(null);
+      return;
+    }
+    const base = host.getBoundingClientRect();
+    let box: { left: number; top: number; right: number; bottom: number } | null = null;
+    for (const el of host.querySelectorAll<HTMLElement>('[data-testid="legend"], .ind-legend')) {
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) continue;
+      const b = { left: r.left - base.left, top: r.top - base.top, right: r.right - base.left, bottom: r.bottom - base.top };
+      box = box
+        ? { left: Math.min(box.left, b.left), top: Math.min(box.top, b.top), right: Math.max(box.right, b.right), bottom: Math.max(box.bottom, b.bottom) }
+        : b;
+    }
+    chart.setMarksAvoid(box && { left: Math.round(box.left), top: Math.round(box.top), right: Math.round(box.right), bottom: Math.round(box.bottom) });
+  });
   useEffect(() => {
     chart?.setReplay(
       replayView
@@ -222,6 +244,8 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
     chart.onReplayEdit((stop, take) => void rp.edit(stop, take));
     return () => chart.onReplayEdit(null);
   }, [chart, rp]);
+  // Stable, so the notes list's rows do not render again with every change of the replay.
+  const showNote = useCallback((time: number) => chart?.showTime(time - 1), [chart]);
   const answerStopWatching = useCallback((yes: boolean) => (yes ? void rp.confirm() : rp.cancelConfirm()), [rp]);
   const pickByDate = useCallback(
     (time: number) => {
@@ -670,7 +694,7 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
       </div>
       {replayView && rp.noteLine && <NoteLine note={rp.noteLine} />}
       {rp.phase !== "off" && <ReplayBar replay={rp} range={range} onDate={pickByDate} />}
-      {replayView && <ReplayStats replay={rp} onNote={(time) => chart?.showTime(time - 1)} />}
+      {replayView && <ReplayStats replay={rp} onNote={showNote} />}
     </>
   );
 }

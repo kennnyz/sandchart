@@ -272,6 +272,7 @@
   "replay.notes.time": "Время",
   "replay.notes.text": "Заметка",
   "replay.notes.show": "Показать этот бар на графике",
+  "replay.notes.older": "Ещё заметок: {n}",
   "agent.watch": "Смотреть агента",
   "agent.watch.title": "Смотреть сессию агента",
   "agent.sessions": "Сессии агентов",

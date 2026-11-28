@@ -272,6 +272,7 @@
   "replay.notes.time": "Time",
   "replay.notes.text": "Note",
   "replay.notes.show": "Show this bar on the chart",
+  "replay.notes.older": "{n} older notes",
   "agent.watch": "Watch agent",
   "agent.watch.title": "Watch an agent's replay session",
   "agent.sessions": "Agent sessions",

@@ -1,12 +1,74 @@
 import { ChevronDown, ChevronUp } from "lucide-react";
-import { memo } from "react";
-import type { ReplayTrade } from "../backend/types";
+import { memo, useMemo, useState } from "react";
+import type { MarkNote, ReplayTrade } from "../backend/types";
+import { chartDebug } from "../chart/debug";
 import { formatCrosshairTime, formatPrice } from "../chart/format";
 import { formatR } from "../chart/replay";
 import { t, useLanguage, type Language } from "../i18n";
 import type { ReplayController } from "../state/replay";
 
 const DASH = "—";
+/** Notes the list mounts at first, newest first; each "older" row adds as many again. */
+export const NOTES_PAGE = 200;
+
+/** The newest `limit` notes, newest first. */
+export function newestNotes(notes: readonly MarkNote[], limit: number): MarkNote[] {
+  return notes.slice(Math.max(0, notes.length - limit)).reverse();
+}
+
+const NoteRow = memo(function NoteRow({ note, onNote }: { note: MarkNote; onNote: (time: number) => void; lang: Language }) {
+  const debug = chartDebug();
+  if (debug) debug.noteRowRenders++;
+  return (
+    <tr className="replay-note-row" data-testid="replay-note-row" data-time={note.time} title={t("replay.notes.show")} onClick={() => onNote(note.time)}>
+      <td className="mono">{fillTime(note.time)}</td>
+      <td className="replay-note-cell" dir="auto">
+        {note.text}
+      </td>
+    </tr>
+  );
+});
+
+/**
+ * The session's notes, newest first: NOTES_PAGE at a time, rendered again only when the notes
+ * (a new marks view) or the language change, never with the bars.
+ */
+const NotesList = memo(function NotesList({ notes, onNote, lang }: { notes: readonly MarkNote[]; onNote: (time: number) => void; lang: Language }) {
+  const [limit, setLimit] = useState(NOTES_PAGE);
+  const shown = useMemo(() => newestNotes(notes, limit), [notes, limit]);
+  const older = notes.length - shown.length;
+  return (
+    <div className="replay-trades" id="replay-trades" data-testid="replay-notes" tabIndex={0} aria-label={t("replay.notes")}>
+      <table>
+        <colgroup>
+          <col className="c-time" />
+          <col />
+        </colgroup>
+        <thead>
+          <tr>
+            <th scope="col">{t("replay.notes.time")}</th>
+            <th scope="col">{t("replay.notes.text")}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {shown.map((n, i) => (
+            // A note's place from the oldest is its identity: notes are only ever added at the end.
+            <NoteRow key={notes.length - 1 - i} note={n} onNote={onNote} lang={lang} />
+          ))}
+          {older > 0 && (
+            <tr>
+              <td colSpan={2}>
+                <button className="text-button" data-testid="replay-notes-older" onClick={() => setLimit((l) => l + NOTES_PAGE)}>
+                  {t("replay.notes.older", { n: older })}
+                </button>
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+});
 
 /** Coloured only by sign: up above zero, down below, plain at zero. */
 function signClass(r: number): string | undefined {
@@ -119,7 +181,8 @@ export function ReplayStats({ replay: r, onNote }: { replay: ReplayController; o
                   if (r.resultsCollapsed) r.toggleResults();
                 }}
               >
-                {t(id === "trades" ? "replay.trades" : "replay.notes")} <span className="mono">{id === "trades" ? view.trades.length : notes.length}</span>
+                {/* The trade count is in the statistics already. */}
+                {id === "trades" ? t("replay.trades") : <>{t("replay.notes")} <span className="mono">{notes.length}</span></>}
               </button>
             ))}
           </div>
@@ -149,37 +212,7 @@ export function ReplayStats({ replay: r, onNote }: { replay: ReplayController; o
           />
         </div>
       </div>
-      {!collapsed && tab === "notes" && (
-        <div className="replay-trades" id="replay-trades" data-testid="replay-notes" tabIndex={0} aria-label={t("replay.notes")}>
-          <table>
-            <colgroup>
-              <col className="c-time" />
-              <col />
-            </colgroup>
-            <thead>
-              <tr>
-                <th scope="col">{t("replay.notes.time")}</th>
-                <th scope="col">{t("replay.notes.text")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {[...notes].reverse().map((n, i) => (
-                <tr
-                  key={`${n.time}-${notes.length - i}`}
-                  className="replay-note-row"
-                  data-testid="replay-note-row"
-                  data-time={n.time}
-                  title={t("replay.notes.show")}
-                  onClick={() => onNote(n.time)}
-                >
-                  <td className="mono">{fillTime(n.time)}</td>
-                  <td className="replay-note-cell">{n.text}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+      {!collapsed && tab === "notes" && <NotesList notes={notes} onNote={onNote} lang={lang} />}
       {!collapsed && tab === "trades" && (
         <div className="replay-trades" id="replay-trades" data-testid="replay-trades" tabIndex={0} aria-label={t("replay.stats")}>
           <table>
