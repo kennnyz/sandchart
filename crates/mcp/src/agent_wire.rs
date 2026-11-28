@@ -220,9 +220,16 @@ pub fn command_stood(e: &EngineError, anon: bool) -> String {
     )
 }
 
-/// An indicator's kept bars must be the bars of the status answer.
-pub fn aligned(module: &str, at: &[i64], times: &[i64]) -> Result<(), String> {
-    match at == times {
+/// An indicator's kept bars must be the bars of the status answer, and each of its value
+/// series must hold one value per bar, as `ind` reads them by position. The host already
+/// checks one value per candle and the engine keeps one per kept bar; this holds it here too.
+pub fn aligned(module: &str, at: &[i64], times: &[i64], computed: &Computed) -> Result<(), String> {
+    // A band fills between two lines and has no values of its own: it comes empty.
+    let lengths = computed.series.iter().all(|s| match &s.data {
+        SeriesData::Values(v) => v.is_empty() || v.len() == times.len(),
+        SeriesData::Markers(_) => true,
+    });
+    match at == times && lengths {
         true => Ok(()),
         false => Err(format!("{module} did not run over the revealed bars")),
     }
@@ -440,6 +447,8 @@ impl View {
         let (mut markers, mut values) = (Vec::new(), Vec::new());
         for s in computed.series {
             match s.data {
+                // A band (a fill between two lines) has no values of its own.
+                SeriesData::Values(v) if v.is_empty() => {}
                 SeriesData::Values(v) => {
                     let at = |i: usize| v.get(i).copied().filter(|x| x.is_finite());
                     values.push((s.id, (0..times.len()).map(|i| json!(at(i))).collect()));
@@ -463,21 +472,26 @@ impl View {
         text.filter(|t| self.anon.is_none() || !t.bytes().any(|b| b.is_ascii_digit()))
     }
 
-    /// What made a step stop at the bar that closes at `cut`: the markers on it, or the
-    /// level of the touched `drawing` there.
-    pub fn candidate(&self, c: &Candidate, cut: i64, drawing: Option<&str>) -> Value {
+    /// What made a step stop at a candidate bar: the markers on it, or the touched drawing
+    /// and its level there, all from the engine's check.
+    pub fn candidate(&self, c: &Candidate) -> Value {
         let mut m = Map::new();
-        m.insert("bar".into(), self.bar(open_of_close(self.base, cut)));
         match c {
-            Candidate::Markers(marks) => {
+            Candidate::Markers { open_time, marks } => {
+                m.insert("bar".into(), self.bar(*open_time));
                 let marks: Vec<Value> = marks
                     .iter()
                     .map(|k| json!({ "shape": k.shape, "text": self.marker_text(k.text.clone()) }))
                     .collect();
                 m.insert("markers".into(), marks.into());
             }
-            Candidate::Touch { level } => {
-                m.insert("drawing".into(), drawing.into());
+            Candidate::Touch {
+                open_time,
+                drawing,
+                level,
+            } => {
+                m.insert("bar".into(), self.bar(*open_time));
+                m.insert("drawing".into(), drawing.as_str().into());
                 self.put_price(&mut m, "level", Some(*level));
             }
         }
@@ -569,10 +583,31 @@ mod tests {
 
     #[test]
     fn indicator_bars_must_be_the_answers_bars() {
-        assert_eq!(aligned("builtin.sma", &[1, 2], &[1, 2]), Ok(()));
+        let values = |n: usize| Computed {
+            first_time: 1,
+            last_time: 2,
+            series: vec![sandchart_indicators::SeriesOut {
+                id: "sma".into(),
+                data: SeriesData::Values(vec![1.0; n]),
+            }],
+            log: String::new(),
+        };
+        let refused = Err("builtin.sma did not run over the revealed bars".to_owned());
+        assert_eq!(aligned("builtin.sma", &[1, 2], &[1, 2], &values(2)), Ok(()));
         assert_eq!(
-            aligned("builtin.sma", &[2, 3], &[1, 2]),
-            Err("builtin.sma did not run over the revealed bars".into())
+            aligned("builtin.sma", &[2, 3], &[1, 2], &values(2)),
+            refused
+        );
+        // A value series of another length would put values on the wrong bars; a band's is
+        // empty.
+        assert_eq!(aligned("builtin.sma", &[1, 2], &[1, 2], &values(0)), Ok(()));
+        assert_eq!(
+            aligned("builtin.sma", &[1, 2], &[1, 2], &values(1)),
+            refused
+        );
+        assert_eq!(
+            aligned("builtin.sma", &[1, 2], &[1, 2], &values(3)),
+            refused
         );
     }
 

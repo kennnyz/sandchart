@@ -209,14 +209,18 @@ pub struct StepOutcome {
     pub candidate: Option<Candidate>,
 }
 
-/// What made a step stop at a candidate bar.
+/// What made a step stop at a candidate bar, opening at `open_time`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Candidate {
     /// Every marker of the module on the bar, in the module's order (also those of shapes
     /// the step did not ask for).
-    Markers(Vec<Mark>),
-    /// The drawing's level at the bar's open time, in ticks.
-    Touch { level: i64 },
+    Markers { open_time: i64, marks: Vec<Mark> },
+    /// The level of `drawing` at the bar's open time, in ticks.
+    Touch {
+        open_time: i64,
+        drawing: String,
+        level: i64,
+    },
 }
 
 /// One marker on a candidate bar.
@@ -235,7 +239,10 @@ enum Check {
         shapes: Vec<MarkerShape>,
         anon: Option<Anon>,
     },
-    Touch(Level),
+    Touch {
+        drawing: String,
+        level: Level,
+    },
 }
 
 /// The session after one step of [`Engine::replay_step_until`], read under the lock.
@@ -835,9 +842,9 @@ impl Engine {
                 }
             }
             Some(Until::Touch { drawing }) => {
-                let key = pair.clone();
+                let (key, id) = (pair.clone(), drawing.clone());
                 let level = blocking(&self.shared.store, move |s| {
-                    drawing_level(s, &key, scale, &drawing)
+                    drawing_level(s, &key, scale, &id)
                 })
                 .await?
                 .map_err(EngineError::Replay)?
@@ -846,7 +853,7 @@ impl Engine {
                         "a step can stop at a touch of a horizontal or a trend line only".into(),
                     )
                 })?;
-                Check::Touch(level)
+                Check::Touch { drawing, level }
             }
         };
         let (mut cut, mut open) = self.with_session(|s| match s.id == sid {
@@ -888,10 +895,14 @@ impl Engine {
             }
             let candidate = match &check {
                 Check::Plain => None,
-                Check::Touch(level) => touches(level, &st.bar, st.prev_close)
+                Check::Touch { drawing, level } => touches(level, &st.bar, st.prev_close)
                     .then(|| level.at(st.bar.open_time))
                     .flatten()
-                    .map(|level| Candidate::Touch { level }),
+                    .map(|level| Candidate::Touch {
+                        open_time: st.bar.open_time,
+                        drawing: drawing.clone(),
+                        level,
+                    }),
                 Check::Marker {
                     module,
                     params,
@@ -925,7 +936,10 @@ impl Engine {
                     let fires = marks
                         .iter()
                         .any(|m| shapes.is_empty() || shapes.contains(&m.shape));
-                    fires.then_some(Candidate::Markers(marks))
+                    fires.then_some(Candidate::Markers {
+                        open_time: st.bar.open_time,
+                        marks,
+                    })
                 }
             };
             if candidate.is_some() {
@@ -1984,10 +1998,14 @@ mod tests {
             }
         }
 
-        /// A candidate stop at a touch of `level`.
-        fn touched(cut: i64, bars: u32, level: i64) -> StepOutcome {
+        /// A candidate stop at a touch of `drawing` at `level`, on the bar closing at `cut`.
+        fn touched(cut: i64, bars: u32, drawing: &str, level: i64) -> StepOutcome {
             StepOutcome {
-                candidate: Some(Candidate::Touch { level }),
+                candidate: Some(Candidate::Touch {
+                    open_time: cut - M,
+                    drawing: drawing.into(),
+                    level,
+                }),
                 ..outcome(cut, bars, Stopped::Candidate)
             }
         }
@@ -2002,7 +2020,10 @@ mod tests {
                 })
                 .collect();
             StepOutcome {
-                candidate: Some(Candidate::Markers(marks)),
+                candidate: Some(Candidate::Markers {
+                    open_time: cut - M,
+                    marks,
+                }),
                 ..outcome(cut, bars, Stopped::Candidate)
             }
         }
@@ -2154,10 +2175,10 @@ mod tests {
             open(&engine, shaped(40), close_of(2), close_of(2));
             // The wick of bar 10 reaches 150.
             let got = engine.replay_step_until(touch("h150"), 50).await.unwrap();
-            assert_eq!(got, touched(close_of(10), 8, 150));
+            assert_eq!(got, touched(close_of(10), 8, "h150", 150));
             // Bar 15 opens at 200 over a close of 140 and never trades at 170: a gap.
             let got = engine.replay_step_until(touch("h170"), 50).await.unwrap();
-            assert_eq!(got, touched(close_of(15), 5, 170));
+            assert_eq!(got, touched(close_of(15), 5, "h170", 170));
 
             open(&engine, shaped(40), close_of(2), close_of(2));
             let got = engine
@@ -2165,7 +2186,7 @@ mod tests {
                 .await
                 .unwrap();
             // The line's level at bar 10's open.
-            assert_eq!(got, touched(close_of(10), 8, 100));
+            assert_eq!(got, touched(close_of(10), 8, "falling", 100));
             // A trend line with no level at a bar's time does not touch it.
             open(&engine, shaped(40), close_of(2), close_of(2));
             let got = engine.replay_step_until(touch("short"), 5).await.unwrap();

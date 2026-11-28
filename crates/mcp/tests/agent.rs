@@ -653,6 +653,8 @@ async fn status_puts_indicator_values_on_their_bars() {
     for series in ["basis", "upper", "lower"] {
         assert!(bar["ind"]["builtin.bollinger"][series].is_f64(), "{series}");
     }
+    // The band between upper and lower has no values of its own.
+    assert!(bar["ind"]["builtin.bollinger"].get("fill").is_none());
     assert_ne!(
         bar["ind"]["builtin.ema"]["ema"],
         bar["ind"]["builtin.ema#2"]["ema"]
@@ -1773,6 +1775,84 @@ async fn an_anonymized_answer_that_names_the_pair_is_withheld() {
     h.begin(false).await;
     let got = h.call("replay_status", json!({})).await;
     assert_contains(&got["levels"].to_string(), "btcusdt-top");
+}
+
+/// Warm-up bars, before an indicator's first full window, hold `null` in `ind`.
+#[tokio::test]
+async fn ind_is_null_before_the_first_full_window() {
+    let h = harness(history(5), now_after(5)).await;
+    h.begin(false).await;
+    // 501 bars are revealed (500 of context and bar 0); the last 200 are bars 301 to 500 of
+    // them, and an EMA of 400 has its first value on bar 399.
+    let st = h
+        .call(
+            "replay_status",
+            json!({ "lastBars": 200, "indicators": [{ "module": "builtin.ema", "params": { "period": 400 } }] }),
+        )
+        .await;
+    let ema = ind(&st, "builtin.ema", "ema");
+    assert_eq!(ema.len(), 200);
+    let nulls = ema.iter().take_while(|v| v.is_null()).count();
+    assert_eq!(nulls, 98);
+    assert!(ema[98..].iter().all(Value::is_f64));
+}
+
+/// A candidate marker's text with a digit is withheld in an anonymized session, as in
+/// `replay_status`; a plain session shows it.
+#[tokio::test]
+async fn a_candidate_marker_text_with_a_digit_is_withheld_when_anonymized() {
+    let wasm = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../indicators/target/wasm32-wasip2/release/testguest_markers.wasm");
+    let bytes = std::fs::read(&wasm).expect("build the test guests first (AGENTS.md)");
+    // The guest puts an up marker with the bar's index as text on every bar.
+    let until = json!({ "until": { "marker": { "module": "test.markers" } } });
+    for anonymize in [false, true] {
+        let h = harness(history(5), now_after(5)).await;
+        h.engine.install_indicator(bytes.clone()).await.unwrap();
+        h.begin(anonymize).await;
+        let stepped = h.call("replay_step", until.clone()).await;
+        assert_eq!(stepped["stopped"], "candidate");
+        let marks = &stepped["candidate"]["markers"];
+        match anonymize {
+            false => assert_eq!(marks, &json!([{ "shape": "up", "text": "501" }])),
+            true => assert_eq!(marks, &json!([{ "shape": "up", "text": null }])),
+        }
+    }
+}
+
+/// A status the agent did not get (withheld) does not count as a look: `newOnly` still
+/// shows the bars it would have shown.
+#[tokio::test]
+async fn a_withheld_status_does_not_advance_new_only() {
+    let h = harness(history(40), now_after(40)).await;
+    h.begin(true).await;
+    h.call("replay_status", json!({ "lastBars": 1 })).await;
+    h.call("replay_step", json!({ "bars": 3 })).await;
+    let named = line("btcusdt-top", DrawingBody::Hline { p: 6_500_000 });
+    h.engine.save_drawing(named).await.unwrap();
+    let e = h.fail("replay_status", json!({ "newOnly": true })).await;
+    assert_eq!(e, "the answer was withheld because it named the pair");
+    h.engine.delete_drawing("btcusdt-top").await.unwrap();
+    let got = h.call("replay_status", json!({ "newOnly": true })).await;
+    assert_eq!(got["bars"].as_array().unwrap().len(), 3, "{got}");
+}
+
+/// A status that fails after its bars were read does not count as a look either.
+#[tokio::test]
+async fn a_failed_status_does_not_advance_new_only() {
+    let h = harness(history(40), now_after(40)).await;
+    h.begin(false).await;
+    h.call("replay_status", json!({ "lastBars": 1 })).await;
+    h.call("replay_step", json!({ "bars": 3 })).await;
+    // The drawings cannot be read: the levels, the last part of the answer, fail.
+    let conn = rusqlite::Connection::open(h.dir.path().join("sandchart.db")).unwrap();
+    conn.execute_batch("ALTER TABLE drawings RENAME TO drawings_away")
+        .unwrap();
+    h.fail("replay_status", json!({ "newOnly": true })).await;
+    conn.execute_batch("ALTER TABLE drawings_away RENAME TO drawings")
+        .unwrap();
+    let got = h.call("replay_status", json!({ "newOnly": true })).await;
+    assert_eq!(got["bars"].as_array().unwrap().len(), 3, "{got}");
 }
 
 /// Holds the database's write lock, as the app's long write would, until dropped. Each use

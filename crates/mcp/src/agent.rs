@@ -509,10 +509,6 @@ impl ReplayAgent {
             }
             Some(UntilInput::Touch(t)) => Some(Until::Touch { drawing: t.drawing }),
         };
-        let drawing = match &until {
-            Some(Until::Touch { drawing }) => Some(drawing.clone()),
-            _ => None,
-        };
         let before = self
             .engine
             .replay_state(s.view.base, u32::MAX, u32::MAX)?
@@ -543,7 +539,7 @@ impl ReplayAgent {
             "state": s.view.state(&st, close),
         });
         if let Some(c) = &o.candidate {
-            out["candidate"] = s.view.candidate(c, o.cut, drawing.as_deref());
+            out["candidate"] = s.view.candidate(c);
         }
         Ok(out)
     }
@@ -638,7 +634,9 @@ impl ReplayAgent {
         Ok(json!({ "state": self.state(s)? }))
     }
 
-    async fn status(&self, s: &Session, p: StatusInput) -> Answer {
+    /// The status answer, and the index of the newest bar it shows, which the handler
+    /// stores as the session's last look only once the answer was delivered.
+    async fn status(&self, s: &Session, p: StatusInput) -> Result<(Value, i64), Fail> {
         let n = capped("lastBars", p.last_bars, 30, MAX_SUMMARY_BARS as u32)?;
         let specs = p.indicators.unwrap_or_default();
         if specs.len() > MAX_STATUS_INDICATORS {
@@ -678,7 +676,7 @@ impl ReplayAgent {
                 .engine
                 .replay_indicator(&meta.id, params, times.len(), s.view.anon)
                 .await?;
-            aligned(&meta.id, &at, &times)?;
+            aligned(&meta.id, &at, &times, &computed)?;
             let (entry, values) = s.view.indicator(&meta, &times, computed);
             indicators.push(entry);
             // A module asked for again is keyed `<id>#2`, `<id>#3`, in the order asked.
@@ -694,7 +692,6 @@ impl ReplayAgent {
             }
         }
         let trades: Vec<Value> = closed_trades(&st).map(|t| s.view.trade(t)).collect();
-        s.seen.store(current, Ordering::SeqCst);
         let levels: Vec<Value> = self
             .engine
             .replay_drawing_levels()
@@ -712,7 +709,7 @@ impl ReplayAgent {
         if omitted > 0 {
             out["omittedBars"] = omitted.into();
         }
-        Ok(out)
+        Ok((out, current))
     }
 
     /// Writes the session's file. An anonymized answer leaves out its size, which hints
@@ -825,7 +822,21 @@ impl ReplayAgent {
         annotations(read_only_hint = true)
     )]
     async fn replay_status(&self, Parameters(p): Parameters<StatusInput>) -> ToolResult {
-        with_session!(self, |s| self.status(s, p))
+        let guard = self.session.lock().await;
+        let Some(s) = guard.as_ref() else {
+            return Err(NO_SESSION.to_owned());
+        };
+        let shown = s.shown();
+        let (answer, current) = match self.status(s, p).await {
+            Ok((v, current)) => (Ok(v), Some(current)),
+            Err(e) => (Err(e), None),
+        };
+        let r = Self::reply(Some(&shown), answer);
+        // A look counts only once it reached the agent: not after an error, not withheld.
+        if let (Ok(_), Some(current)) = (&r, current) {
+            s.seen.store(current, Ordering::SeqCst);
+        }
+        r
     }
 
     #[tool(
