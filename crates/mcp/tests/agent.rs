@@ -3218,3 +3218,60 @@ async fn new_only_is_tracked_per_timeframe() {
     let n = again["bars"].as_array().unwrap().len();
     assert_eq!(n, usize::from(bars[2].get("partial").is_some()));
 }
+
+/// A label is the agent's own text: one naming the pair gets the same kind of answer as any
+/// other, so labels cannot be used to test a guess of the pair.
+#[tokio::test]
+async fn a_label_naming_the_pair_gets_an_ordinary_answer() {
+    let p = preset("binance/BTCUSDT", START, true, false);
+    let h = preset_harness(history(40), now_after(40), Some(p)).await;
+    h.call("replay_begin", json!({})).await;
+    let shape = |v: &Value| -> Vec<String> {
+        let mut keys: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+        keys.extend(v["drawing"].as_object().unwrap().keys().cloned());
+        keys
+    };
+    let neutral = h
+        .call(
+            "replay_draw",
+            json!({ "kind": "level", "price": "100", "label": "support" }),
+        )
+        .await;
+    for label in ["BTCUSDT", "btc", "BTCUSDT ETHUSDT SOLUSDT BTC ETH xyz12345"] {
+        assert!(label.len() <= 40);
+        let got = h
+            .call(
+                "replay_draw",
+                json!({ "kind": "level", "price": "100", "label": label }),
+            )
+            .await;
+        assert_eq!(shape(&got), shape(&neutral), "{label}");
+        assert_eq!(got["drawing"]["label"], label);
+        // Later answers that show it still answer.
+        let st = h.call("replay_status", json!({ "lastBars": 2 })).await;
+        assert_contains(&st["drawings"].to_string(), label);
+        h.call("replay_step", json!({})).await;
+        let id = got["id"].as_str().unwrap().to_owned();
+        let left = h.call("replay_erase", json!({ "id": id })).await;
+        assert_eq!(
+            left["drawings"].as_array().unwrap().len(),
+            1,
+            "the neutral one is left"
+        );
+    }
+}
+
+/// The same for a save path that names the pair.
+#[tokio::test]
+async fn a_save_path_naming_the_pair_gets_an_ordinary_answer() {
+    let p = preset("binance/BTCUSDT", START, true, false);
+    let h = preset_harness(history(40), now_after(40), Some(p)).await;
+    h.call("replay_begin", json!({})).await;
+    for name in ["plain.replay", "BTCUSDT-guess.replay", "btc.replay"] {
+        let path = h.dir.path().join(name);
+        let got = h
+            .call("replay_save", json!({ "path": path.to_str().unwrap() }))
+            .await;
+        assert_eq!(got, json!({ "path": path.to_str().unwrap() }));
+    }
+}

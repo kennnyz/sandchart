@@ -283,7 +283,9 @@ impl ReplayAgent {
         match r {
             Ok(v) => {
                 if let Some(s) = shown.filter(|s| s.anon) {
-                    let text = v.to_string().to_ascii_lowercase();
+                    // The agent's own input echoed back is left out of the scan: withholding
+                    // an answer for it would tell the agent whether its guess was the pair.
+                    let text = without_echoed_input(&v).to_string().to_ascii_lowercase();
                     if text.contains(&s.symbol.to_ascii_lowercase()) {
                         return Err("the answer was withheld because it named the pair".into());
                     }
@@ -930,6 +932,32 @@ impl ReplayAgent {
         *slot = None;
         Ok(json!({ "trades": trades, "stats": st.stats }))
     }
+}
+
+/// A copy of an answer without what the agent wrote itself and gets back as written: the
+/// `label` of every drawing (an object under `drawing` or `drawings`) and the `path` of a
+/// saved file. Everything else, the bars' own labels too, is the server's.
+fn without_echoed_input(v: &Value) -> Value {
+    fn strip(v: &mut Value, in_drawing: bool) {
+        match v {
+            Value::Object(o) => {
+                if in_drawing {
+                    o.remove("label");
+                }
+                for (k, x) in o.iter_mut() {
+                    strip(x, in_drawing || k == "drawing" || k == "drawings");
+                }
+            }
+            Value::Array(a) => a.iter_mut().for_each(|x| strip(x, in_drawing)),
+            _ => {}
+        }
+    }
+    let mut copy = v.clone();
+    if let Some(o) = copy.as_object_mut() {
+        o.remove("path");
+    }
+    strip(&mut copy, false);
+    copy
 }
 
 /// The last look of a timeframe: the timeframe, the index of its newest bar shown and
