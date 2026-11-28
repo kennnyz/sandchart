@@ -1664,6 +1664,10 @@ async fn script(h: &Harness, anonymize: bool, catch_up: bool) -> Run {
         }
         assert_eq!(stopped, "caughtUp", "the script reaches the last bar");
         say(h.raw("replay_step", json!({})).await);
+        let late = say(h
+            .raw("replay_note", json!({ "text": "after the end" }))
+            .await);
+        assert!(late.is_null(), "a mark after catching up is refused");
         say(h
             .raw("replay_step", json!({ "bars": 3, "until": marker }))
             .await);
@@ -1719,6 +1723,14 @@ async fn stored(h: &Harness) -> Vec<Candle> {
     page.await.unwrap().candles
 }
 
+/// The cut after bar `last` falls inside a 4h and a 1d bar, so the script's final higher
+/// statuses show a forming bar.
+fn assert_inside_higher_bars(last: usize) {
+    let cut = START + (last as i64 + 1) * H;
+    assert_ne!(cut % (4 * H), 0, "the final cut closes a 4h bar");
+    assert_ne!(cut % (24 * H), 0, "the final cut closes a 1d bar");
+}
+
 fn assert_same(a: &Run, b: &Run, what: &str) {
     assert!(a.answers.len() >= 40, "{} calls", a.answers.len());
     for (i, (x, y)) in a.answers.iter().zip(&b.answers).enumerate() {
@@ -1748,6 +1760,7 @@ async fn no_answer_depends_on_bars_after_the_cut() {
         let now = T0 + first.len() as i64 * H + H / 2;
         let a = harness(first.clone(), now).await;
         let ra = script(&a, anonymize, false).await;
+        assert_inside_higher_bars(ra.last_bar);
         let k = CONTEXT + ra.last_bar;
         assert!(
             ra.last_bar >= 50 && k + 1000 < first.len(),
@@ -1776,6 +1789,7 @@ async fn no_answer_depends_on_bars_after_the_cut() {
         let b = harness(more.clone(), now_after(LAST)).await;
         let rb = script(&b, anonymize, true).await;
         assert_eq!(ra.last_bar, LAST);
+        assert_inside_higher_bars(ra.last_bar);
         // The longer exchange's bars after the cut did reach the cache.
         assert!(newest(&stored(&b).await) > START + LAST as i64 * H);
         assert_same(&ra, &rb, &what);
@@ -3380,5 +3394,120 @@ async fn an_anonymized_session_has_no_monthly_bars() {
     assert_eq!(
         e,
         "the preset session cannot start: an anonymized session cannot step monthly bars"
+    );
+}
+
+#[tokio::test]
+async fn draw_refuses_an_empty_label_and_a_wrong_scale_and_never_reuses_an_id() {
+    let h = harness(history(40), now_after(40)).await;
+    let st = h.begin(false).await["state"].clone();
+    let mut empty = draw_level(false, level(&st, 990));
+    empty["label"] = json!("");
+    assert_eq!(
+        h.fail("replay_draw", empty).await,
+        "a label needs 1 to 40 bytes, not 0"
+    );
+    let mut wrong = draw_level(false, level(&st, 990));
+    wrong["priceScale"] = json!(3);
+    assert_eq!(
+        h.fail("replay_draw", wrong).await,
+        "priceScale must be 2, the price scale of binance/BTCUSDT (prices are ticks at it), not 3"
+    );
+    for want in ["d1", "d2", "d3"] {
+        let got = h
+            .call("replay_draw", draw_level(false, level(&st, 990)))
+            .await;
+        assert_eq!(got["id"], want);
+    }
+    h.call("replay_erase", json!({ "id": "d3" })).await;
+    let got = h
+        .call("replay_draw", draw_level(false, level(&st, 990)))
+        .await;
+    assert_eq!(got["id"], "d4", "an erased id is not given again");
+    // A tick price out of range on a point is a price refusal, not a bar refusal.
+    let far = draw_span(
+        false,
+        "trend",
+        (0, json!(9_007_199_254_740_992_i64)),
+        (0, json!(1)),
+    );
+    assert_eq!(
+        h.fail("replay_draw", far).await,
+        "price 9007199254740992 is outside ±(2^53 - 1)"
+    );
+}
+
+/// The forming higher bar of an anonymized session is the index of the revealed base bars
+/// only; after catching up the last higher bar still holds the revealed bars only.
+#[tokio::test]
+async fn a_partial_higher_bar_never_shows_its_future_anonymized_or_after_catching_up() {
+    let candles = history(40);
+    let h = harness(candles.clone(), now_after(40)).await;
+    h.begin(true).await;
+    h.call("replay_step", json!({ "bars": 7 })).await;
+    let four = h
+        .call("replay_status", json!({ "timeframe": "4h", "lastBars": 1 }))
+        .await;
+    let base = h.call("replay_status", json!({ "lastBars": 4 })).await;
+    let last = &four["bars"][0];
+    assert_eq!(last["partial"], true);
+    // The base bars from the one the 4h bar opens with to the cut.
+    let all = base["bars"].as_array().unwrap();
+    let from = all
+        .iter()
+        .position(|b| b["label"] == last["label"])
+        .unwrap();
+    let inside: Vec<&Value> = all[from..].iter().collect();
+    assert_eq!(
+        inside.len(),
+        2,
+        "bars 6 and 7 of the 4h bar opening at 04:00"
+    );
+    let pick = |f: &str| {
+        inside
+            .iter()
+            .map(|b| b[f].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let num = |x: &String| x.parse::<f64>().unwrap();
+    let max = pick("high")
+        .into_iter()
+        .max_by(|a, b| num(a).total_cmp(&num(b)))
+        .unwrap();
+    let min = pick("low")
+        .into_iter()
+        .min_by(|a, b| num(a).total_cmp(&num(b)))
+        .unwrap();
+    assert_eq!(last["open"], inside[0]["open"]);
+    assert_eq!(last["high"], json!(max));
+    assert_eq!(last["low"], json!(min));
+    assert_eq!(last["close"], inside.last().unwrap()["close"]);
+
+    // Plain, caught up at bar 40: the last 4h bar holds bars up to 40 only.
+    let more = history(80);
+    let h = harness(more.clone(), now_after(80)).await;
+    h.clock
+        .store(now_after(40), std::sync::atomic::Ordering::SeqCst);
+    h.begin(false).await;
+    let stepped = h.call("replay_step", json!({ "bars": 5000 })).await;
+    assert_eq!(stepped["stopped"], "caughtUp", "{stepped}");
+    let st = h
+        .call("replay_status", json!({ "timeframe": "4h", "lastBars": 1 }))
+        .await;
+    let cut = st["state"]["cut"].as_i64().unwrap();
+    let opens = (cut - 1).div_euclid(4 * H) * 4 * H;
+    let inside: Vec<&Candle> = more
+        .iter()
+        .filter(|c| c.open_time >= opens && c.open_time < cut)
+        .collect();
+    let bar = &st["bars"][0];
+    assert_eq!(
+        bar["high"],
+        price(inside.iter().map(|c| c.high).max().unwrap())
+    );
+    assert_eq!(bar["close"], price(inside.last().unwrap().close));
+    assert_eq!(
+        bar["volume"],
+        format_scaled(inside.iter().map(|c| c.volume).sum::<i64>(), 5)
     );
 }

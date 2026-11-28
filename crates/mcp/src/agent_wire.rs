@@ -240,8 +240,6 @@ pub struct IndicatorOnInput {
 /// The one refusal of a bar that is not revealed: the same in every session, so it says
 /// nothing about the times or the prices of the pair.
 pub const BAR_REFUSED: &str = "a bar must be one of the revealed bars";
-/// Most bars a bar number may be away from the start (a month walk is bounded by it).
-const MAX_BAR_NUMBER: i64 = 1_000_000;
 
 pub const SHORTS_REFUSED: &str =
     "this session takes longs only; replay_begin with allowShort to allow shorts";
@@ -318,20 +316,23 @@ pub fn aligned(module: &str, at: &[i64], times: &[i64], computed: &Computed) -> 
     }
 }
 
-/// What the agent reads for an engine error. The simulation's trade rules become plain
-/// advice; in an anonymized session anything else that may carry a time, a price or the
-/// pair is replaced by a notice.
-/// A refused mark for the agent: an anchor the engine finds off the revealed bars (it names
-/// the time) becomes [`BAR_REFUSED`] in every session; anything else as [`engine_message`].
+/// A refused mark for the agent: an anchor the engine finds off the revealed bars (its
+/// message names the time) becomes [`BAR_REFUSED`] in every session; anything else as
+/// [`engine_message`].
 pub fn mark_message(e: &EngineError, anon: bool) -> String {
+    let off_the_bars = |m: &str| {
+        (m.starts_with("point a: ") || m.starts_with("point b: "))
+            && (m.contains("is not the open time of a candle") || m.contains("closes at"))
+    };
     match e {
-        EngineError::Replay(m) if m.starts_with("point a: ") || m.starts_with("point b: ") => {
-            BAR_REFUSED.into()
-        }
+        EngineError::Replay(m) if off_the_bars(m) => BAR_REFUSED.into(),
         _ => engine_message(e, anon),
     }
 }
 
+/// What the agent reads for an engine error. The simulation's trade rules become plain
+/// advice; in an anonymized session anything else that may carry a time, a price or the
+/// pair is replaced by a notice.
 pub fn engine_message(e: &EngineError, anon: bool) -> String {
     let msg = e.to_string();
     let rule = msg
@@ -378,8 +379,6 @@ pub struct View {
     pub anon: Option<Anon>,
     pub base: Timeframe,
     pub price_scale: u8,
-    /// The session's start: the close of bar 0, the bar revealed at the begin.
-    pub start: i64,
 }
 
 /// The open time of the base bar that closes at `t`.
@@ -459,56 +458,23 @@ impl View {
         }
     }
 
-    /// A trade; its side is `buy` or `sell`, as the agent sends it.
     /// The open time of the bar the agent named: by number when anonymized (as the labels
     /// count them), else its open time as given. Whether it is a revealed bar is the
     /// engine's check.
     pub fn bar_open(&self, bar: i64) -> Result<i64, String> {
-        if self.anon.is_none() {
-            return Ok(bar);
+        match self.anon {
+            None => Ok(bar),
+            Some(a) => a.bar_open(bar).ok_or_else(|| BAR_REFUSED.to_owned()),
         }
-        if bar.unsigned_abs() > MAX_BAR_NUMBER.unsigned_abs() {
-            return Err(BAR_REFUSED.into());
-        }
-        if let Some(ms) = self.base.fixed_ms() {
-            return (bar - 1)
-                .checked_mul(ms)
-                .and_then(|d| self.start.checked_add(d))
-                .ok_or_else(|| BAR_REFUSED.to_owned());
-        }
-        // Calendar months: walk the buckets, as the labels count them.
-        let mut cur = self.start;
-        for _ in bar..1 {
-            cur = self.base.bucket_start(cur - 1);
-        }
-        for _ in 1..bar {
-            cur = self.base.bucket_end(cur);
-        }
-        Ok(cur)
     }
 
     /// A bar by its open time in the agent's input terms: its number when anonymized (the
     /// integer of its label), else the time.
     pub fn bar_number(&self, open_time: i64) -> Value {
-        if self.anon.is_none() {
-            return open_time.into();
+        match self.anon {
+            None => open_time.into(),
+            Some(a) => a.bar_number(open_time).into(),
         }
-        if let Some(ms) = self.base.fixed_ms() {
-            return ((open_time - self.start).div_euclid(ms) + 1).into();
-        }
-        let (mut n, mut cur) = (1i64, self.start);
-        if open_time >= self.start {
-            while self.base.bucket_end(cur) <= open_time {
-                cur = self.base.bucket_end(cur);
-                n += 1;
-            }
-        } else {
-            while cur > open_time {
-                cur = self.base.bucket_start(cur - 1);
-                n -= 1;
-            }
-        }
-        n.into()
     }
 
     /// A drawing of the session at `cut`: its kind, label and points in the agent's terms,
@@ -553,6 +519,7 @@ impl View {
         Value::Object(m)
     }
 
+    /// A trade; its side is `buy` or `sell`, as the agent sends it.
     pub fn trade(&self, t: &Trade) -> Value {
         if self.anon.is_none() {
             let mut v = wire::trade(t, self.price_scale);

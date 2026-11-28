@@ -503,7 +503,6 @@ impl ReplayAgent {
                 anon,
                 base,
                 price_scale: instrument.price_scale,
-                start: st.cut,
             },
             instrument,
             allow_short,
@@ -852,9 +851,15 @@ impl ReplayAgent {
         Ok((st.cut, st.marks))
     }
 
-    /// A price the agent gave for a mark, rounded to the nearest tick.
+    /// A price the agent gave for a mark, rounded to the nearest tick. Ticks outside
+    /// ±(2^53 - 1) are refused here, as the engine words it for a level, so that a point's
+    /// price is not taken for its bar.
     fn mark_price(&self, s: &Session, what: &str, p: &PriceInput) -> Result<i64, Fail> {
-        Ok(s.view.ticks(what, p, Round::Nearest)?)
+        let t = s.view.ticks(what, p, Round::Nearest)?;
+        if t.unsigned_abs() > sandchart_core::JS_SAFE_MAX.unsigned_abs() {
+            return Err(format!("price {t} is outside ±(2^53 - 1)").into());
+        }
+        Ok(t)
     }
 
     fn point(&self, s: &Session, what: &str, p: &PointInput) -> Result<Anchor, Fail> {
@@ -1141,10 +1146,10 @@ impl ReplayAgent {
     }
 
     #[tool(
-        description = "The session's state, the last revealed bars (lastBars, at most 200) \
-                       with up to 5 indicators' values, your drawings and the pair's lines at \
-                       the cut. Ask for a higher timeframe to see the bigger picture; its last \
-                       bar is still forming.",
+        description = "The state, the last revealed bars (lastBars, at most 200) with up to 5 \
+                       indicators (on index prices when anonymized, so last digits can differ \
+                       from the chart), your drawings and the pair's lines. Ask for a higher \
+                       timeframe for the bigger picture; its last bar is still forming.",
         annotations(read_only_hint = true)
     )]
     async fn replay_status(&self, Parameters(p): Parameters<StatusInput>) -> ToolResult {
