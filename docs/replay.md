@@ -141,7 +141,7 @@ All results are worked out by the app's engine, from the bars and the commands y
 
 **Save** asks where to put the file. It is plain JSON, one candle and one command per line, so two files compare well in a diff. It holds:
 
-- the format version (2);
+- the format version: 2, or 3 when the session has marks (below);
 - the pair (source, symbol, base and quote asset, price and quantity decimals) and the base timeframe, the one the replay steps;
 - the candles: the context before the start and every revealed bar, as whole numbers in the pair's tick and lot size. The app saves **no bar after the current one**;
 - the start and the cut as times: the close time of the first replayed bar and of the current one;
@@ -150,6 +150,8 @@ All results are worked out by the app's engine, from the bars and the commands y
 - a SHA-256 hash of the candles. It covers the candles only, not the pair, the timeframe, the times or the commands.
 
 Files saved by earlier versions (format 1, which counted bars by index) still open and give the same trades; saving one again writes format 2.
+
+**Marks.** A replay an agent marked (see [Watching an agent](#watching-an-agent)) is saved as **version 3**: version 2 plus `"marks"`, a list of the agent's drawings, erasures, notes and indicators, each with the bar it was made on. A replay without marks is still saved as version 2, which Sandchart 0.5.0 opens too. Version 3 is written only when there are marks, and older versions of the app refuse it (`made by a newer Sandchart`). Opening a version 3 file shows its marks read-only as you step through it, each from the bar it was made on, as when watching. The marks are checked like the rest of the file (their limits, and that each one sits on a bar of the file); a file whose marks are wrong is refused. The hash still covers the candles only. **The trades and the statistics never depend on marks**: the file gives the same results with or without them.
 
 It holds no results. **Open** reads the file, checks its version, its limits, that every candle opens on its timeframe's grid (an hourly candle on the hour) and closes before 2^53 − 1 ms, and the hash of its candles, and plays the commands again to get the trades and statistics. A file that fails a check is refused, and the replay you had open stays as it was. A strip above the chart says what is wrong in plain words (not a Sandchart replay file, made by a newer Sandchart, or damaged or edited), with the exact reason in its tooltip; × closes it. An opened file switches the chart to its pair and timeframe, and since it has no bar after its current one, it cannot be stepped further.
 
@@ -192,7 +194,17 @@ One strip at a time above the chart says what is happening with the session:
 
 The next news from the agent replaces a message shown before it, such as the one about a lower timeframe.
 
-The results are the same simulation as a manual replay, with the agent's commands in order, so a `.replay` file saved from a watched session (or by the agent with `replay_save`) opens with the same trades and numbers. In an anonymized session the agent sees index prices and bar numbers; you see the real chart.
+### What the agent marks
+
+Besides trades, an agent can draw, write notes and switch indicators on (see [Marks](mcp.md#marks-drawings-notes-and-indicators)). You see them on the chart as it goes. They are read-only and belong to the replay; they do not touch your own drawings or indicators.
+
+- **Levels, trend lines and zones** are drawn dashed, all in one colour that is not the default drawing colour, each with its label if it has one (a level's label sits at the right edge, a trend line's or a zone's near its later point). A zone is a shaded rectangle. They cannot be selected, moved, styled or deleted, a click on one selects nothing, they are not saved with your drawings, and they do not appear on the pair's chart outside the replay.
+- **Notes** show in three places: a small marker under the bar the note is on (hover it to read the first line); the newest note as one line under the chart, with its time (the full text is in its tooltip; the line takes a row of space once the first note arrives); and the full list under **Notes** in the results panel. The panel's header has a **Trades | Notes** toggle once the session has a note; the list shows each note's time and text, newest first, and a click on a row scrolls the chart to that bar.
+- **Indicators the agent switched on** appear in the legend with an **Agent** tag, next to yours, computed over the revealed bars. They have no settings, hide or remove buttons. They stay after **Disconnect** and go when the replay closes. Your own indicators stay as they are and are not changed.
+- **Marks come in step with the bars.** A mark shows only when the view reaches the bar where the agent made it, and an erased drawing disappears at the bar where it was erased; stepping or playing a replay never shows a mark early. A paced view (1x to 5x or 10x) holds for about 2 seconds on a bar that has a note, so it can be read; **Live** does not hold.
+- **Waiting for the agent.** When the shown point is the agent's newest one and the session is still active, the bar says **waiting for the agent** where the lag (−26 bars) was: everything the agent did is shown, and the next bar comes when it steps.
+
+The results are the same simulation as a manual replay, with the agent's commands in order, so a `.replay` file saved from a watched session (or by the agent with `replay_save`) opens with the same trades and numbers, and with the same marks (the file is version 3 when there are any). In an anonymized session the agent sees index prices and bar numbers; you see the real chart.
 
 ## Limits
 
