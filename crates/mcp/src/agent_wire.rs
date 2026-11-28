@@ -197,9 +197,6 @@ const SAFE_PREFIXES: [&str; 5] = [
     "the line does not fit",
 ];
 
-/// What the agent reads for an engine error. The simulation's trade rules become plain
-/// advice; in an anonymized session anything else that may carry a time, a price or the
-/// pair is replaced by a notice.
 /// A failed step for the agent: the engine's error worded for the session, and whether
 /// the cut moved before it failed (bars were revealed, or the step stood but could not be
 /// published).
@@ -228,6 +225,9 @@ pub fn aligned(module: &str, at: &[i64], times: &[i64]) -> Result<(), String> {
     }
 }
 
+/// What the agent reads for an engine error. The simulation's trade rules become plain
+/// advice; in an anonymized session anything else that may carry a time, a price or the
+/// pair is replaced by a notice.
 pub fn engine_message(e: &EngineError, anon: bool) -> String {
     let msg = e.to_string();
     let rule = msg

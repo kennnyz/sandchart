@@ -56,8 +56,8 @@ struct IsoCase {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SummaryCase {
-    price_scale: u32,
-    qty_scale: u32,
+    price_scale: u8,
+    qty_scale: u8,
     candles: Vec<CandleCase>,
     bars: Vec<BarCase>,
 }
@@ -131,7 +131,7 @@ fn ticks_matches_fixture() {
         let err = anon(c.ref_ticks)
             .ticks(c.index, Round::Nearest)
             .unwrap_err();
-        assert!(err.contains("range"), "{err}");
+        assert_eq!(err, "the level is outside the price range of this session");
     }
 }
 
@@ -166,15 +166,26 @@ fn volume_matches_fixture() {
     for c in fixture().volume {
         let a = Anon::new(100, 0, Timeframe::H4, c.mean).unwrap();
         assert_eq!(a.volume(c.v), c.text, "mean {} v {}", c.mean, c.v);
+        // The indicators of a session read the same hundredths as numbers.
+        let hundredths: i64 = c.text.replace('.', "").parse().unwrap();
+        assert_eq!(
+            a.volume_hundredths(c.v),
+            hundredths,
+            "mean {} v {}",
+            c.mean,
+            c.v
+        );
     }
 }
 
 #[test]
 fn new_refuses_zero_reference() {
-    assert!(Anon::new(0, 0, Timeframe::H4, 1).is_err());
-    assert!(Anon::new(-5, 0, Timeframe::H4, 1).is_err());
-    assert!(Anon::new(100, 0, Timeframe::H4, 0).is_err());
-    assert!(Anon::new(100, 0, Timeframe::H4, -1).is_err());
+    let price = "the reference price of an anonymized session must be above zero";
+    let volume = "the mean volume of an anonymized session must be above zero";
+    assert_eq!(Anon::new(0, 0, Timeframe::H4, 1), Err(price.into()));
+    assert_eq!(Anon::new(-5, 0, Timeframe::H4, 1), Err(price.into()));
+    assert_eq!(Anon::new(100, 0, Timeframe::H4, 0), Err(volume.into()));
+    assert_eq!(Anon::new(100, 0, Timeframe::H4, -1), Err(volume.into()));
     assert!(Anon::new(100, 0, Timeframe::H4, 1).is_ok());
 }
 

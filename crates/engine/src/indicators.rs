@@ -963,10 +963,9 @@ async fn revealed_bars(r: ReplayBars, anon: Option<Anon>) -> Result<Arc<Vec<Bar>
 }
 
 /// Bars of an anonymized session: OHLC in index units at [`INDEX_SCALE`] decimals (the
-/// reference price is 100), volume in hundredths of the mean volume, rounded half up as the
-/// agent's bar summary shows it.
+/// reference price is 100), volume in hundredths of the mean volume as the agent's bar
+/// summary shows it.
 fn anonymized(candles: &[Candle], inst: &Instrument, a: &Anon) -> Vec<Bar> {
-    let mean = i128::from(a.mean_volume);
     let shown: Vec<Candle> = candles
         .iter()
         .map(|c| Candle {
@@ -975,8 +974,7 @@ fn anonymized(candles: &[Candle], inst: &Instrument, a: &Anon) -> Vec<Bar> {
             high: a.index(c.high),
             low: a.index(c.low),
             close: a.index(c.close),
-            volume: i64::try_from((i128::from(c.volume) * 200 + mean) / (2 * mean))
-                .unwrap_or(i64::MAX),
+            volume: a.volume_hundredths(c.volume),
         })
         .collect();
     let scaled = Instrument {

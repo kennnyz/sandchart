@@ -638,13 +638,7 @@ impl ReplayAgent {
         }
         let (st, close) = self.snapshot(s, n)?;
         let (scale, qty) = (s.instrument.price_scale, s.instrument.qty_scale);
-        let bars = bar_summary(
-            &st.bars,
-            n,
-            u32::from(scale),
-            u32::from(qty),
-            s.view.anon.as_ref(),
-        );
+        let bars = bar_summary(&st.bars, n, scale, qty, s.view.anon.as_ref());
         let times: Vec<i64> = st.bars.iter().map(|c| c.open_time).collect();
         let mut indicators = Vec::new();
         for (meta, params) in resolved {

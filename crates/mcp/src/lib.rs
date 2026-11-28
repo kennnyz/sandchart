@@ -77,7 +77,7 @@ pub(crate) fn err(e: impl Display) -> String {
 }
 
 /// Runs a sync engine call off the async threads.
-pub(crate) async fn blocking<T: Send + 'static>(
+async fn blocking<T: Send + 'static>(
     engine: &Arc<Engine>,
     f: impl FnOnce(&Engine) -> Result<T, EngineError> + Send + 'static,
 ) -> Result<T, String> {
@@ -108,12 +108,6 @@ pub(crate) fn check_name(what: &str, s: &str) -> Result<(), String> {
         return Err(format!("{what} must be 1 to {MAX_NAME_BYTES} bytes"));
     }
     Ok(())
-}
-
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// Ticks stated at `scale` must be at the pair's own: another scale is almost always a
@@ -169,7 +163,7 @@ fn param_value(meta: &Meta, name: &str, v: &Value) -> Result<ParamValue, String>
     })
 }
 
-pub(crate) fn param_json(v: &ParamValue) -> Value {
+fn param_json(v: &ParamValue) -> Value {
     match v {
         ParamValue::Int(i) => json!(i),
         ParamValue::Float(f) => json!(f),
@@ -618,7 +612,8 @@ impl Sandchart {
         // Back from the bar after endT, so an old position is reached however long ago it
         // ended; one that ends from now on reads the newest candles.
         let bar = tf.fixed_ms().unwrap_or(MONTH_MS);
-        let before = Some(p.position.end_t.saturating_add(bar)).filter(|&t| t <= now_ms());
+        let before =
+            Some(p.position.end_t.saturating_add(bar)).filter(|&t| t <= self.engine.now_ms());
         let (entry, limit) = (p.position.entry.t, MAX_BARS as usize);
         let f = self.fetch(&inst.id, tf, limit, before, Some(entry)).await?;
         if !f.at_history_start && f.candles.first().is_some_and(|c| c.open_time > entry) {

@@ -26,17 +26,18 @@ pub enum Round {
 }
 
 /// Index prices of one session: the reference price (the close at the session's start) is
-/// 100.00.
+/// 100.0000. Made by [`Anon::new`] only, which refuses a reference or a mean volume that is
+/// not positive (either is a divisor).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Anon {
     /// The reference price in ticks.
-    pub ref_ticks: i64,
+    ref_ticks: i64,
     /// Close time of the base candle (bar 0), which is the open time of bar 1.
-    pub start: i64,
+    start: i64,
     /// Timeframe the bars are counted in.
-    pub base: Timeframe,
+    base: Timeframe,
     /// Mean volume of the bars before the start, the unit of [`Anon::volume`].
-    pub mean_volume: i64,
+    mean_volume: i64,
 }
 
 impl Anon {
@@ -48,10 +49,10 @@ impl Anon {
         mean_volume: i64,
     ) -> Result<Anon, String> {
         if ref_ticks <= 0 {
-            return Err("The reference price of an anonymized session must be above zero".into());
+            return Err("the reference price of an anonymized session must be above zero".into());
         }
         if mean_volume <= 0 {
-            return Err("The mean volume of an anonymized session must be above zero".into());
+            return Err("the mean volume of an anonymized session must be above zero".into());
         }
         Ok(Anon {
             ref_ticks,
@@ -77,9 +78,7 @@ impl Anon {
         let v = div_round(n, INDEX_REF, round);
         let max = i128::from(JS_SAFE_MAX);
         if v.abs() > max {
-            return Err(format!(
-                "The index {index} is outside the price range of this session"
-            ));
+            return Err("the level is outside the price range of this session".into());
         }
         Ok(i64::try_from(v).expect("checked against the safe range"))
     }
@@ -120,15 +119,22 @@ impl Anon {
         n
     }
 
-    /// A volume as a multiple of the mean volume with two decimals, e.g. `"1.37"`.
-    pub fn volume(&self, v: i64) -> String {
-        let hundredths = div_round(
+    /// A volume in hundredths of the mean volume, rounded half away from zero: what the
+    /// agent reads as [`Anon::volume`] and its indicators get as the bar's volume.
+    pub fn volume_hundredths(&self, v: i64) -> i64 {
+        let h = div_round(
             i128::from(v) * 100,
             i128::from(self.mean_volume),
             Round::Nearest,
         );
+        i64::try_from(h).unwrap_or(if h < 0 { i64::MIN } else { i64::MAX })
+    }
+
+    /// A volume as a multiple of the mean volume with two decimals, e.g. `"1.37"`.
+    pub fn volume(&self, v: i64) -> String {
+        let hundredths = self.volume_hundredths(v);
         let sign = if hundredths < 0 { "-" } else { "" };
-        let h = hundredths.abs();
+        let h = hundredths.unsigned_abs();
         format!("{sign}{}.{:02}", h / 100, h % 100)
     }
 }
@@ -156,8 +162,8 @@ pub struct SummaryBar {
 pub fn bar_summary(
     revealed: &[Candle],
     n: usize,
-    price_scale: u32,
-    qty_scale: u32,
+    price_scale: u8,
+    qty_scale: u8,
     anon: Option<&Anon>,
 ) -> Vec<SummaryBar> {
     let n = n.min(MAX_SUMMARY_BARS).min(revealed.len());
@@ -176,14 +182,14 @@ pub fn bar_summary(
                 }
             }
             None => {
-                let px = |t| format_scaled(t, price_scale as u8);
+                let px = |t| format_scaled(t, price_scale);
                 SummaryBar {
                     label: iso_minute(c.open_time),
                     open: px(c.open),
                     high: px(c.high),
                     low: px(c.low),
                     close: px(c.close),
-                    volume: format_scaled(c.volume, qty_scale as u8),
+                    volume: format_scaled(c.volume, qty_scale),
                 }
             }
         })
