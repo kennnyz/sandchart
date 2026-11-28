@@ -232,15 +232,6 @@ fn count(events: &[FollowEvent], e: &FollowEvent) -> usize {
     events.iter().filter(|x| *x == e).count()
 }
 
-/// A state without `at_end`: after a failed row the follower holds no unchecked candle past
-/// its cut, so it is at its end while the bars, trades and statistics stay as they were.
-fn shown(st: ReplayState) -> ReplayState {
-    ReplayState {
-        at_end: false,
-        ..st
-    }
-}
-
 fn refused<T: std::fmt::Debug>(r: Result<T, EngineError>, msg: &str) {
     match r {
         Err(EngineError::Replay(m)) => assert_eq!(m, msg),
@@ -319,14 +310,16 @@ async fn hash_mismatch_fails_and_keeps_the_last_state() {
     t.step(10).await;
     sleep(one_check()).await;
     assert_eq!(drain(&mut rx), vec![FollowEvent::Failed(FAILED.into())]);
-    assert_eq!(shown(t.app_state()), shown(good.clone()));
+    // All of it, `at_end` too: dropping the unchecked candles does not end the session.
+    assert_eq!(t.app_state(), good);
+    assert!(!t.app_state().at_end);
     assert_eq!(t.app.replay_export().unwrap(), good_export);
 
     // It keeps polling: the next row fails again, and the state stays.
     t.step(1).await;
     sleep(one_check()).await;
     assert_eq!(drain(&mut rx), vec![FollowEvent::Failed(FAILED.into())]);
-    assert_eq!(shown(t.app_state()), shown(good));
+    assert_eq!(t.app_state(), good);
 }
 
 #[tokio::test(start_paused = true)]
@@ -364,7 +357,7 @@ async fn failed_then_matching_row_recovers() {
     t.step(10).await;
     sleep(one_check()).await;
     assert_eq!(drain(&mut rx), vec![FollowEvent::Failed(FAILED.into())]);
-    assert_eq!(shown(t.app_state()), shown(good));
+    assert_eq!(t.app_state(), good);
 
     // The cache holds the agent's bar again: the next row matches.
     t.store(&[bar(55)]);
@@ -387,10 +380,69 @@ async fn ended_session_sends_ended() {
     t.agent.agent_end("a").await.unwrap();
     sleep(one_check()).await;
     assert_eq!(drain(&mut rx), vec![FollowEvent::Ended]);
-    // Once only; the session stays shown.
+    // Once only; the session stays shown, at its end: the agent's will not go on.
     sleep(FOLLOW_STALE * 2).await;
     assert!(drain(&mut rx).is_empty());
-    t.assert_same();
+    let st = t.app_state();
+    assert!(st.at_end);
+    assert_eq!(
+        ReplayState {
+            at_end: false,
+            ..st
+        },
+        t.agent_state()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn ended_is_sent_after_a_failed_row() {
+    let t = setup();
+    t.begin().await;
+    t.store(&[Candle {
+        close: bar(55).close + 1,
+        ..bar(55)
+    }]);
+    t.app.replay_follow("a").await.unwrap();
+    let mut rx = t.app.follow_events();
+    let _run = t.follow_loop();
+    t.step(10).await;
+    sleep(one_check()).await;
+    assert_eq!(drain(&mut rx), vec![FollowEvent::Failed(FAILED.into())]);
+    t.agent.agent_end("a").await.unwrap();
+    sleep(one_check()).await;
+    assert_eq!(
+        drain(&mut rx),
+        vec![FollowEvent::Failed(FAILED.into()), FollowEvent::Ended]
+    );
+    sleep(FOLLOW_STALE * 2).await;
+    assert!(drain(&mut rx).is_empty(), "no Stale for an ended session");
+}
+
+#[tokio::test(start_paused = true)]
+async fn unfollow_after_a_failed_row_reads_the_dropped_candles_again() {
+    let t = setup();
+    t.begin().await;
+    t.store(&[Candle {
+        close: bar(55).close + 1,
+        ..bar(55)
+    }]);
+    let good = t.app.replay_follow("a").await.unwrap();
+    let _run = t.follow_loop();
+    t.step(10).await;
+    sleep(one_check()).await;
+    assert_eq!(t.app_state(), good);
+
+    t.app.replay_unfollow();
+    // As if it had never failed: the cached candles after the cut are there to step to.
+    let st = t.app_state();
+    assert_eq!(st.cut, cut_after(FIRST));
+    assert!(!st.at_end);
+    for _ in 0..3 {
+        t.app.replay_step(20).await.unwrap();
+    }
+    let st = t.app_state();
+    assert_eq!(st.cut, cut_after(BARS - 1));
+    assert!(st.at_end);
 }
 
 #[tokio::test(start_paused = true)]
@@ -551,6 +603,52 @@ async fn unfollow_jumps_to_the_agents_cut_and_export_equals_the_writers() {
     // A finished, ordinary session: steps and commands as a file's session takes them.
     t.app.replay_step(1).await.unwrap();
     assert_eq!(t.app_state().cut, start + 11 * H);
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_follow_twice_returns_at_once() {
+    let t = setup();
+    t.begin().await;
+    let _run = t.follow_loop();
+    tokio::task::yield_now().await;
+    tokio::time::timeout(Duration::from_millis(1), t.app.run_follow())
+        .await
+        .expect("a second loop returns at once");
+    // The first one still follows.
+    t.app.replay_follow("a").await.unwrap();
+    t.step(2).await;
+    sleep(one_check()).await;
+    t.assert_same();
+}
+
+#[tokio::test(start_paused = true)]
+async fn follow_works_when_the_follower_has_more_history_before_the_start() {
+    let t = setup();
+    // The agent begins with 50 bars of context before the start.
+    let begun = t.begin().await;
+    assert_eq!(begun.start, 50);
+    // Older bars reach the cache later, so the app's session has more context. Context bars
+    // may differ between the two; the hash covers the bars from the start on only.
+    t.store(&bars(-300, 0));
+    t.step(3).await;
+    t.open_trade().await;
+    t.step(2).await;
+    let st = t.app.replay_follow("a").await.unwrap();
+    let _run = t.follow_loop();
+    t.step(4).await;
+    sleep(one_check()).await;
+    let (app, agent) = (t.app_state(), t.agent_state());
+    assert_eq!(st.start, 350);
+    assert_eq!(app.start, 350);
+    assert_eq!(agent.start, 50);
+    assert_eq!(
+        app.bars[app.start as usize..],
+        agent.bars[agent.start as usize..]
+    );
+    assert_eq!((app.cut, app.at_end), (agent.cut, agent.at_end));
+    assert_eq!(app.trades, agent.trades);
+    assert_eq!(app.stats, agent.stats);
+    assert_eq!(app.cut, cut_after(FIRST + 9));
 }
 
 #[tokio::test]

@@ -82,7 +82,9 @@ async fn publish_writes_cut_commands_and_hash() {
     assert_eq!(row.commands, vec![open_long(st.cut)]);
     assert!(row.anonymize && !row.allow_short && row.active);
     let all: Vec<Candle> = (0..BARS).map(bar).collect();
-    assert_eq!(row.candle_hash, candle_hash(revealed(TF, &all, st.cut)));
+    // From bar 50, the one that closes at the start, through the cut: no context.
+    assert_eq!(row.candle_hash, candle_hash(&all[50..51]));
+    assert_ne!(row.candle_hash, candle_hash(revealed(TF, &all, st.cut)));
 }
 
 #[tokio::test]
@@ -194,6 +196,9 @@ async fn concurrent_publishes_leave_the_newest_state() {
     assert_eq!(row.updated_at, T0 + BARS * H + 19);
     // The row is one whole snapshot: its hash belongs to its own cut.
     let all: Vec<Candle> = (0..BARS).map(bar).collect();
-    assert_eq!(row.candle_hash, candle_hash(revealed(TF, &all, row.cut)));
+    assert_eq!(
+        row.candle_hash,
+        candle_hash(&revealed(TF, &all, row.cut)[20..])
+    );
     assert!(row.cut > st.cut && row.cut <= st.cut + 20 * H);
 }

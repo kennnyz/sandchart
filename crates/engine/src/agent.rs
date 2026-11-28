@@ -3,7 +3,7 @@
 //! side that follows such a row (ADR 0009, decisions 1 and 6).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use sandchart_store::AgentSessionRow;
@@ -39,6 +39,8 @@ pub(crate) struct FollowHub {
     events: broadcast::Sender<FollowEvent>,
     /// Bars per second; 0 is "Live".
     speed: AtomicU32,
+    /// [`Engine::run_follow`] is running: a second one would follow the same session twice.
+    running: AtomicBool,
     /// `data_version` reads of the follow loop.
     #[cfg(test)]
     pub(crate) reads: std::sync::atomic::AtomicU64,
@@ -50,6 +52,7 @@ impl Default for FollowHub {
             wake: Notify::new(),
             events: broadcast::channel(FOLLOW_BUFFER).0,
             speed: AtomicU32::new(0),
+            running: AtomicBool::new(false),
             #[cfg(test)]
             reads: Default::default(),
         }
@@ -64,6 +67,15 @@ impl FollowHub {
 
     fn speed(&self) -> Option<u32> {
         Some(self.speed.load(Ordering::Relaxed)).filter(|&n| n > 0)
+    }
+}
+
+/// Clears the running flag of [`Engine::run_follow`] when it stops.
+struct Running<'a>(&'a AtomicBool);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 
@@ -164,7 +176,15 @@ impl Engine {
     ///
     /// With nothing followed it waits for [`Engine::replay_follow`] and reads nothing. Runs
     /// until the engine's runtime stops; spawn it once.
+    ///
+    /// A second call while one runs logs and returns at once; once the running one is
+    /// dropped (its task aborted), it can be spawned again.
     pub async fn run_follow(&self) {
+        if self.follow.running.swap(true, Ordering::SeqCst) {
+            eprintln!("the follow loop is already running; not starting a second one");
+            return;
+        }
+        let _running = Running(&self.follow.running);
         loop {
             let wake = self.follow.wake.notified();
             match self.followed() {
@@ -179,6 +199,8 @@ impl Engine {
         let hub = &self.follow;
         // `None`: the first check reads the row, so a write since the follow began counts.
         let mut seen = None;
+        // `data_version` could not be read at the last check (logged once per failing run).
+        let mut failing = false;
         let mut changed_at = Instant::now();
         let mut check_at = changed_at;
         let (mut stale, mut ended) = (false, false);
@@ -189,7 +211,7 @@ impl Engine {
             let now = Instant::now();
             if now >= check_at {
                 check_at = now + FOLLOW_CHECK;
-                match self.follow_check(sid, &mut seen).await {
+                match self.follow_check(sid, &mut seen, &mut failing).await {
                     Checked::Same => {}
                     Checked::Gone => return,
                     Checked::Taken(moved) => {
@@ -245,11 +267,20 @@ impl Engine {
 
     /// Reads `data_version`; when it moved since `seen`, reads the row and takes it if its
     /// `updated_at` did too.
-    async fn follow_check(&self, sid: u64, seen: &mut Option<u32>) -> Checked {
+    async fn follow_check(&self, sid: u64, seen: &mut Option<u32>, failing: &mut bool) -> Checked {
         #[cfg(test)]
         self.follow.reads.fetch_add(1, Ordering::SeqCst);
-        let Ok(version) = blocking(&self.shared.store, |s| s.data_version()).await else {
-            return Checked::Same;
+        let version = match blocking(&self.shared.store, |s| s.data_version()).await {
+            Ok(v) => {
+                *failing = false;
+                v
+            }
+            Err(e) => {
+                if !std::mem::replace(failing, true) {
+                    eprintln!("cannot read whether the followed agent session changed: {e}");
+                }
+                return Checked::Same;
+            }
         };
         if *seen == Some(version) {
             return Checked::Same;

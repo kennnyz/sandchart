@@ -24,7 +24,8 @@ pub struct AgentSessionRow {
     pub allow_short: bool,
     /// Stored as JSON text.
     pub commands: Vec<Command>,
-    /// `core::replay::candle_hash` of the revealed base candles.
+    /// `core::replay::candle_hash` of the revealed base candles from the one that closes at
+    /// `start` through `cut` (the context before the start is left out).
     pub candle_hash: String,
     /// False after `replay_end`.
     pub active: bool,

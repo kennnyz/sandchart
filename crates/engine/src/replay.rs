@@ -84,6 +84,9 @@ pub(crate) struct Follow {
     active: bool,
     /// The `updated_at` of the last row read, whether it matched or not.
     updated_at: i64,
+    /// A row failed and the candles past the last good cut were dropped; unfollowing reads
+    /// them from the cache again.
+    dropped: bool,
 }
 
 impl Follow {
@@ -95,6 +98,7 @@ impl Follow {
             caught_up_at: row.caught_up_at,
             active: row.active,
             updated_at: row.updated_at,
+            dropped: false,
         }
     }
 }
@@ -347,15 +351,19 @@ fn follow_failed() -> EngineError {
     )
 }
 
-/// Whether the revealed candles of `candles` at `cut` are the ones `hash` was made of;
-/// hashed off the async threads.
+/// Whether the agent's span of `candles` (see [`Session::agent_span`]) from `start` to `cut`
+/// is the one `hash` was made of; hashed off the async threads.
 async fn same_candles(
     base: Timeframe,
     candles: Arc<Vec<Candle>>,
+    start: i64,
     cut: i64,
     hash: String,
 ) -> Result<bool, EngineError> {
-    crate::spawn_blocking(move || Ok(candle_hash(revealed(base, &candles, cut)) == hash)).await
+    crate::spawn_blocking(move || {
+        Ok(candle_hash(Session::agent_span(base, &candles, start, cut)) == hash)
+    })
+    .await
 }
 
 fn caught_up_error(what: &str) -> EngineError {
@@ -371,6 +379,19 @@ fn closed_by(candles: &mut Vec<Candle>, tf: Timeframe, now: i64) {
 }
 
 impl Session {
+    /// The base candles an agent session's `candle_hash` is made of, by the writer and by a
+    /// follower alike: from the one that closes at `start` through `cut`. The context before
+    /// the start is left out, so a cache with more or less history before it still matches.
+    pub(crate) fn agent_span(
+        base: Timeframe,
+        candles: &[Candle],
+        start: i64,
+        cut: i64,
+    ) -> &[Candle] {
+        let first = revealed(base, candles, start).len().saturating_sub(1);
+        &revealed(base, candles, cut)[first..]
+    }
+
     fn revealed_len(&self) -> usize {
         revealed(self.base, &self.candles, self.cut).len()
     }
@@ -465,7 +486,11 @@ impl Session {
             start: start as u32,
             current: bars.len().saturating_sub(1) as u32,
             cut: self.cut,
-            at_end: shown.len() == self.candles.len() && !self.wants_more(),
+            // A followed session ends where the agent's does, whatever candles it holds.
+            at_end: match &self.follows {
+                Some(f) => self.cut == f.cut && (f.caught_up_at.is_some() || !f.active),
+                None => shown.len() == self.candles.len() && !self.wants_more(),
+            },
             caught_up: self.caught_up(),
             caught_up_at: self.caught_up_at,
             partial,
@@ -585,7 +610,12 @@ impl Session {
             anonymize,
             allow_short,
             commands: self.commands.clone(),
-            candle_hash: candle_hash(revealed(self.base, &self.candles, self.cut)),
+            candle_hash: candle_hash(Session::agent_span(
+                self.base,
+                &self.candles,
+                self.start,
+                self.cut,
+            )),
             active: true,
             updated_at: 0,
         }
@@ -1333,7 +1363,14 @@ impl Engine {
         candles.extend(rest);
         let candles = Arc::new(candles);
         if row.price_scale != u32::from(instrument.price_scale)
-            || !same_candles(base, Arc::clone(&candles), row.cut, row.candle_hash.clone()).await?
+            || !same_candles(
+                base,
+                Arc::clone(&candles),
+                start,
+                row.cut,
+                row.candle_hash.clone(),
+            )
+            .await?
         {
             return Err(follow_failed());
         }
@@ -1364,15 +1401,40 @@ impl Engine {
     ///
     /// It shows the agent's cut of the last row that matched, so a file saved now is the
     /// agent's at that moment, and it takes steps and commands as a file's session does.
+    ///
+    /// Candles dropped after a failed row are read from the cache again, so the session
+    /// then holds what one that never failed would.
     pub fn replay_unfollow(&self) {
-        let moved = match self.shared.session().as_mut() {
+        let (mut moved, tail) = match self.shared.session().as_mut() {
             Some(s) => {
                 let moved = s.follows.as_ref().map(|f| f.cut).is_some_and(|c| s.show(c));
-                s.follows = None;
-                moved
+                let tail = s.follows.take().filter(|f| f.dropped).and_then(|_| {
+                    let last = s.candles.last()?.open_time;
+                    Some((s.id, s.instrument.id.clone(), s.base, last, s.candles.len()))
+                });
+                (moved, tail)
             }
-            None => false,
+            None => (false, None),
         };
+        if let Some((sid, key, base, last, len)) = tail {
+            let room = MAX_CANDLES.saturating_sub(len);
+            // Neither lock is held while the other is taken.
+            let newer =
+                lock(&self.shared.store).scan_candles_between(&key, base, last, i64::MAX, |it| {
+                    it.take(room).collect::<Vec<_>>()
+                });
+            match newer {
+                Ok(mut newer) => {
+                    closed_by(&mut newer, base, self.now_ms());
+                    if let Some(s) = self.shared.session().as_mut().filter(|s| s.id == sid) {
+                        let version = s.version;
+                        s.append(&newer);
+                        moved |= s.version != version;
+                    }
+                }
+                Err(e) => eprintln!("cannot read the candles after the agent's cut again: {e}"),
+            }
+        }
         self.follow_stopped(moved);
     }
 
@@ -1468,15 +1530,26 @@ impl Engine {
                 })
                 .await?;
                 closed_by(&mut newer, base, self.now_ms());
-                let mut all = Vec::with_capacity(old.len() + newer.len());
-                all.extend_from_slice(&old);
-                all.extend(newer);
-                Arc::new(all)
+                if newer.is_empty() {
+                    Arc::clone(&old)
+                } else {
+                    let mut all = Vec::with_capacity(old.len() + newer.len());
+                    all.extend_from_slice(&old);
+                    all.extend(newer);
+                    Arc::new(all)
+                }
             }
             _ => Arc::clone(&old),
         };
         let matches = fits
-            && same_candles(base, Arc::clone(&candles), row.cut, row.candle_hash.clone()).await?;
+            && same_candles(
+                base,
+                Arc::clone(&candles),
+                start,
+                row.cut,
+                row.candle_hash.clone(),
+            )
+            .await?;
         let mut guard = self.shared.session();
         // Only this loop changes a followed session's candles, so they are still `old`.
         let Some(s) = guard
@@ -1486,17 +1559,22 @@ impl Engine {
             return Ok(false);
         };
         if !matches {
-            let good = s.follows.as_mut().map_or(s.cut, |f| {
-                f.updated_at = row.updated_at;
-                f.cut
+            let keep = s.follows.as_ref().map_or(s.candles.len(), |f| {
+                revealed(s.base, &s.candles, f.cut).len()
             });
+            let dropped = keep < s.candles.len();
             // The candles past the last good cut were never checked: the next row reads them
             // from the cache again, so a cache that holds the agent's candles by then matches.
-            let keep = revealed(s.base, &s.candles, good).len();
-            if keep < s.candles.len() {
+            if dropped {
                 Arc::make_mut(&mut s.candles).truncate(keep);
                 s.sim = None;
                 s.version += 1;
+            }
+            if let Some(f) = s.follows.as_mut() {
+                // Row metadata, not candle data: an agent that ended still ends here.
+                f.updated_at = row.updated_at;
+                f.active = row.active;
+                f.dropped |= dropped;
             }
             return Err(follow_failed());
         }
