@@ -20,7 +20,7 @@ use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 use sandchart_core::agent::Round;
 use sandchart_core::agent::{Anon, MAX_SUMMARY_BARS, bar_summary};
-use sandchart_core::marks::{MarkBody, MarksView, ParamValue as MarkParam, Shape};
+use sandchart_core::marks::{MarkBody, MarksView, ParamValue as MarkParam, Shape, one_tick_apart};
 use sandchart_core::position::Side;
 use sandchart_core::replay::{Command, ExitReason};
 use sandchart_core::{Anchor, JS_SAFE_MAX};
@@ -1053,16 +1053,7 @@ fn zone_edges(from: &PriceInput, to: &PriceInput, a: i64, b: i64) -> Result<(i64
     if a != b {
         return Ok((a, b));
     }
-    let max = JS_SAFE_MAX;
-    let t = a.clamp(1, max);
-    Ok(match x < y {
-        // `b` above `a`; at the top of the range `a` moves down instead.
-        true if t < max => (t, t + 1),
-        true => (t - 1, t),
-        // `b` below `a`; at one tick `a` moves up instead.
-        false if t > 1 => (t, t - 1),
-        false => (t + 1, t),
-    })
+    Ok(one_tick_apart(a, x < y))
 }
 
 /// The engine's own refusal of a zone without height, given before any conversion.

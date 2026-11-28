@@ -511,6 +511,47 @@ fn rescaled_moves_the_prices_of_marks_but_no_time() {
     assert_eq!(file.rescaled(2, 5).unwrap(), file);
 }
 
+/// A zone that a coarser price scale would flatten onto one tick is kept one tick tall: the
+/// later edge (b) moves a tick away from a, in their order, staying positive; a file whose
+/// exchange changed its tick size stays openable.
+#[test]
+fn rescaled_keeps_a_collapsing_zone_one_tick_tall() {
+    let zone = |pa: i64, pb: i64| Mark {
+        time: T0 + 3 * H,
+        body: MarkBody::Draw {
+            id: "d1".into(),
+            shape: Shape::Zone {
+                a: Anchor { t: T0, p: pa },
+                b: Anchor { t: T0 + H, p: pb },
+                extend_right: false,
+            },
+            label: None,
+        },
+    };
+    let edges = |f: &ReplayFile| match &f.marks[0].body {
+        MarkBody::Draw {
+            shape: Shape::Zone { a, b, .. },
+            ..
+        } => (a.p, b.p),
+        other => panic!("{other:?}"),
+    };
+    let mut file = session(4);
+    // 1000.1 and 1000.2 at one decimal are both 1000 (hand-rounded).
+    file.marks = vec![zone(10_001, 10_002)];
+    assert_eq!(edges(&file.rescaled(1, 5).unwrap()), (1_000, 1_001));
+    file.marks = vec![zone(10_002, 10_001)];
+    assert_eq!(edges(&file.rescaled(1, 5).unwrap()), (1_000, 999));
+    // At zero decimals 0.02 and 0.01 are both 0: the edges start at one tick, and as b
+    // cannot go below it, a moves up instead.
+    file.marks = vec![zone(2, 1)];
+    assert_eq!(edges(&file.rescaled(0, 5).unwrap()), (2, 1));
+    file.marks = vec![zone(1, 2)];
+    assert_eq!(edges(&file.rescaled(0, 5).unwrap()), (1, 2));
+    // Edges that stay apart are as rounded.
+    file.marks = vec![zone(10_000, 10_100)];
+    assert_eq!(edges(&file.rescaled(1, 5).unwrap()), (1_000, 1_010));
+}
+
 /// A version 1 file opens in times on its timeframe and saves as version 2 with the same
 /// trades; the version 2 text opens to the same session.
 #[test]

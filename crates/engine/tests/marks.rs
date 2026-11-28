@@ -379,7 +379,7 @@ fn file_at(price_scale: u8) -> ReplayFile {
 }
 
 #[tokio::test]
-async fn open_refuses_a_file_whose_marks_do_not_fit_after_rescale() {
+async fn open_keeps_a_zone_that_a_coarser_tick_flattens_one_tick_tall() {
     let (engine, _dir) = open_engine();
     let zone = |p_a: i64, p_b: i64| sandchart_core::marks::Mark {
         time: T0 + 551 * H,
@@ -399,32 +399,54 @@ async fn open_refuses_a_file_whose_marks_do_not_fit_after_rescale() {
             label: None,
         },
     };
-    // At 4 decimals the zone is 1/100 of a stored tick high: both edges round to 100.00.
+    let shape = |a: i64, b: i64| Shape::Zone {
+        a: Anchor {
+            t: bar(550).open_time,
+            p: a,
+        },
+        b: Anchor {
+            t: bar(550).open_time,
+            p: b,
+        },
+        extend_right: true,
+    };
+    // At 4 decimals the zone is 1/100 of a stored tick high: both edges round to 100.00, and
+    // the zone opens one tick tall.
     let mut file = file_at(4);
     file.marks = vec![zone(1_000_001, 1_000_002)];
+    let st = engine.replay_open(file.to_json().as_bytes()).unwrap();
+    assert_eq!(st.marks.drawings[0].shape, shape(10_000, 10_001));
+    // A zone that keeps two prices opens as rounded.
+    file.marks = vec![zone(1_000_000, 1_010_000)];
+    let st = engine.replay_open(file.to_json().as_bytes()).unwrap();
+    assert_eq!(st.marks.drawings[0].shape, shape(10_000, 10_100));
+}
+
+#[tokio::test]
+async fn open_refuses_a_file_whose_mark_does_not_fit_the_stored_scale() {
+    let (engine, _dir) = open_engine();
+    // One decimal in the file, two in the store: a level near 2^53 / 10 leaves the range.
+    let mut file = file_at(2);
+    file.instrument = instrument(1);
+    for c in &mut file.candles {
+        (c.open, c.high, c.low, c.close) = (c.open / 10, c.high / 10, c.low / 10, c.close / 10);
+    }
+    file.marks = vec![sandchart_core::marks::Mark {
+        time: T0 + 551 * H,
+        body: MarkBody::Draw {
+            id: "d1".into(),
+            shape: Shape::Level {
+                p: 900_719_925_474_100,
+            },
+            label: None,
+        },
+    }];
     ReplayFile::from_json(file.to_json().as_bytes()).unwrap();
     assert_eq!(
         replay_err(engine.replay_open(file.to_json().as_bytes())),
-        "at the stored price scale 2: mark 1: a zone needs two different prices"
+        "at the stored price scale 2: mark 1: price 9007199254741000 is outside ±(2^53 - 1)"
     );
     assert!(engine.replay_state(TF, 0, 0).is_err(), "nothing was opened");
-    // A zone that keeps two prices opens, rescaled.
-    file.marks = vec![zone(1_000_000, 1_010_000)];
-    let st = engine.replay_open(file.to_json().as_bytes()).unwrap();
-    assert_eq!(
-        st.marks.drawings[0].shape,
-        Shape::Zone {
-            a: Anchor {
-                t: bar(550).open_time,
-                p: 10_000
-            },
-            b: Anchor {
-                t: bar(550).open_time,
-                p: 10_100
-            },
-            extend_right: true,
-        }
-    );
 }
 
 #[tokio::test]

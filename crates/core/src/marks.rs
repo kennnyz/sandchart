@@ -26,6 +26,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::alert::Level;
+use crate::decimal::JS_SAFE_MAX;
 use crate::drawing::{Anchor, check_anchor, check_int, rescale_ticks};
 use crate::model::Candle;
 use crate::replay::closing_at;
@@ -110,12 +111,32 @@ impl Shape {
                 b: anchor(b)?,
                 extend_right,
             },
-            Shape::Zone { a, b, extend_right } => Shape::Zone {
-                a: anchor(a)?,
-                b: anchor(b)?,
+            Shape::Zone {
+                a: oa,
+                b: ob,
                 extend_right,
-            },
+            } => {
+                let (mut a, mut b) = (anchor(oa)?, anchor(ob)?);
+                if a.p == b.p && oa.p != ob.p {
+                    (a.p, b.p) = one_tick_apart(a.p, ob.p > oa.p);
+                }
+                Shape::Zone { a, b, extend_right }
+            }
         })
+    }
+}
+
+/// The edges of a zone that rounding put on one tick `p`, one tick apart again: the later
+/// edge (b) above or below the earlier one as it was (`up`), both at least one tick and
+/// inside ±(2^53 - 1); where b cannot move, a moves the other way.
+pub fn one_tick_apart(p: i64, up: bool) -> (i64, i64) {
+    let max = JS_SAFE_MAX;
+    let t = p.clamp(1, max);
+    match up {
+        true if t < max => (t, t + 1),
+        true => (t - 1, t),
+        false if t > 1 => (t, t - 1),
+        false => (t + 1, t),
     }
 }
 
