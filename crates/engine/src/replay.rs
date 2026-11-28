@@ -18,7 +18,9 @@ use crate::chart::fetch_window;
 use crate::{Engine, EngineError, PAGE, Shared, blocking, lock};
 use sandchart_core::agent::Anon;
 use sandchart_core::aggregate::aggregate;
-use sandchart_core::alert::{Level, touches};
+use sandchart_core::alert::{Level, touches, zone_touch};
+use sandchart_core::drawing::Anchor;
+use sandchart_core::marks::{self, MarkBody, MarksView, Shape, ViewIndicator};
 use sandchart_core::replay::{
     Command, ExitReason, MAX_CANDLES, ReplayFile, Simulation, Stats, Trade, candle_hash,
     check_candles, revealed, simulate,
@@ -74,6 +76,11 @@ pub(crate) struct Session {
     /// The agent's session this one shows, read-only (ADR 0009, decision 6). Its own cut is
     /// the shown one, which moves toward the agent's; it holds the agent's commands up to it.
     follows: Option<Follow>,
+    /// Drawings, notes and indicators made on the session, each at the cut it was made at
+    /// ([`marks`]). A followed session holds the agent's marks up to its shown cut.
+    marks: Vec<marks::Mark>,
+    /// [`marks::view`] of `marks` at the cut, for the session `id` and `version` it was made at.
+    marks_view: Option<(u64, u64, MarksView)>,
 }
 
 /// The agent's row a followed session last matched: what its shown cut moves toward.
@@ -81,6 +88,8 @@ pub(crate) struct Follow {
     row: String,
     cut: i64,
     commands: Vec<Command>,
+    /// The agent's marks, all made at or before `cut`.
+    marks: Vec<marks::Mark>,
     caught_up_at: Option<i64>,
     active: bool,
     /// The `updated_at` of the last row read, whether it matched or not.
@@ -96,6 +105,7 @@ impl Follow {
             row: row.id,
             cut: row.cut,
             commands: row.commands,
+            marks: row.marks,
             caught_up_at: row.caught_up_at,
             active: row.active,
             updated_at: row.updated_at,
@@ -157,6 +167,8 @@ pub struct ReplayState {
     pub trades_from: u32,
     pub trades: Vec<Trade>,
     pub stats: Stats,
+    /// What the session's marks leave on the chart at the cut.
+    pub marks: MarksView,
 }
 
 /// Most base bars one [`Engine::replay_step_until`] reveals.
@@ -175,7 +187,10 @@ pub enum Until {
         shapes: Vec<MarkerShape>,
         anon: Option<Anon>,
     },
-    /// The price reaches the level of drawing `id` (hline or trend) on the new bar.
+    /// The price reaches drawing `drawing` on the new bar: an owner's `hline` or `trend`
+    /// drawing of the pair, or one of the session's own level, trend or zone drawings
+    /// ([`marks`]). A session drawing's id is `d<n>`; an id that names an active one wins
+    /// over an owner drawing (owner ids are UUID-like, so they do not clash in practice).
     Touch { drawing: String },
 }
 
@@ -241,7 +256,19 @@ enum Check {
     },
     Touch {
         drawing: String,
-        level: Level,
+        target: Target,
+    },
+}
+
+/// What a touch step watches.
+enum Target {
+    /// A level or a trend line ([`touches`]).
+    Line(Level),
+    /// A zone of the session ([`zone_touch`]).
+    Zone {
+        a: Anchor,
+        b: Anchor,
+        extend_right: bool,
     },
 }
 
@@ -373,6 +400,23 @@ fn follow_failed() -> EngineError {
     )
 }
 
+fn marks_failed() -> EngineError {
+    EngineError::Replay("cannot show the agent's session: its marks do not fit its candles".into())
+}
+
+/// Whether `marks` fit the agent's session over `candles` ([`marks::check_all`]); checked off
+/// the async threads.
+async fn marks_fit(
+    marks: Vec<marks::Mark>,
+    base: Timeframe,
+    candles: Arc<Vec<Candle>>,
+    start: i64,
+    cut: i64,
+) -> Result<bool, EngineError> {
+    crate::spawn_blocking(move || Ok(marks::check_all(&marks, base, &candles, start, cut).is_ok()))
+        .await
+}
+
 /// Whether the agent's span of `candles` (see [`Session::agent_span`]) from `start` to `cut`
 /// is the one `hash` was made of; hashed off the async threads.
 async fn same_candles(
@@ -464,6 +508,18 @@ impl Session {
             .map(|v| Arc::clone(&v.bars))
     }
 
+    /// [`marks::view`] at the cut, once per change of the session.
+    fn marks_view(&mut self) -> MarksView {
+        match &self.marks_view {
+            Some((id, version, v)) if (*id, *version) == (self.id, self.version) => v.clone(),
+            _ => {
+                let v = marks::view(&self.marks, self.cut);
+                self.marks_view = Some((self.id, self.version, v.clone()));
+                v
+            }
+        }
+    }
+
     fn state(
         &mut self,
         tf: Timeframe,
@@ -522,6 +578,7 @@ impl Session {
             trades_from: tfrom as u32,
             trades: sim.trades[tfrom..].to_vec(),
             stats: sim.stats,
+            marks: self.marks_view(),
         };
         self.sim = Some(sim);
         Ok(st)
@@ -565,8 +622,9 @@ impl Session {
         }
     }
 
-    /// Shows a followed session at `cut`, at most the agent's: the agent's commands given up
-    /// to it, and the agent's catch-up once there. Returns whether anything changed.
+    /// Shows a followed session at `cut`, at most the agent's: the agent's commands and
+    /// marks made up to it, and the agent's catch-up once there. Returns whether anything
+    /// changed.
     fn show(&mut self, cut: i64) -> bool {
         let Some(f) = &self.follows else {
             return false;
@@ -578,16 +636,76 @@ impl Session {
             .filter(|c| c.time() <= cut)
             .cloned()
             .collect();
+        // Marks are in time order.
+        let marks = &f.marks[..f.marks.partition_point(|m| m.time <= cut)];
         let caught_up_at = f.caught_up_at.filter(|_| cut == f.cut);
-        if (cut, &commands, caught_up_at) == (self.cut, &self.commands, self.caught_up_at) {
+        let trades =
+            (cut, &commands, caught_up_at) != (self.cut, &self.commands, self.caught_up_at);
+        if !trades && self.marks == marks {
             return false;
         }
-        self.cut = cut;
-        self.commands = commands;
-        self.caught_up_at = caught_up_at;
-        self.sim = None;
+        if self.marks != marks {
+            self.marks = marks.to_vec();
+        }
+        if trades {
+            self.cut = cut;
+            self.commands = commands;
+            self.caught_up_at = caught_up_at;
+            self.sim = None;
+        }
         self.version += 1;
         true
+    }
+
+    /// The shown cut is the time of a note ([`MarkBody::Note`]).
+    fn on_note(&self) -> bool {
+        self.marks
+            .iter()
+            .rev()
+            .take_while(|m| m.time == self.cut)
+            .any(|m| matches!(m.body, MarkBody::Note { .. }))
+    }
+
+    /// The mark `body` made now, with its time and, for a drawing or an indicator, its id;
+    /// refused as [`Engine::replay_mark`] says.
+    fn mark(&self, body: MarkBody) -> Result<marks::Mark, EngineError> {
+        if self.follows.is_some() {
+            return Err(following_error());
+        }
+        if self.caught_up_at.is_some() {
+            return Err(caught_up_error("marks"));
+        }
+        let body = match body {
+            MarkBody::Draw { shape, label, .. } => MarkBody::Draw {
+                id: marks::next_id(&self.marks, false),
+                shape,
+                label,
+            },
+            MarkBody::IndicatorOn { module, params, .. } => MarkBody::IndicatorOn {
+                id: marks::next_id(&self.marks, true),
+                module,
+                params,
+            },
+            other => other,
+        };
+        let mark = marks::Mark {
+            time: self.cut,
+            body,
+        };
+        marks::check(&self.marks, &mark, self.base, &self.candles).map_err(EngineError::Replay)?;
+        Ok(mark)
+    }
+
+    /// The active session drawing `id` at the cut.
+    fn drawing(&self, id: &str) -> Option<Shape> {
+        if !id.starts_with('d') {
+            return None;
+        }
+        marks::view(&self.marks, self.cut)
+            .drawings
+            .into_iter()
+            .find(|d| d.id == id)
+            .map(|d| d.shape)
     }
 
     /// The cut one loaded base candle after this one, or this one at the last candle.
@@ -632,7 +750,7 @@ impl Session {
             anonymize,
             allow_short,
             commands: self.commands.clone(),
-            marks: Vec::new(),
+            marks: self.marks.clone(),
             candle_hash: candle_hash(Session::agent_span(
                 self.base,
                 &self.candles,
@@ -678,6 +796,17 @@ impl Shared {
         s.bars(s.base)
     }
 
+    /// The session's active mark indicators at its cut and a snapshot of its revealed bars of
+    /// `tf`, also once it has caught up.
+    pub(crate) fn session_mark_indicators(
+        &self,
+        tf: Timeframe,
+    ) -> Result<(Vec<ViewIndicator>, ReplayBars), EngineError> {
+        let guard = self.session();
+        let s = guard.as_ref().ok_or_else(no_session)?;
+        Ok((marks::view(&s.marks, s.cut).indicators, s.bars(tf)?))
+    }
+
     /// Live events of this instrument are held back while it is replayed, until the replay
     /// has caught up with them.
     pub(crate) fn replaying(&self, id: &InstrumentId) -> bool {
@@ -697,6 +826,7 @@ struct Snapshot {
     start: i64,
     cut: i64,
     commands: Vec<Command>,
+    marks: Vec<marks::Mark>,
     live: bool,
 }
 
@@ -757,6 +887,8 @@ impl Engine {
             version: 0,
             view: None,
             follows: None,
+            marks: Vec::new(),
+            marks_view: None,
         };
         *self.shared.session() = Some(session);
         let _ = self.load_newer().await;
@@ -801,9 +933,11 @@ impl Engine {
     ///
     /// `None` is a plain step of `max_bars` that still stops when the trade exits. A marker
     /// counts only on the last revealed base bar, computed over the revealed bars; a touch
-    /// is the level of an `hline` or `trend` drawing of the replayed pair at the bar's open
-    /// time inside the bar's range, or strictly between the close before and its open (a
-    /// gap; [`touches`]). An
+    /// is the level of an `hline` or `trend` drawing of the replayed pair, or of a level or
+    /// trend drawing of the session, at the bar's open time inside the bar's range, or
+    /// strictly between the close before and its open (a gap; [`touches`]); a zone of the
+    /// session is touched when the bar's range meets it within its time span ([`zone_touch`],
+    /// the candidate's level is the zone's price nearest the bar's open). An
     /// unknown module, parameters it does not take, or a drawing that does not exist, is on
     /// another pair or is of another kind, is refused before any step. On one bar a trade
     /// exit comes first, then catching up (the backtest is finished, so the bar is not
@@ -843,18 +977,32 @@ impl Engine {
                 }
             }
             Some(Until::Touch { drawing }) => {
-                let (key, id) = (pair.clone(), drawing.clone());
-                let level = blocking(&self.shared.store, move |s| {
-                    drawing_level(s, &key, scale, &id)
-                })
-                .await?
-                .map_err(EngineError::Replay)?
-                .ok_or_else(|| {
-                    EngineError::Replay(
-                        "a step can stop at a touch of a horizontal or a trend line only".into(),
-                    )
-                })?;
-                Check::Touch { drawing, level }
+                let target = match self.with_session(|s| Ok(s.drawing(&drawing)))? {
+                    Some(Shape::Level { p }) => Target::Line(Level::Flat { p }),
+                    Some(Shape::Trend { a, b, extend_right }) => Target::Line(Level::Line {
+                        a,
+                        b,
+                        extend_left: false,
+                        extend_right,
+                    }),
+                    Some(Shape::Zone { a, b, extend_right }) => Target::Zone { a, b, extend_right },
+                    None => {
+                        let (key, id) = (pair.clone(), drawing.clone());
+                        let level = blocking(&self.shared.store, move |s| {
+                            drawing_level(s, &key, scale, &id)
+                        })
+                        .await?
+                        .map_err(EngineError::Replay)?
+                        .ok_or_else(|| {
+                            EngineError::Replay(
+                                "a step can stop at a touch of a horizontal or a trend line only"
+                                    .into(),
+                            )
+                        })?;
+                        Target::Line(level)
+                    }
+                };
+                Check::Touch { drawing, target }
             }
         };
         let (mut cut, mut open) = self.with_session(|s| match s.id == sid {
@@ -896,14 +1044,19 @@ impl Engine {
             }
             let candidate = match &check {
                 Check::Plain => None,
-                Check::Touch { drawing, level } => touches(level, &st.bar, st.prev_close)
-                    .then(|| level.at(st.bar.open_time))
-                    .flatten()
-                    .map(|level| Candidate::Touch {
-                        open_time: st.bar.open_time,
-                        drawing: drawing.clone(),
-                        level,
-                    }),
+                Check::Touch { drawing, target } => match target {
+                    Target::Line(level) => touches(level, &st.bar, st.prev_close)
+                        .then(|| level.at(st.bar.open_time))
+                        .flatten(),
+                    Target::Zone { a, b, extend_right } => {
+                        zone_touch(*a, *b, *extend_right, &st.bar)
+                    }
+                }
+                .map(|level| Candidate::Touch {
+                    open_time: st.bar.open_time,
+                    drawing: drawing.clone(),
+                    level,
+                }),
                 Check::Marker {
                     module,
                     params,
@@ -1110,6 +1263,7 @@ impl Engine {
                 start: s.start,
                 cut: s.cut,
                 commands: s.commands.clone(),
+                marks: s.marks.clone(),
                 // A finished backtest loads nothing past its cut, as a file does not.
                 live: s.live && s.caught_up_at.is_none(),
             })
@@ -1146,9 +1300,11 @@ impl Engine {
         let cut = revealed(base, &candles, snap.cut)
             .last()
             .map_or(snap.cut, close);
-        let sim = simulate(base, &candles, start, cut, &snap.commands).map_err(|e| {
-            EngineError::Replay(format!("the replay cannot step {new} candles: {e}"))
-        })?;
+        let cannot =
+            |e: String| EngineError::Replay(format!("the replay cannot step {new} candles: {e}"));
+        let sim = simulate(base, &candles, start, cut, &snap.commands).map_err(cannot)?;
+        // Marks keep their times: each must be a close time and its anchors open times there.
+        marks::check_all(&snap.marks, base, &candles, start, cut).map_err(cannot)?;
         {
             let mut guard = self.shared.session();
             let s = guard
@@ -1310,6 +1466,32 @@ impl Engine {
         })
     }
 
+    /// Appends a mark at the current cut and returns the id it gave, if any: the engine sets
+    /// `time` to the cut and, for a `Draw` or an `IndicatorOn`, the id ([`marks::next_id`];
+    /// the one passed is ignored). Refused while following, after catching up, and when
+    /// [`marks::check`] refuses it; an `IndicatorOn` also needs an installed module that takes
+    /// its parameters as given ([`Engine::check_indicator_params`]), so a stored mark always
+    /// computes. A mark changes no trade.
+    pub async fn replay_mark(&self, body: MarkBody) -> Result<Option<String>, EngineError> {
+        let mark = self.with_session(|s| s.mark(body.clone()))?;
+        if let MarkBody::IndicatorOn { module, params, .. } = &mark.body {
+            self.check_indicator_params(module, &crate::indicators::host_params(params))
+                .await?;
+        }
+        self.with_session(|s| {
+            // Made again: the session may have moved while the module was checked.
+            let mark = s.mark(body)?;
+            let id = match &mark.body {
+                MarkBody::Draw { id, .. } | MarkBody::IndicatorOn { id, .. } => Some(id.clone()),
+                _ => None,
+            };
+            s.marks.push(mark);
+            // A re-base must not overwrite it.
+            s.version += 1;
+            Ok(id)
+        })
+    }
+
     /// The session as a chart of `tf` shows it: its revealed bars from index `cursor` on
     /// and the trades from index `trades_from` on (the UI passes how many bars and closed
     /// trades it already has; the last bar of a higher timeframe may be partial and change),
@@ -1330,7 +1512,7 @@ impl Engine {
     }
 
     /// The `.replay` file: context and revealed candles, never a candle after the cut (so
-    /// none after catching up, where the cut stopped), and the catch-up time.
+    /// none after catching up, where the cut stopped), the catch-up time and the marks.
     pub fn replay_export(&self) -> Result<Vec<u8>, EngineError> {
         self.with_session(|s| {
             let file = ReplayFile {
@@ -1341,7 +1523,7 @@ impl Engine {
                 cut: s.cut,
                 commands: s.commands.clone(),
                 caught_up_at: s.caught_up_at,
-                marks: Vec::new(),
+                marks: s.marks.clone(),
             };
             Ok(file.to_json().into_bytes())
         })
@@ -1364,6 +1546,8 @@ impl Engine {
                     .ok_or_else(|| at("a value does not fit".into()))?;
                 check_candles(file.base, &file.candles).map_err(at)?;
                 file.simulate().map_err(at)?;
+                marks::check_all(&file.marks, file.base, &file.candles, file.start, file.cut)
+                    .map_err(at)?;
             }
             file.instrument = inst;
         }
@@ -1383,6 +1567,8 @@ impl Engine {
             version: 0,
             view: None,
             follows: None,
+            marks: file.marks,
+            marks_view: None,
         };
         // The whole state is built and checked before the open session is replaced, so a
         // file the UI could not show leaves the session as it was.
@@ -1415,7 +1601,7 @@ impl Engine {
     }
 
     /// Opens row `id` as the app's session, read-only: candles from the cache, the row's
-    /// cut and commands, the hash checked. Steps, commands and re-bases are refused while following.
+    /// cut, commands and marks, the hash and the marks checked. Steps, commands and re-bases are refused while following.
     ///
     /// The session is built like [`Engine::replay_start`] (context before the start, the
     /// closed cached candles from it on) and never loads from the provider. It shows the
@@ -1455,6 +1641,17 @@ impl Engine {
         {
             return Err(follow_failed());
         }
+        if !marks_fit(
+            row.marks.clone(),
+            base,
+            Arc::clone(&candles),
+            start,
+            row.cut,
+        )
+        .await?
+        {
+            return Err(marks_failed());
+        }
         let mut session = Session {
             id: next_session_id(),
             instrument,
@@ -1469,7 +1666,9 @@ impl Engine {
             newer_error: None,
             version: 0,
             view: None,
+            marks: row.marks.clone(),
             follows: Some(Follow::of(row)),
+            marks_view: None,
         };
         let state = session.state(base, 0, 0)?;
         js_safe(&state)?;
@@ -1541,6 +1740,15 @@ impl Engine {
         })
     }
 
+    /// Whether followed session `sid` shows the cut of one of the agent's notes.
+    pub(crate) fn follow_on_note(&self, sid: u64) -> bool {
+        self.shared
+            .session()
+            .as_ref()
+            .filter(|s| s.id == sid && s.follows.is_some())
+            .is_some_and(Session::on_note)
+    }
+
     /// Base bars between the shown cut of a followed session and the agent's cut it moves
     /// toward (0 when there); `None` when no session is followed.
     pub fn replay_follow_behind(&self) -> Option<u32> {
@@ -1570,11 +1778,12 @@ impl Engine {
     }
 
     /// Takes the agent's `row` (`None`: it was deleted, so it ends) as the target of the
-    /// followed session `sid` when its candles match this session's, extended from the cache
-    /// (never the provider) once the agent's cut reaches the last loaded one. A row that does
-    /// not match leaves the target and the shown bars, trades and statistics as they were,
-    /// drops the unchecked candles past the last good cut, and fails. Returns whether the
-    /// shown state changed: the commands at the shown cut may have.
+    /// followed session `sid` when its candles match this session's (extended from the cache,
+    /// never the provider, once the agent's cut reaches the last loaded one) and its marks fit
+    /// them ([`marks::check_all`]). A row that does not leaves the target and the shown bars,
+    /// trades, statistics and marks as they were, drops the unchecked candles past the last
+    /// good cut, and fails. Returns whether the shown state changed: the commands and marks
+    /// at the shown cut may have.
     pub(crate) async fn follow_apply(
         &self,
         sid: u64,
@@ -1641,6 +1850,22 @@ impl Engine {
                 row.candle_hash.clone(),
             )
             .await?;
+        // Checked only over candles that match: they are the agent's.
+        let failed = if !matches {
+            Some(follow_failed())
+        } else if !marks_fit(
+            row.marks.clone(),
+            base,
+            Arc::clone(&candles),
+            start,
+            row.cut,
+        )
+        .await?
+        {
+            Some(marks_failed())
+        } else {
+            None
+        };
         let mut guard = self.shared.session();
         // Only this loop changes a followed session's candles, so they are still `old`.
         let Some(s) = guard
@@ -1649,7 +1874,7 @@ impl Engine {
         else {
             return Ok(false);
         };
-        if !matches {
+        if let Some(failed) = failed {
             let keep = s.follows.as_ref().map_or(s.candles.len(), |f| {
                 revealed(s.base, &s.candles, f.cut).len()
             });
@@ -1667,7 +1892,7 @@ impl Engine {
                 f.active = row.active;
                 f.dropped |= dropped;
             }
-            return Err(follow_failed());
+            return Err(failed);
         }
         if candles.len() != old.len() {
             s.candles = candles;
@@ -1797,6 +2022,8 @@ mod tests {
             version: 0,
             view: None,
             follows: None,
+            marks: Vec::new(),
+            marks_view: None,
         };
         let a = s.aggregated(Timeframe::H4).unwrap();
         let b = s.state(Timeframe::H4, 0, 0).unwrap();
@@ -2191,6 +2418,77 @@ mod tests {
             // A trend line with no level at a bar's time does not touch it.
             open(&engine, shaped(40), close_of(2), close_of(2));
             let got = engine.replay_step_until(touch("short"), 5).await.unwrap();
+            assert_eq!(got, outcome(close_of(7), 5, Stopped::MaxBars));
+        }
+
+        #[tokio::test]
+        async fn touch_stops_on_a_session_level_trend_and_zone() {
+            use sandchart_core::marks::{MarkBody, Shape};
+            let (engine, _dir) = engine();
+            let a = |i: i64, p: i64| Anchor { t: T0 + i * M, p };
+            let mark = async |shape: Shape| {
+                let body = MarkBody::Draw {
+                    id: String::new(),
+                    shape,
+                    label: None,
+                };
+                engine.replay_mark(body).await.unwrap().unwrap()
+            };
+            // An owner drawing with the same id loses to the session's while it is active.
+            draw(&engine, "d1", "BTCUSDT", DrawingBody::Hline { p: 170 }).await;
+
+            open(&engine, shaped(40), close_of(2), close_of(2));
+            assert_eq!(mark(Shape::Level { p: 150 }).await, "d1");
+            let got = engine.replay_step_until(touch("d1"), 50).await.unwrap();
+            assert_eq!(got, touched(close_of(10), 8, "d1", 150));
+            // Erased, the id names the owner's line again: bar 15 gaps over 170.
+            engine
+                .replay_mark(MarkBody::Erase { id: "d1".into() })
+                .await
+                .unwrap();
+            let got = engine.replay_step_until(touch("d1"), 50).await.unwrap();
+            assert_eq!(got, touched(close_of(15), 5, "d1", 170));
+
+            // 200 at bar 0 falling 10 a bar, extended: 100 at bar 10, inside its range.
+            open(&engine, shaped(40), close_of(2), close_of(2));
+            let trend = Shape::Trend {
+                a: a(0, 200),
+                b: a(2, 180),
+                extend_right: true,
+            };
+            assert_eq!(mark(trend).await, "d1");
+            let got = engine.replay_step_until(touch("d1"), 50).await.unwrap();
+            assert_eq!(got, touched(close_of(10), 8, "d1", 100));
+            // Not extended, it ends at bar 2: nothing after it touches.
+            open(&engine, shaped(40), close_of(2), close_of(2));
+            let short = Shape::Trend {
+                a: a(0, 100),
+                b: a(2, 100),
+                extend_right: false,
+            };
+            mark(short).await;
+            let got = engine.replay_step_until(touch("d1"), 5).await.unwrap();
+            assert_eq!(got, outcome(close_of(7), 5, Stopped::MaxBars));
+
+            // A zone from 190 to 210, extended: bar 15 trades in it, opening at 200.
+            open(&engine, shaped(40), close_of(2), close_of(2));
+            let zone = Shape::Zone {
+                a: a(1, 190),
+                b: a(2, 210),
+                extend_right: true,
+            };
+            mark(zone).await;
+            let got = engine.replay_step_until(touch("d1"), 50).await.unwrap();
+            assert_eq!(got, touched(close_of(15), 13, "d1", 200));
+            // A zone that ends at bar 2 is not touched after it, though its prices are traded.
+            open(&engine, shaped(40), close_of(2), close_of(2));
+            let ended = Shape::Zone {
+                a: a(0, 96),
+                b: a(2, 98),
+                extend_right: false,
+            };
+            mark(ended).await;
+            let got = engine.replay_step_until(touch("d1"), 5).await.unwrap();
             assert_eq!(got, outcome(close_of(7), 5, Stopped::MaxBars));
         }
 

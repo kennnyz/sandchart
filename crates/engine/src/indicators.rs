@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use sandchart_core::agent::{Anon, INDEX_SCALE};
+use sandchart_core::marks;
 use sandchart_core::{Candle, Instrument, InstrumentId, Timeframe};
 use sandchart_indicators::{
     Bar, Meta, Module, ParamKind, ParamValue, REPAINT_BARS, REPAINT_PREFIXES, Runtime, SeriesData,
@@ -940,12 +941,65 @@ impl Engine {
         compute_last(&loaded, resolved, bars, last_n).await
     }
 
+    /// The indicators the open replay's marks have switched on at its cut, computed over its
+    /// revealed bars of `tf` (the newest [`MAX_INDICATOR_BARS`]) as [`Engine::compute_indicators`]
+    /// computes the chart's instances during a replay, cut to the bars with
+    /// `open_time >= from_time`. The instance is the mark's id (`i1`, …). Also once it has
+    /// caught up, it never reads the cache. One failing indicator gets its error as its
+    /// result; the others still compute.
+    pub async fn replay_mark_indicators(
+        &self,
+        tf: Timeframe,
+        from_time: i64,
+    ) -> Result<Vec<InstanceResult>, EngineError> {
+        let (active, snapshot) = self.shared.session_mark_indicators(tf)?;
+        if active.is_empty() {
+            return Ok(Vec::new());
+        }
+        let bars = revealed_bars(snapshot, None).await?;
+        let mut out = Vec::with_capacity(active.len());
+        for ind in active {
+            let result = match self
+                .resolve_strict(&ind.module, &host_params(&ind.params))
+                .await
+            {
+                Ok((loaded, resolved)) => {
+                    let (module, bars) = (loaded.module.clone(), Arc::clone(&bars));
+                    spawn_blocking(move || Ok(compute_one(&module, &resolved, &bars, from_time)))
+                        .await?
+                }
+                Err(e) => Err(e.to_string()),
+            };
+            out.push(InstanceResult {
+                instance: ind.id,
+                result,
+            });
+        }
+        Ok(out)
+    }
+
     pub fn indicator_stats(&self) -> IndicatorStats {
         IndicatorStats {
             store_reads: self.indicators.store_reads.load(Ordering::Relaxed),
             module_calls: self.indicators.module_calls.load(Ordering::Relaxed),
         }
     }
+}
+
+/// Parameters of a mark ([`sandchart_core::marks::ParamValue`]) as the indicator host takes them.
+pub(crate) fn host_params(params: &[(String, marks::ParamValue)]) -> Vec<(String, ParamValue)> {
+    params
+        .iter()
+        .map(|(name, v)| {
+            let v = match v {
+                marks::ParamValue::Int(i) => ParamValue::Int(*i),
+                marks::ParamValue::Float(f) => ParamValue::Float(*f),
+                marks::ParamValue::Bool(b) => ParamValue::Boolean(*b),
+                marks::ParamValue::Choice(c) => ParamValue::Choice(c.clone()),
+            };
+            (name.clone(), v)
+        })
+        .collect()
 }
 
 /// The newest [`MAX_INDICATOR_BARS`] revealed bars of a replay snapshot, off the async threads.

@@ -878,3 +878,366 @@ async fn follow_of_a_row_whose_candles_differ_is_refused() {
     refused(t.app.replay_follow("a").await, FAILED);
     refused(t.app.replay_state(TF, 0, 0), "no replay is open");
 }
+
+mod marks {
+    use sandchart_core::marks::{Mark, MarkBody, MarksView, Shape, ViewDrawing, ViewNote};
+
+    use super::super::FOLLOW_NOTE_DWELL;
+    use super::*;
+
+    const MARKS_FAILED: &str = "cannot show the agent's session: its marks do not fit its candles";
+
+    fn level(p: i64) -> MarkBody {
+        MarkBody::Draw {
+            id: String::new(),
+            shape: Shape::Level { p },
+            label: None,
+        }
+    }
+
+    fn note(text: &str) -> MarkBody {
+        MarkBody::Note { text: text.into() }
+    }
+
+    impl Setup {
+        /// The agent marks `body` at its cut and publishes.
+        async fn mark(&self, body: MarkBody) {
+            self.agent.replay_mark(body).await.unwrap();
+            self.publish().await;
+        }
+
+        fn app_marks(&self) -> MarksView {
+            self.app_state().marks
+        }
+    }
+
+    fn drawing(p: i64, since: i64) -> ViewDrawing {
+        ViewDrawing {
+            id: "d1".into(),
+            shape: Shape::Level { p },
+            label: None,
+            since,
+        }
+    }
+
+    fn view(drawings: Vec<ViewDrawing>, notes: Vec<ViewNote>) -> MarksView {
+        MarksView {
+            drawings,
+            notes,
+            indicators: vec![],
+        }
+    }
+
+    #[tokio::test]
+    async fn mark_refused_while_following() {
+        let t = setup();
+        t.begin().await;
+        t.app.replay_follow("a").await.unwrap();
+        refused(t.app.replay_mark(note("mine")).await, REFUSED);
+        refused(t.app.replay_mark(level(10_000)).await, REFUSED);
+        assert_eq!(t.app_marks(), MarksView::default());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn follower_shows_only_marks_up_to_its_shown_cut() {
+        let t = setup();
+        let start = t.begin().await.cut;
+        t.app.replay_follow("a").await.unwrap();
+        t.app.replay_follow_speed(Some(5)).unwrap();
+        let mut rx = t.app.follow_events();
+        // The agent goes 20 bars ahead: a level at bar 5, erased at bar 12, a note at bar 15.
+        t.step(5).await;
+        t.mark(level(10_000)).await;
+        t.step(7).await;
+        t.mark(MarkBody::Erase { id: "d1".into() }).await;
+        t.step(3).await;
+        t.mark(note("pullback held")).await;
+        t.step(5).await;
+
+        // The loop starts once the agent is done, so its first check reads the last row.
+        let _run = t.follow_loop();
+        let shown = vec![drawing(10_000, start + 5 * H)];
+        let noted = vec![ViewNote {
+            time: start + 15 * H,
+            text: "pullback held".into(),
+        }];
+        assert_eq!(rx.recv().await.unwrap(), FollowEvent::Changed);
+        let moved = Instant::now();
+        // One bar every 200 ms from the first move on, and 2 s on the note's bar.
+        for (ms, bars, want) in [
+            (0, 1, view(vec![], vec![])),
+            (900, 5, view(shown.clone(), vec![])),
+            (1900, 10, view(shown.clone(), vec![])),
+            (2900, 15, view(vec![], noted.clone())),
+            (3900, 15, view(vec![], noted.clone())),
+            (4900, 16, view(vec![], noted.clone())),
+            (5900, 20, view(vec![], noted.clone())),
+        ] {
+            sleep_until(moved + Duration::from_millis(ms)).await;
+            let st = t.app_state();
+            assert_eq!(st.cut, start + bars * H, "at {ms} ms");
+            assert_eq!(st.marks, want, "at {ms} ms");
+        }
+        t.assert_same();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn paced_follow_holds_two_seconds_on_a_note() {
+        assert_eq!(FOLLOW_NOTE_DWELL, Duration::from_secs(2));
+        let t = setup();
+        let start = t.begin().await.cut;
+        t.app.replay_follow("a").await.unwrap();
+        t.app.replay_follow_speed(Some(5)).unwrap();
+        let mut rx = t.app.follow_events();
+        // Two notes on bar 3 hold once.
+        t.step(3).await;
+        t.mark(note("one")).await;
+        t.mark(note("two")).await;
+        t.step(3).await;
+        // The loop starts once the agent is done, so its first check reads the last row.
+        let _run = t.follow_loop();
+        assert_eq!(rx.recv().await.unwrap(), FollowEvent::Changed);
+        let moved = Instant::now();
+        sleep_until(moved + Duration::from_millis(450)).await;
+        assert_eq!(t.app_state().cut, start + 3 * H);
+        assert_eq!(t.app_marks().notes.len(), 2);
+        sleep_until(moved + Duration::from_millis(2350)).await;
+        assert_eq!(t.app_state().cut, start + 3 * H, "held for 2 s");
+        sleep_until(moved + Duration::from_millis(2450)).await;
+        assert_eq!(t.app_state().cut, start + 4 * H);
+        sleep_until(moved + Duration::from_millis(2850)).await;
+        assert_eq!(t.app_state().cut, start + 6 * H);
+        t.assert_same();
+        assert_eq!(count(&drain(&mut rx), &FollowEvent::Changed), 5);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn live_follow_does_not_hold() {
+        let t = setup();
+        let start = t.begin().await.cut;
+        t.app.replay_follow("a").await.unwrap();
+        t.app.replay_follow_speed(None).unwrap();
+        let _run = t.follow_loop();
+        t.step(3).await;
+        t.mark(note("seen at once")).await;
+        t.step(3).await;
+        sleep(one_check()).await;
+        assert_eq!(t.app_state().cut, start + 6 * H);
+        t.assert_same();
+        // Nor does a later step onto another note's bar.
+        t.mark(note("again")).await;
+        t.step(2).await;
+        sleep(one_check()).await;
+        assert_eq!(t.app_state().cut, start + 8 * H);
+        assert_eq!(t.app_marks().notes.len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hold_ends_when_the_speed_changes() {
+        let t = setup();
+        let start = t.begin().await.cut;
+        t.app.replay_follow("a").await.unwrap();
+        t.app.replay_follow_speed(Some(5)).unwrap();
+        let mut rx = t.app.follow_events();
+        t.step(1).await;
+        t.mark(note("first")).await;
+        t.step(2).await;
+        t.mark(note("second")).await;
+        t.step(3).await;
+        // The loop starts once the agent is done, so its first check reads the last row.
+        let _run = t.follow_loop();
+        assert_eq!(rx.recv().await.unwrap(), FollowEvent::Changed);
+        let moved = Instant::now();
+        sleep_until(moved + Duration::from_millis(1000)).await;
+        assert_eq!(t.app_state().cut, start + H, "held on the first note");
+        // A new speed ends the hold: its first move is at once.
+        t.app.replay_follow_speed(Some(10)).unwrap();
+        sleep(Duration::from_millis(10)).await;
+        assert_eq!(t.app_state().cut, start + 2 * H);
+        sleep(Duration::from_millis(100)).await;
+        assert_eq!(t.app_state().cut, start + 3 * H, "held on the second note");
+        sleep(Duration::from_millis(1000)).await;
+        assert_eq!(t.app_state().cut, start + 3 * H);
+        // Live ends it too, at the agent's cut.
+        t.app.replay_follow_speed(None).unwrap();
+        sleep(Duration::from_millis(10)).await;
+        t.assert_same();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ended_is_not_delayed_by_a_note_hold() {
+        let t = setup();
+        let start = t.begin().await.cut;
+        t.app.replay_follow("a").await.unwrap();
+        t.app.replay_follow_speed(Some(5)).unwrap();
+        let mut rx = t.app.follow_events();
+        t.step(1).await;
+        t.mark(note("held here")).await;
+        t.step(4).await;
+        // The loop starts once the agent is done, so its first check reads the last row.
+        let _run = t.follow_loop();
+        assert_eq!(rx.recv().await.unwrap(), FollowEvent::Changed);
+        let moved = Instant::now();
+        sleep_until(moved + Duration::from_millis(500)).await;
+        t.agent.agent_end("a").await.unwrap();
+        sleep(one_check()).await;
+        assert!(moved.elapsed() < FOLLOW_NOTE_DWELL);
+        assert_eq!(drain(&mut rx), vec![FollowEvent::Ended]);
+        assert_eq!(t.app_state().cut, start + H, "still held");
+        // The polling went on through the hold.
+        let reads = t.reads();
+        sleep(Duration::from_millis(600)).await;
+        assert!(t.reads() > reads);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unfollow_shows_all_marks() {
+        let t = setup();
+        let start = t.begin().await.cut;
+        t.app.replay_follow("a").await.unwrap();
+        t.app.replay_follow_speed(Some(1)).unwrap();
+        let _run = t.follow_loop();
+        t.step(2).await;
+        t.mark(level(10_000)).await;
+        t.step(6).await;
+        t.mark(note("late note")).await;
+        t.step(2).await;
+        sleep(Duration::from_millis(1500)).await;
+        assert!(t.app_state().cut < start + 8 * H, "still behind");
+        assert!(t.app_marks().notes.is_empty());
+
+        t.app.replay_unfollow();
+        assert_eq!(t.app_state().cut, start + 10 * H);
+        assert_eq!(
+            t.app_marks(),
+            view(
+                vec![drawing(10_000, start + 2 * H)],
+                vec![ViewNote {
+                    time: start + 8 * H,
+                    text: "late note".into(),
+                }]
+            )
+        );
+        t.assert_same();
+        assert_eq!(
+            t.app.replay_export().unwrap(),
+            t.agent.replay_export().unwrap()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn follow_right_after_start_shows_only_marks_up_to_the_agents_cut() {
+        let t = setup();
+        let start = t.begin().await.cut;
+        t.mark(level(10_000)).await;
+        let st = t.app.replay_follow("a").await.unwrap();
+        assert_eq!(st.cut, start);
+        assert_eq!(st.marks, view(vec![drawing(10_000, start)], vec![]));
+        t.assert_same();
+        t.app.replay_follow_speed(None).unwrap();
+        let _run = t.follow_loop();
+        // What the agent marks later comes with the row of that cut.
+        t.step(2).await;
+        sleep(one_check()).await;
+        assert_eq!(t.app_marks(), view(vec![drawing(10_000, start)], vec![]));
+        t.mark(note("two bars in")).await;
+        sleep(one_check()).await;
+        t.assert_same();
+        assert_eq!(t.app_marks().notes.len(), 1);
+    }
+
+    fn row_marks(t: &Setup) -> Vec<Mark> {
+        sandchart_store::Store::open_existing(&t._dir.path().join("sandchart.db"))
+            .unwrap()
+            .agent_session("a")
+            .unwrap()
+            .unwrap()
+            .marks
+    }
+
+    /// Rewrites the agent's row with `marks`, as a broken writer would. The clock moves on,
+    /// so the agent's next row is stamped after it.
+    fn put_marks(t: &Setup, marks: Vec<Mark>) {
+        let mut store =
+            sandchart_store::Store::open_existing(&t._dir.path().join("sandchart.db")).unwrap();
+        let mut row = store.agent_session("a").unwrap().unwrap();
+        row.marks = marks;
+        row.updated_at += 1;
+        store.put_agent_session(&row).unwrap();
+        t.now.fetch_add(1_000, Ordering::SeqCst);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_row_whose_marks_do_not_fit_fails_the_follow_and_keeps_the_last_state() {
+        let t = setup();
+        let start = t.begin().await.cut;
+        t.mark(level(10_000)).await;
+        t.app.replay_follow("a").await.unwrap();
+        t.app.replay_follow_speed(None).unwrap();
+        let mut rx = t.app.follow_events();
+        let _run = t.follow_loop();
+        t.step(3).await;
+        sleep(one_check()).await;
+        assert_eq!(drain(&mut rx), vec![FollowEvent::Changed]);
+        let good = t.app_state();
+        assert_eq!(good.cut, start + 3 * H);
+
+        // The next row's candles match, but it erases a drawing that never was.
+        t.agent.replay_step(2).await.unwrap();
+        t.publish().await;
+        let mut marks = row_marks(&t);
+        marks.push(Mark {
+            time: start + 5 * H,
+            body: MarkBody::Erase { id: "d9".into() },
+        });
+        put_marks(&t, marks);
+        sleep(one_check()).await;
+        assert_eq!(
+            drain(&mut rx),
+            vec![FollowEvent::Failed(MARKS_FAILED.into())]
+        );
+        assert_eq!(t.app_state(), good);
+
+        // A following row that fits is shown again.
+        t.step(1).await;
+        sleep(one_check()).await;
+        assert_eq!(drain(&mut rx), vec![FollowEvent::Changed]);
+        t.assert_same();
+
+        // A follow that starts on such a row is refused.
+        let marks = t.agent_state().marks;
+        assert_eq!(marks.drawings.len(), 1);
+        put_marks(
+            &t,
+            vec![Mark {
+                time: start,
+                body: MarkBody::Erase { id: "d9".into() },
+            }],
+        );
+        t.app.replay_unfollow();
+        refused(t.app.replay_follow("a").await, MARKS_FAILED);
+    }
+
+    /// Run with `cargo test --release -p sandchart-engine -- --ignored publishing_`.
+    #[tokio::test]
+    #[ignore]
+    async fn publishing_2000_marks_stays_under_50_ms() {
+        let t = setup();
+        t.begin().await;
+        t.step(10).await;
+        for i in 0..2_000 {
+            let body = if i % 100 == 0 {
+                level(10_000 + i)
+            } else {
+                note(&format!("note {i} with some words in it"))
+            };
+            t.agent.replay_mark(body).await.unwrap();
+        }
+        assert_eq!(t.agent_state().marks.notes.len(), 1_980);
+        let at = std::time::Instant::now();
+        t.publish().await;
+        let took = at.elapsed();
+        println!("publishing 2000 marks took {took:?}");
+        assert!(took < Duration::from_millis(50), "{took:?}");
+    }
+}

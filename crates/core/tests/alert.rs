@@ -3,7 +3,10 @@
 
 use sandchart_core::Candle;
 use sandchart_core::InstrumentId;
-use sandchart_core::alert::{Alert, AlertKind, Direction, Level, Update, fires, touches, validate};
+use sandchart_core::alert::{
+    Alert, AlertKind, Direction, Level, Update, fires, touches, validate, zone_touch,
+};
+use sandchart_core::drawing::Anchor;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -47,6 +50,23 @@ struct TouchCase {
 }
 
 #[derive(Deserialize)]
+struct AnchorCase {
+    t: i64,
+    p: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ZoneTouchCase {
+    name: String,
+    a: AnchorCase,
+    b: AnchorCase,
+    extend_right: bool,
+    bar: Bar,
+    touch: Option<i64>,
+}
+
+#[derive(Deserialize)]
 struct Input {
     id: String,
     kind: AlertKind,
@@ -61,12 +81,14 @@ struct ValidationCase {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Fixture {
     levels: Vec<LevelCase>,
     fires: Vec<FireCase>,
     invalid: Vec<ValidationCase>,
     valid: Vec<ValidationCase>,
     touches: Vec<TouchCase>,
+    zone_touches: Vec<ZoneTouchCase>,
 }
 
 fn fixture() -> Fixture {
@@ -126,6 +148,30 @@ fn touches_match_the_fixture() {
         assert_eq!(
             touches(&c.level, &bar, c.prev_close),
             c.touches,
+            "{}",
+            c.name
+        );
+    }
+}
+
+#[test]
+fn zone_touch_matches_the_fixture() {
+    let cases = fixture().zone_touches;
+    assert!(cases.len() >= 14);
+    for c in cases {
+        let b = c.bar;
+        let bar = Candle {
+            open_time: b.open_time,
+            open: b.open,
+            high: b.high,
+            low: b.low,
+            close: b.close,
+            volume: 0,
+        };
+        let anchor = |a: AnchorCase| Anchor { t: a.t, p: a.p };
+        assert_eq!(
+            zone_touch(anchor(c.a), anchor(c.b), c.extend_right, &bar),
+            c.touch,
             "{}",
             c.name
         );

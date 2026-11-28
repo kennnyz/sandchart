@@ -28,7 +28,7 @@ use sandchart_indicators::{Limits, Runtime};
 use sandchart_store::{Store, StoreError};
 use tokio::sync::watch;
 
-pub use agent::{FOLLOW_CHECK, FOLLOW_STALE, FollowEvent};
+pub use agent::{FOLLOW_CHECK, FOLLOW_NOTE_DWELL, FOLLOW_STALE, FollowEvent};
 pub use alerts::{AlertEvent, MAX_LIVE_STREAMS};
 pub use chart::ChartPage;
 pub use indicators::{

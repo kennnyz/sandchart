@@ -197,6 +197,19 @@ pub fn touches(level: &Level, bar: &Candle, prev_close: Option<i64>) -> bool {
         || prev_close.is_some_and(|c| c.min(bar.open) < l && l < c.max(bar.open))
 }
 
+/// The price at which `bar` touches the zone (a rectangle) between anchors `a` and `b` in a
+/// replay, `None` when it does not: the bar opens inside the zone's time span (from the
+/// earlier anchor's time to the later one's, or on without end when it extends right) and
+/// its low-to-high range meets the zone's price range. A gap over the zone does not count.
+/// The price is the zone's price nearest the bar's open: the open itself inside the zone,
+/// else the edge the bar came to.
+pub fn zone_touch(a: Anchor, b: Anchor, extend_right: bool, bar: &Candle) -> Option<i64> {
+    let (from, to) = (a.t.min(b.t), a.t.max(b.t));
+    let (lo, hi) = (a.p.min(b.p), a.p.max(b.p));
+    let within = bar.open_time >= from && (extend_right || bar.open_time <= to);
+    (within && bar.low <= hi && bar.high >= lo).then(|| bar.open.clamp(lo, hi))
+}
+
 /// Whether an alert of `direction` on `level` fires between the consecutive updates `prev`
 /// and `cur`; returns the price it fired at: the close when the close is past the level,
 /// else the level (only a wick reached it).

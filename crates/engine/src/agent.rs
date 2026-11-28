@@ -16,6 +16,9 @@ use crate::{Engine, EngineError, blocking};
 pub const FOLLOW_CHECK: Duration = Duration::from_millis(250);
 /// An active row unchanged this long is reported as stale.
 pub const FOLLOW_STALE: Duration = Duration::from_secs(60);
+/// How long a paced follow holds on a cut that has a note before it shows the next bar, so
+/// the note can be read. Live never holds.
+pub const FOLLOW_NOTE_DWELL: Duration = Duration::from_secs(2);
 /// Follow events kept for a slow receiver.
 const FOLLOW_BUFFER: usize = 64;
 
@@ -177,9 +180,11 @@ impl Engine {
     }
 
     /// Runs while a session is followed: every FOLLOW_CHECK reads data_version; on a change
-    /// re-reads the row, and if `updated_at` moved, takes its cut and commands as the target
-    /// and checks the hash. The session's own cut (what the app shows) moves toward the target
-    /// at the follow speed, with the commands up to that cut only, and each move sends `Changed`.
+    /// re-reads the row, and if `updated_at` moved, takes its cut, commands and marks as the
+    /// target and checks the hash and the marks. The session's own cut (what the app shows)
+    /// moves toward the target at the follow speed, with the commands and marks up to that cut
+    /// only, and each move sends `Changed`. A paced move onto the cut of a note holds the next
+    /// one for [`FOLLOW_NOTE_DWELL`]; a new speed or Live ends the hold.
     ///
     /// With nothing followed it waits for [`Engine::replay_follow`] and reads nothing. Runs
     /// until the engine's runtime stops; spawn it once.
@@ -213,6 +218,8 @@ impl Engine {
         let (mut stale, mut ended) = (false, false);
         // The next move of the shown cut and the interval it was planned with.
         let mut tick: Option<(Instant, Duration)> = None;
+        // A paced move landed on a note: no move before this time, at the speed it began at.
+        let mut hold: Option<(Instant, u32)> = None;
         loop {
             let wake = hub.wake.notified();
             let now = Instant::now();
@@ -231,6 +238,7 @@ impl Engine {
                         (changed_at, stale) = (now, false);
                         // The last good cut at once: a paced move after the failure would
                         // read as news and clear its banner.
+                        hold = None;
                         if self.follow_move(sid, true) {
                             hub.send(FollowEvent::Changed);
                         }
@@ -254,6 +262,7 @@ impl Engine {
             tick = match (st.behind, hub.speed()) {
                 (false, _) => None,
                 (true, None) => {
+                    hold = None;
                     if self.follow_move(sid, true) {
                         hub.send(FollowEvent::Changed);
                     }
@@ -261,14 +270,21 @@ impl Engine {
                 }
                 (true, Some(n)) => {
                     let every = Duration::from_millis(1000 / u64::from(n));
-                    // A new speed starts its own beat; the first move of a beat is at once.
+                    // A new speed ends a hold and starts its own beat; the first move of a
+                    // beat is at once.
+                    hold = hold.filter(|&(until, speed)| speed == n && now < until);
                     let due = tick.filter(|&(_, e)| e == every).map_or(now, |(at, _)| at);
+                    let due = hold.map_or(due, |(until, _)| until);
                     if now >= due {
                         if self.follow_move(sid, false) {
                             hub.send(FollowEvent::Changed);
+                            if self.follow_on_note(sid) {
+                                hold = Some((now + FOLLOW_NOTE_DWELL, n));
+                            }
                         }
                         // Late (a slow check) means the next move is a full interval away.
-                        Some(((due + every).max(now), every))
+                        let next = hold.map_or((due + every).max(now), |(until, _)| until);
+                        Some((next, every))
                     } else {
                         Some((due, every))
                     }
