@@ -493,8 +493,8 @@ export interface Backend {
   /** Checks a `.replay` file and opens it as the session; resolves to the state with every revealed bar. */
   replayOpen(bytes: Uint8Array): Promise<ReplayState>;
   replayExit(): Promise<void>;
-  /** What the session's marks leave on the chart at its cut; `tf` is the chart's timeframe. */
-  replayMarks(tf: TimeframeCode): Promise<MarksView>;
+  /** What the session's marks leave on the chart at its cut, with the `marksVersion` it is at; `tf` is the chart's timeframe. */
+  replayMarks(tf: TimeframeCode): Promise<{ version: string; view: MarksView }>;
   /** The indicators the session's marks switched on, over its revealed bars of `tf` from `fromTime` on; the instance is the mark id. */
   replayMarkIndicators(tf: TimeframeCode, fromTime: number): Promise<IndicatorResult[]>;
   /** The agents' replay sessions, the active ones first. */

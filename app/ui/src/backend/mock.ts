@@ -1751,7 +1751,8 @@ export function createMockBackend(opts: MockOptions): MockBackend {
       const s = openSession();
       const bad = mockViewError(s.base, tf);
       if (bad) throw problem(bad);
-      return structuredClone(mockMarksView(s.marks, cutOf(s)));
+      const view = mockMarksView(s.marks, cutOf(s));
+      return { version: mockMarksVersion(view), view: structuredClone(view) };
     },
 
     async replayMarkIndicators(tf, fromTime) {

@@ -1361,3 +1361,41 @@ describe("a replay's marks", () => {
     expect(c.view!.cut).toBe(start + 3 * H);
   });
 });
+
+describe("a replay's marks across sessions", () => {
+  it("holds the version read with the marks, and drops them at once when a file opens over the session", async () => {
+    const backend = createMockBackend({ candles: 2000 });
+    const c = new ReplayController(backend, () => undefined);
+    backend.onAgentSession((e) => c.agentEvent(e));
+    const id = backend.agent.begin({ back: 300 });
+    backend.agent.note("before the file");
+    c.pick();
+    await c.follow(id);
+    await c.setFollowSpeed(null);
+    expect(c.marks?.notes).toHaveLength(1);
+    // The marks come with their own version: a state at that version reads nothing more.
+    const read = vi.spyOn(backend, "replayMarks");
+    const real = backend.replayState.bind(backend);
+    const state = vi.spyOn(backend, "replayState");
+    backend.agent.step(1);
+    await vi.waitFor(() => expect(state).toHaveBeenCalled());
+    await c.setTimeframe("4h");
+    expect(read).not.toHaveBeenCalled();
+    state.mockImplementation(real);
+
+    // A file without marks: the old note must not show while the new state is on its way.
+    const other = createMockBackend({ candles: 2000 });
+    const page = await other.getCandles({ source: "mock", symbol: "BTCUSDT" }, "1h");
+    await other.replayStart({ source: "mock", symbol: "BTCUSDT" }, "1h", page.time.at(-50)!);
+    await other.replaySave();
+    const text = other.replayFile()!;
+    let shownMarks: unknown = "never";
+    const feed = { show: () => (shownMarks = c.marks), append: () => undefined, follow: () => undefined, reload: () => undefined };
+    c.attach(feed);
+    await c.disconnect();
+    await c.open(new TextEncoder().encode(text));
+    expect(shownMarks).toBeNull();
+    expect(c.marks).toEqual({ drawings: [], notes: [], indicators: [] });
+    expect(c.noteLine).toBeNull();
+  });
+});

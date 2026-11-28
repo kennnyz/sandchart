@@ -343,16 +343,40 @@ describe("the agent's indicators", () => {
     const save = vi.spyOn(backend, "setChartIndicators");
     const s = new IndicatorState(backend, () => undefined);
     await s.load();
-    const marks = await backend.replayMarks("1h");
+    const marks = (await backend.replayMarks("1h")).view;
     const page = await backend.getCandles({ source: "mock", symbol: "BTCUSDT" }, "1h");
     s.recompute({ id: { source: "mock", symbol: "BTCUSDT" }, tf: "1h", fromTime: page.time[0]! }, true);
     s.setAgent(marks.indicators);
     expect(s.isAgent("i1")).toBe(true);
-    await vi.waitFor(() => expect(s.result("i1")?.computed).not.toBeNull());
+    await vi.waitFor(() => expect(s.result("i1")?.computed).toBeTruthy());
     expect(s.layers().map((l) => l.instance)).toEqual(["i1"]);
     expect(s.instances).toEqual([]);
     s.setAgent([]);
     expect(s.layers()).toEqual([]);
     expect(save).not.toHaveBeenCalled();
+  });
+});
+
+describe("an agent's indicator that cannot be computed", () => {
+  it("keeps its row with the engine's error and computes the others", async () => {
+    const backend = createMockBackend({ candles: 2000 });
+    const id = backend.agent.begin({ back: 100 });
+    backend.agent.indicatorOn("builtin.bollinger");
+    backend.agent.indicatorOn("builtin.ema");
+    await backend.replayFollow(id);
+    const real = backend.replayMarkIndicators.bind(backend);
+    vi.spyOn(backend, "replayMarkIndicators").mockImplementation(async (...a) =>
+      (await real(...a)).map((r) => (r.instance === "i1" ? { instance: "i1", result: { err: "out of fuel" } } : r)),
+    );
+    const s = new IndicatorState(backend, () => undefined);
+    await s.load();
+    s.recompute({ id: { source: "mock", symbol: "BTCUSDT" }, tf: "1h", fromTime: 0 }, true);
+    s.setAgent((await backend.replayMarks("1h")).view.indicators);
+    await vi.waitFor(() => expect(s.result("i2")?.computed).toBeTruthy());
+    expect(s.result("i1")).toEqual({ computed: null, error: "out of fuel" });
+    expect(s.layers().map((l) => [l.instance, l.error])).toEqual([
+      ["i1", "out of fuel"],
+      ["i2", null],
+    ]);
   });
 });

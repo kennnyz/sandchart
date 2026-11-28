@@ -734,10 +734,11 @@ export class ReplayController {
     const v = this.view;
     const wanted = this.marksWanted;
     if (this.phase !== "on" || !v || this.stale() || wanted === null || wanted === this.marksHeld) return;
-    const marks = await this.backend.replayMarks(v.tf);
+    const { version, view: marks } = await this.backend.replayMarks(v.tf);
     if (this.phase !== "on" || this.stale()) return;
     this.marks = marks;
-    this.marksHeld = wanted;
+    // The version read with the view: the bars may have moved on since the state that asked.
+    this.marksHeld = version;
     if (marks.notes.length === 0) this.resultsTab = "trades";
     this.changed();
   }
@@ -843,6 +844,10 @@ export class ReplayController {
       this.phase = "on";
       this.following = null;
       this.agentStatus = null;
+      // Another session: none of the old marks may show, not even until the new ones are read.
+      this.marks = null;
+      this.marksHeld = null;
+      this.resultsTab = "trades";
       this.show(st);
       this.markSaved();
       this.switchTo?.(st.instrument.id, st.tf);

@@ -23,9 +23,9 @@ use sandchart_indicators::MAX_MODULE_BYTES;
 use crate::dto::{
     AgentSessionDto, AlertDto, AlertInputDto, CandlesDto, DayChangeDto, DrawingDto,
     DrawingInputDto, FollowStatusDto, IndicatorInfoDto, IndicatorListDto, InspectionDto,
-    InstanceDto, InstanceResultDto, InstrumentDto, InstrumentIdDto, LiveDto, MarksViewDto,
+    InstanceDto, InstanceResultDto, InstrumentDto, InstrumentIdDto, LiveDto, MarksDto,
     PositionInputDto, PositionOutcomeDto, ProblemDto, ReplayStateDto, connection_name,
-    to_agent_session_dtos, to_candles_dto, to_day_change_dto, to_live_dto, to_marks_view_dto,
+    to_agent_session_dtos, to_candles_dto, to_day_change_dto, to_live_dto, to_marks_dto,
     to_replay_state_dto,
 };
 
@@ -440,14 +440,14 @@ pub async fn replay_state(
     Ok(to_replay_state_dto(st)?)
 }
 
-/// What the session's marks leave on the chart at its cut (drawings, notes, indicators). The
-/// UI asks only when `marksVersion` of the state changed. `tf` is the chart's timeframe (any
-/// that builds from the base: the view is the same).
+/// What the session's marks leave on the chart at its cut (drawings, notes, indicators), with
+/// the version they are at. The UI asks only when `marksVersion` of the state changed. `tf` is
+/// the chart's timeframe (any that builds from the base: the view is the same).
 #[tauri::command]
-pub async fn replay_marks(state: State<'_, AppState>, tf: String) -> CmdResult<MarksViewDto> {
+pub async fn replay_marks(state: State<'_, AppState>, tf: String) -> CmdResult<MarksDto> {
     let tf = timeframe(&tf)?;
     let st = blocking(&state, move |e| e.replay_state(tf, u32::MAX, u32::MAX)).await?;
-    Ok(to_marks_view_dto(st.marks)?)
+    Ok(to_marks_dto(st.marks_version, st.marks)?)
 }
 
 /// The indicators the session's marks switched on, over its revealed bars of `tf` from

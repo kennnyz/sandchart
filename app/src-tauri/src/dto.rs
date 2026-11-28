@@ -2,7 +2,7 @@
 //! so a 200 000-candle history is six flat arrays, not 200 000 objects.
 
 use sandchart_core::alert::{Alert, AlertKind, Direction};
-use sandchart_core::marks::{MarksView, Shape};
+use sandchart_core::marks::{self, MarksView, Shape};
 use sandchart_core::replay::{Stats, Trade};
 use sandchart_core::{
     Candle, Drawing, DrawingBody, Instrument, InstrumentId, JS_SAFE_MAX, Outcome, PositionBody,
@@ -24,6 +24,8 @@ use std::collections::HashMap;
 pub enum DtoError {
     #[error("a price or volume is too large for the UI (beyond 2^53 - 1 ticks)")]
     UnsafeTicks,
+    #[error("the indicator parameter {0} is too large for the UI (beyond 2^53 - 1)")]
+    UnsafeParam(String),
 }
 
 /// What kind of trouble a command hit; the UI picks its banner text by it.
@@ -730,8 +732,28 @@ pub fn to_marks_view_dto(v: MarksView) -> Result<MarksViewDto, DtoError> {
     }
     for i in &v.indicators {
         safe(i.since)?;
+        for (name, p) in &i.params {
+            if let marks::ParamValue::Int(n) = p {
+                safe(*n).map_err(|_| DtoError::UnsafeParam(name.clone()))?;
+            }
+        }
     }
     Ok(MarksViewDto(v))
+}
+
+/// The marks view with the version it is at ([`ReplayState::marks_version`] as a decimal
+/// string), read together, so the UI holds the version of the view it shows.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MarksDto {
+    pub version: String,
+    pub view: MarksViewDto,
+}
+
+pub fn to_marks_dto(version: u64, view: MarksView) -> Result<MarksDto, DtoError> {
+    Ok(MarksDto {
+        version: version.to_string(),
+        view: to_marks_view_dto(view)?,
+    })
 }
 
 /// An agent's replay session the app can follow (ADR 0009), without its commands.
@@ -1384,6 +1406,21 @@ mod tests {
         let mut v = marks_view();
         v.notes[0].time = -JS_SAFE_MAX - 1;
         assert_eq!(to_marks_view_dto(v).unwrap_err(), DtoError::UnsafeTicks);
+        let mut v = marks_view();
+        v.indicators[0].params[0].1 = marks::ParamValue::Int(JS_SAFE_MAX + 1);
+        let err = to_marks_view_dto(v).unwrap_err();
+        assert_eq!(err, DtoError::UnsafeParam("period".into()));
+        assert_eq!(
+            err.to_string(),
+            "the indicator parameter period is too large for the UI (beyond 2^53 - 1)"
+        );
+    }
+
+    #[test]
+    fn marks_go_with_their_version_as_a_string() {
+        let json = serde_json::to_value(to_marks_dto(u64::MAX, marks_view()).unwrap()).unwrap();
+        assert_eq!(json["version"], "18446744073709551615");
+        assert_eq!(json["view"]["notes"][0]["text"], "long at the support");
     }
 
     fn agent_row(id: &str, active: bool, updated_at: i64) -> AgentSessionRow {

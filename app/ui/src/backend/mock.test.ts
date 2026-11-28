@@ -560,7 +560,9 @@ describe("mock agent marks (TEST-ONLY mirror of the engine)", () => {
     expect([d1, i1]).toEqual(["d1", "i1"]);
     await b.replayFollow(id);
     await b.replayFollowSpeed(null);
-    const v = await b.replayMarks("1h");
+    const read = await b.replayMarks("1h");
+    expect(read.version).toBe((await b.replayState("1h", 0, 0)).marksVersion);
+    const v = read.view;
     expect(v.drawings).toMatchObject([{ id: "d1", shape: { shape: "level", p: 9_000 }, label: "support" }]);
     expect(v.notes.map((n) => n.text)).toEqual(["long at the support"]);
     expect(v.indicators.map((i) => [i.id, i.module])).toEqual([["i1", "builtin.bollinger"]]);
@@ -573,7 +575,7 @@ describe("mock agent marks (TEST-ONLY mirror of the engine)", () => {
     expect((await b.replayState("1h", 0, 0)).marksVersion).toBe(v1);
     b.agent.erase(d1);
     expect((await b.replayState("1h", 0, 0)).marksVersion).not.toBe(v1);
-    expect((await b.replayMarks("1h")).drawings).toEqual([]);
+    expect((await b.replayMarks("1h")).view.drawings).toEqual([]);
     expect(() => b.agent.erase(d1)).toThrow("no active drawing d1");
 
     await b.replaySave();
@@ -582,6 +584,6 @@ describe("mock agent marks (TEST-ONLY mirror of the engine)", () => {
     expect(text).toContain('"marks": [');
     await b.replayExit();
     await b.replayOpen(new TextEncoder().encode(text));
-    expect((await b.replayMarks("1h")).notes.map((n) => n.text)).toEqual(["long at the support"]);
+    expect((await b.replayMarks("1h")).view.notes.map((n) => n.text)).toEqual(["long at the support"]);
   });
 });
