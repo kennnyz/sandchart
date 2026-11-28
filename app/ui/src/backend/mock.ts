@@ -1,6 +1,7 @@
 import {
   type AgentSession,
   type AgentSessionEvent,
+  AGENT_CANDLES_DIFFER,
   type Alert,
   type Backend,
   type CandleColumns,
@@ -1048,7 +1049,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
   }
 
   const followingError = () => problem("this replay follows an agent's session; disconnect to use it yourself");
-  const followFailed = () => problem("cannot show the agent's session: its candles differ from this cache");
+  const followFailed = () => problem(AGENT_CANDLES_DIFFER);
   const agentCut = (a: MockAgent) => mockCloseTime(a.base, a.make(a.current).time);
   const emitAgent = (e: AgentSessionEvent) => {
     for (const cb of [...agentListeners]) cb(e);
@@ -1307,6 +1308,12 @@ export function createMockBackend(opts: MockOptions): MockBackend {
       const moved = a !== undefined && !a.bad && showAt(s, a, a.current);
       s.follows = undefined;
       if (moved) emitAgent({ kind: "changed" });
+    },
+
+    async replayFollowStatus() {
+      await delay();
+      const a = session?.follows ? agents.get(session.follows) : undefined;
+      return a ? { behind: Math.max(0, a.current - session!.current) } : null;
     },
 
     async replayFollowSpeed(barsPerSecond) {

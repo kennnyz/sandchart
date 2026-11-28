@@ -1,4 +1,5 @@
-import type { ProblemCode } from "./backend/types";
+import { AGENT_CANDLES_DIFFER, type ProblemCode } from "./backend/types";
+import type { AgentStatus } from "./state/replay";
 import { isMac } from "./chart/drawings/keys";
 import { t } from "./i18n";
 
@@ -46,4 +47,11 @@ export function bannerText(code: ProblemCode, source: string, cachedUpTo: string
   if (code === "unsafe_ticks") return cause;
   const shown = cachedUpTo === null ? t("banner.noCache") : t("banner.cachedUpTo", { time: cachedUpTo });
   return `${cause} ${shown}`;
+}
+
+/** The agent status banner's words: the engine's known refusal translated, any other after a translated prefix. */
+export function agentStatusText(st: AgentStatus): string {
+  if (st.kind !== "failed") return t(`agent.${st.kind}`);
+  if (st.message === AGENT_CANDLES_DIFFER) return t("agent.failed.candles");
+  return st.message ? t("agent.failed.other", { message: st.message }) : t("agent.failed");
 }

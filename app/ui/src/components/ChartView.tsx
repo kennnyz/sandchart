@@ -8,7 +8,7 @@ import { HorizontalLevelIcon } from "../icons";
 import type { PriceScaleMode } from "../chart/scale";
 import type { ChartTheme } from "../chart/theme";
 import { t, useLanguage } from "../i18n";
-import { altShortcutLabel, bannerText, deleteKeyLabel, enterKeyLabel, sourceName } from "../labels";
+import { agentStatusText, altShortcutLabel, bannerText, deleteKeyLabel, enterKeyLabel, sourceName } from "../labels";
 import { ChartSession, type SessionState } from "../state/chartSession";
 import { alertKey } from "../chart/drawings/keys";
 import type { DrawingPatch } from "../chart/drawings/state";
@@ -203,6 +203,7 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
     chart.onReplayEdit((stop, take) => void rp.edit(stop, take));
     return () => chart.onReplayEdit(null);
   }, [chart, rp]);
+  const answerStopWatching = useCallback((yes: boolean) => (yes ? void rp.confirm() : rp.cancelConfirm()), [rp]);
   const pickByDate = useCallback(
     (time: number) => {
       const bar = chart?.barAtOrAfter(time);
@@ -509,20 +510,8 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
           dismiss={{ label: t("replay.file.close"), onDismiss: () => rp.dismissFileError() }}
         />
       )}
-      {rp.agentStatus !== null && (
-        <Banner
-          testId="agent-status"
-          text={
-            // The engine's own words: they say what is wrong with the agent's session.
-            rp.agentStatus.kind === "failed"
-              ? rp.agentStatus.message || t("agent.failed")
-              : t(`agent.${rp.agentStatus.kind}`)
-          }
-          retryAt={null}
-          retryLabel={() => ""}
-        />
-      )}
-      {rp.error !== null && (
+      {/* One banner at a time: a message newer than the agent's status (an agent event clears it) shows instead. */}
+      {rp.error !== null ? (
         <Banner
           testId="replay-error"
           text={t("replay.error", { error: rp.error })}
@@ -530,6 +519,19 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
           retryLabel={() => ""}
           detail={rp.error}
         />
+      ) : rp.notice !== null ? (
+        <Banner testId="agent-notice" text={t("agent.lowerTf", { base: tfLabel(rp.notice.base) })} retryAt={null} retryLabel={() => ""} />
+      ) : (
+        rp.agentStatus !== null && (
+          <Banner
+            testId="agent-status"
+            tone={rp.agentStatus.kind === "ended" ? "info" : "warning"}
+            text={agentStatusText(rp.agentStatus)}
+            detail={rp.agentStatus.kind === "failed" ? rp.agentStatus.message || undefined : undefined}
+            retryAt={null}
+            retryLabel={() => ""}
+          />
+        )
       )}
       <div
         ref={hostRef}
@@ -616,6 +618,16 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
             width={hostWidth}
             height={hostHeight}
             onClose={closeChartMenu}
+          />
+        )}
+        {rp.confirming === "stopWatching" && (
+          <Confirm
+            title={t("agent.stop.title")}
+            text={t("agent.stop.text")}
+            ok={t("agent.stop.ok")}
+            cancel={t("replay.cancel")}
+            testId="agent-stop-confirm"
+            onAnswer={answerStopWatching}
           />
         )}
         {deleteQuestion && (

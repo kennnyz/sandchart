@@ -3,6 +3,7 @@ import { createMockBackend } from "../backend/mock";
 import type { CandleColumns, LiveEvent, ReplayCommand, ReplayState, TimeframeCode } from "../backend/types";
 import { TIMEFRAME_CODES } from "../backend/types";
 import {
+  AGENT_SESSIONS_EVERY_MS,
   baseChoices,
   clampLevel,
   defaultLevels,
@@ -1076,16 +1077,118 @@ describe("watching an agent's session", () => {
     expect(c.phase).toBe("on");
   });
 
-  it("a timeframe below the base shows the engine's refusal and keeps the chart's", async () => {
-    const { c } = await following();
+  it("a timeframe below the base is refused without asking the engine, and the next agent event clears it", async () => {
+    const { c, backend } = await following();
     const switched: string[] = [];
     c.onSwitch((_, tf) => switched.push(tf));
     await c.setTimeframe("4h");
     expect(c.view!.tf).toBe("4h");
+    const rebase = vi.spyOn(backend, "replaySetBase");
+    const state = vi.spyOn(backend, "replayState");
     await c.setTimeframe("15m");
-    expect(c.error).toBe("this replay follows an agent's session; disconnect to use it yourself");
+    expect(rebase).not.toHaveBeenCalled();
+    expect(state).not.toHaveBeenCalled();
+    expect(c.notice).toEqual({ kind: "lowerTf", base: "1h" });
+    expect(c.error).toBeNull();
     expect(switched).toEqual(["4h"]);
+    // The chart going back to 4h keeps the message.
+    await c.setTimeframe("4h");
+    expect(c.notice).not.toBeNull();
     expect(c.view!.tf).toBe("4h");
+    backend.agent.step(1);
+    expect(c.notice).toBeNull();
+  });
+
+  it("an agent event replaces a replay error, and disconnect clears the notice", async () => {
+    const { c, backend } = await following();
+    vi.spyOn(backend, "replaySave").mockRejectedValueOnce({ code: "other", message: "disk full" });
+    await c.save();
+    expect(c.error).toBe("disk full");
+    backend.agent.stale();
+    expect(c.error).toBeNull();
+    expect(c.agentStatus).toEqual({ kind: "stale" });
+    await c.setTimeframe("15m");
+    expect(c.notice).not.toBeNull();
+    await c.disconnect();
+    expect(c.notice).toBeNull();
+  });
+
+  it("asks before a pair switch or the Replay button stops watching; cancel keeps watching", async () => {
+    const { c } = await following();
+    let switched = 0;
+    c.requestSwitch(() => switched++);
+    expect(c.confirming).toBe("stopWatching");
+    expect(switched).toBe(0);
+    c.cancelConfirm();
+    expect(c.confirming).toBeNull();
+    expect(c.following).not.toBeNull();
+    c.requestSwitch(() => switched++);
+    await c.confirm();
+    expect(switched).toBe(1);
+
+    await c.requestExit();
+    expect(c.confirming).toBe("stopWatching");
+    expect(c.phase).toBe("on");
+    await c.confirm();
+    expect(c.phase).toBe("off");
+    expect(c.following).toBeNull();
+  });
+
+  it("knows from the engine how many bars it is behind the agent", async () => {
+    vi.useFakeTimers();
+    const { c, backend } = await following();
+    expect(c.behind).toBe(0);
+    await c.setFollowSpeed(1);
+    backend.agent.step(5);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(c.behind).toBe(4);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(c.behind).toBe(2);
+    await c.setFollowSpeed(null);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(c.behind).toBe(0);
+  });
+
+  it("reads the sessions again every 5 s only while picking, and a read keeps the list until it answers", async () => {
+    vi.useFakeTimers();
+    const { c, backend } = await setup();
+    const list = vi.spyOn(backend, "agentSessions");
+    expect(c.pollAgentSessions()).toBeTypeOf("function");
+    expect(vi.getTimerCount()).toBe(0);
+    c.pick();
+    c.pollAgentSessions();
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(c.agentSessions).toEqual([]);
+    // An agent starts after Replay was pressed: the next read offers it.
+    backend.agent.begin({ id: "late" });
+    await vi.advanceTimersByTimeAsync(AGENT_SESSIONS_EVERY_MS);
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(c.agentSessions.map((a) => a.id)).toEqual(["late"]);
+    // A refresh (the list opening) keeps the rows shown until its answer.
+    c.readAgentSessions();
+    expect(c.agentSessions.map((a) => a.id)).toEqual(["late"]);
+    // Picking ends: the timer goes with it.
+    c.cancelPick();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(3 * AGENT_SESSIONS_EVERY_MS);
+    expect(list).toHaveBeenCalledTimes(3);
+    // The returned stop clears it too.
+    c.pick();
+    const stop = c.pollAgentSessions();
+    expect(vi.getTimerCount()).toBe(1);
+    stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("an ended session shown to its end is at its end, and its status stays", async () => {
+    const { c, backend } = await following();
+    backend.agent.step(2);
+    backend.agent.end();
+    await vi.waitFor(() => expect(c.view!.atEnd).toBe(true));
+    expect(c.agentStatus).toEqual({ kind: "ended" });
+    expect(c.behind).toBe(0);
   });
 
   it("disconnect leaves an ordinary finished replay that steps, saves and exits", async () => {

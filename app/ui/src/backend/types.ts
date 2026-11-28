@@ -342,6 +342,8 @@ export interface AgentSessionEvent {
   kind: "changed" | "ended" | "stale" | "failed";
   message?: string;
 }
+/** The engine's `failed` message when the app's cached candles are not the agent's (replay.rs `follow_failed`). */
+export const AGENT_CANDLES_DIFFER = "cannot show the agent's session: its candles differ from this cache";
 
 // Alerts (dto.rs, sandchart_core::alert). Prices are ticks at `priceScale`; times are ms.
 /** A fixed price, or an `hline` / `trend` drawing of the same pair. */
@@ -466,6 +468,8 @@ export interface Backend {
   replayFollow(id: string): Promise<ReplayState>;
   /** Stops following; the session stays open as an ordinary finished replay. */
   replayUnfollow(): Promise<void>;
+  /** How many base bars the followed session's view is behind the agent's cut; null when nothing is followed. */
+  replayFollowStatus(): Promise<{ behind: number } | null>;
   /** Bars per second the followed session moves at (1, 2, 5 or 10); null jumps to the agent's cut (Live). */
   replayFollowSpeed(barsPerSecond: number | null): Promise<void>;
   /** Called with each follow event. Returns the function that stops listening. */

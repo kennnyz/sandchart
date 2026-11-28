@@ -26,6 +26,8 @@ export type Speed = (typeof SPEEDS)[number];
 /** Bars per second a followed agent session can move at; null (Live) jumps to the agent's cut. */
 export const FOLLOW_SPEEDS = [1, 2, 5, 10] as const;
 export type FollowSpeed = (typeof FOLLOW_SPEEDS)[number] | null;
+/** A message of the watch mode in the UI's words (it never reached the engine). */
+export type FollowNotice = { kind: "lowerTf"; base: TimeframeCode };
 /** What the follow loop said last about the watched session; `changed` clears `stale` and `failed`. */
 export type AgentStatus = { kind: "ended" } | { kind: "stale" } | { kind: "failed"; message: string };
 /** A new trade risks this share of the close... */
@@ -69,6 +71,7 @@ type ReplayBackend = Pick<
   | "replayFollow"
   | "replayUnfollow"
   | "replayFollowSpeed"
+  | "replayFollowStatus"
 >;
 
 /** What the controller needs from the chart view: put bars on the chart, or go back to live. */
@@ -129,7 +132,10 @@ export function replayFileProblem(message: string): ReplayFileProblem {
 }
 
 /** What a question about dropping the trades is for: a new start, an exit, or another pair. */
-export type ConfirmKind = "select" | "exit" | "switch";
+export type ConfirmKind = "select" | "exit" | "switch" | "stopWatching";
+
+/** How often picking reads the agent sessions again, so a session started meanwhile is offered. */
+export const AGENT_SESSIONS_EVERY_MS = 5_000;
 
 /** `off`: the live chart; `picking`: the next click on a bar starts; `on`: replaying. */
 export type ReplayPhase = "off" | "picking" | "on";
@@ -243,8 +249,14 @@ export class ReplayController {
   followSpeed: FollowSpeed = null;
   /** What the follow loop said last; null while all is well. */
   agentStatus: AgentStatus | null = null;
+  /** Base bars the shown point is behind the agent's (from the engine); 0 at Live or caught up. */
+  behind = 0;
+  /** A refusal of the watch mode itself, until the next agent event or Disconnect. */
+  notice: FollowNotice | null = null;
   /** Counts `agentSessions` reads: only the newest one is kept. */
   private agentRead = 0;
+  /** Reads the agent sessions again while picking (`pollAgentSessions`). */
+  private agentTimer: ReturnType<typeof setInterval> | null = null;
   /** A redraw for a `changed` event is queued and has not begun: another one adds nothing. */
   private redrawQueued = false;
   /** The timeframe the chart was put back on after a refusal: that switch keeps the message. */
@@ -312,23 +324,44 @@ export class ReplayController {
   pick(): void {
     if (this.phase !== "off") return;
     this.error = null;
+    this.agentSessions = [];
     this.set({ phase: "picking" });
     this.readAgentSessions();
   }
 
-  /** Reads the agents' active sessions once, as picking begins (no polling). */
-  private readAgentSessions(): void {
+  /**
+   * Reads the agents' active sessions (as picking begins, every AGENT_SESSIONS_EVERY_MS while it
+   * lasts, when the window is focused again and when the list opens); the newest answer replaces
+   * the list.
+   */
+  readAgentSessions(): void {
+    if (this.phase !== "picking") return;
     const read = ++this.agentRead;
-    this.agentSessions = [];
     this.backend.agentSessions().then(
       (all) => {
         if (read !== this.agentRead || this.phase !== "picking") return;
         this.agentSessions = all.filter((a) => a.active);
         this.changed();
       },
-      // Nothing to offer then; the next pick reads them again.
+      // The list stays as it was; the next read tries again.
       (e: unknown) => console.error("listing the agent sessions failed", e),
     );
+  }
+
+  /**
+   * While picking, reads the agent sessions every AGENT_SESSIONS_EVERY_MS. The returned function
+   * stops it; it also stops by itself as soon as picking ends. Outside picking it starts nothing.
+   */
+  pollAgentSessions(): () => void {
+    if (this.phase !== "picking") return () => undefined;
+    this.stopAgentTimer();
+    this.agentTimer = setInterval(() => this.readAgentSessions(), AGENT_SESSIONS_EVERY_MS);
+    return () => this.stopAgentTimer();
+  }
+
+  private stopAgentTimer(): void {
+    if (this.agentTimer !== null) clearInterval(this.agentTimer);
+    this.agentTimer = null;
   }
 
   /**
@@ -359,10 +392,12 @@ export class ReplayController {
         this.following = { id, symbol: st.instrument.id.symbol, base: st.base };
         this.followSpeed = null;
         this.agentStatus = null;
+        this.notice = null;
+        this.behind = 0;
         this.show(st);
         this.switchTo?.(st.instrument.id, st.tf);
         // An event sent before `following` was set was dropped: catch up with the session now.
-        await this.sync();
+        await this.syncFollowed();
       } finally {
         this.starting = false;
       }
@@ -376,6 +411,12 @@ export class ReplayController {
    */
   agentEvent(e: AgentSessionEvent): void {
     if (!this.following || this.phase !== "on") return;
+    // The agent's news replaces any message shown before it: one banner at a time.
+    if (this.notice !== null || this.error !== null) {
+      this.notice = null;
+      this.error = null;
+      this.changed();
+    }
     if (e.kind === "failed") {
       this.agentStatus = { kind: "failed", message: e.message ?? "" };
       this.changed();
@@ -394,11 +435,22 @@ export class ReplayController {
     void this.run(
       async () => {
         this.redrawQueued = false;
-        if (this.following) await this.sync();
+        await this.syncFollowed();
       },
       undefined,
       true,
     );
+  }
+
+  /** Reads the bars and trades since the ones shown, then how far behind the agent they are. */
+  private async syncFollowed(): Promise<void> {
+    if (!this.following) return;
+    await this.sync();
+    const status = await this.backend.replayFollowStatus();
+    if (this.following && !this.stale()) {
+      this.behind = status?.behind ?? 0;
+      this.changed();
+    }
   }
 
   /** Sends the follow speed (bars per second, null for Live); the engine paces the session. */
@@ -420,6 +472,8 @@ export class ReplayController {
       await this.backend.replayUnfollow();
       this.following = null;
       this.agentStatus = null;
+      this.notice = null;
+      this.behind = 0;
       const v = this.view;
       if (this.phase !== "on" || !v) return;
       const st = await this.backend.replayState(v.tf, 0, 0);
@@ -537,6 +591,16 @@ export class ReplayController {
    */
   setTimeframe(tf: TimeframeCode): Promise<void> {
     if (this.phase !== "on") return Promise.resolve();
+    const v = this.view;
+    // A lower timeframe would re-base the agent's session: not asked of the engine at all.
+    if (this.following && v && tf !== v.base && buildsFrom(v.base, tf)) {
+      this.error = null;
+      this.notice = { kind: "lowerTf", base: v.base };
+      this.revertTf = v.tf;
+      this.switchTo?.(v.instrument.id, v.tf);
+      this.changed();
+      return Promise.resolve();
+    }
     const back = this.revertTf === tf;
     this.revertTf = null;
     return this.run(async () => {
@@ -581,8 +645,12 @@ export class ReplayController {
     return this.repick();
   }
 
-  /** The X: ends the replay, asking first when that drops trades. */
+  /** The X (or the top bar's Replay button): ends the replay, asking first when that drops trades or stops watching. */
   requestExit(): Promise<void> {
+    if (this.following) {
+      this.ask("stopWatching", () => void this.exit());
+      return Promise.resolve();
+    }
     if (this.unsaved()) {
       this.ask("exit");
       return Promise.resolve();
@@ -595,6 +663,10 @@ export class ReplayController {
    * else only once the user lets them go (nothing switches on Cancel).
    */
   requestSwitch(go: () => void): void {
+    if (this.following) {
+      this.ask("stopWatching", go);
+      return;
+    }
     if (this.unsaved()) {
       this.ask("switch", go);
       return;
@@ -778,6 +850,8 @@ export class ReplayController {
   /** Forgets the session at once and moves to `phase`. */
   private drop(phase: ReplayPhase): void {
     this.savedKey = null;
+    this.notice = null;
+    this.behind = 0;
     this.revertTf = null;
     this.following = null;
     this.agentStatus = null;
@@ -807,6 +881,7 @@ export class ReplayController {
         this.feed?.reload();
       }
     });
+    this.agentSessions = [];
     this.readAgentSessions();
     return done;
   }
@@ -934,6 +1009,7 @@ export class ReplayController {
   }
 
   private changed(): void {
+    if (this.agentTimer !== null && this.phase !== "picking") this.stopAgentTimer();
     this.onChange();
   }
 }

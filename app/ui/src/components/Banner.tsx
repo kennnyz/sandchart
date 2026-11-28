@@ -1,4 +1,4 @@
-import { TriangleAlert, X } from "lucide-react";
+import { Info, TriangleAlert, X } from "lucide-react";
 import { useEffect, useState } from "react";
 
 export interface BannerProps {
@@ -11,10 +11,12 @@ export interface BannerProps {
   testId?: string;
   /** Shows a close button that calls this, with this label. */
   dismiss?: { label: string; onDismiss: () => void };
+  /** `info`: news, not trouble (neutral colours, an info icon). Default `warning`. */
+  tone?: "warning" | "info";
 }
 
 /** The warning strip at the top of the chart (Design Reference, States). */
-export function Banner({ text, retryAt, retryLabel, detail, testId = "banner", dismiss }: BannerProps) {
+export function Banner({ text, retryAt, retryLabel, detail, testId = "banner", dismiss, tone = "warning" }: BannerProps) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (retryAt === null) return;
@@ -24,8 +26,8 @@ export function Banner({ text, retryAt, retryLabel, detail, testId = "banner", d
   }, [retryAt]);
   const seconds = retryAt === null ? null : Math.max(0, Math.ceil((retryAt - now) / 1000));
   return (
-    <div className="banner" data-testid={testId} role="status" title={detail}>
-      <TriangleAlert size={14} />
+    <div className={tone === "info" ? "banner info" : "banner"} data-testid={testId} data-tone={tone} role="status" title={detail}>
+      {tone === "info" ? <Info size={14} /> : <TriangleAlert size={14} />}
       <span className="text">{text}</span>
       {seconds !== null && <span className="retry mono">{retryLabel(seconds)}</span>}
       {dismiss && (

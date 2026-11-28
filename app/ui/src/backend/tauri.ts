@@ -126,6 +126,7 @@ export const tauriBackend: Backend = {
   agentSessions: () => invoke("agent_sessions"),
   replayFollow: (id) => invoke("replay_follow", { id }),
   replayUnfollow: () => invoke("replay_unfollow"),
+  replayFollowStatus: () => invoke("replay_follow_status"),
   replayFollowSpeed: (barsPerSecond) => invoke("replay_follow_speed", { barsPerSecond }),
   onAgentSession(cb) {
     const unlisten = listen<AgentSessionEvent>("agent-session", (e) => cb(e.payload));

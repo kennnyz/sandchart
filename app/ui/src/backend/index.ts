@@ -117,6 +117,10 @@ function browserMock(): Backend {
     agent: mock.agent,
     /** `agentSessions` calls answered so far. */
     agentSessionReads: 0,
+    /** `replayState` calls made so far (a redraw asks it). */
+    replayReads: 0,
+    /** `replayStep`, `replayCommand` and `replaySetBase` calls made so far. */
+    replayWrites: 0,
   };
   (window as unknown as { __sandchartMock: typeof stats }).__sandchartMock = stats;
   return {
@@ -124,6 +128,22 @@ function browserMock(): Backend {
     getCandles(...args) {
       stats.getCandles++;
       return mock.getCandles(...args);
+    },
+    replayState(...args) {
+      stats.replayReads++;
+      return mock.replayState(...args);
+    },
+    replayStep(n) {
+      stats.replayWrites++;
+      return mock.replayStep(n);
+    },
+    replayCommand(c) {
+      stats.replayWrites++;
+      return mock.replayCommand(c);
+    },
+    replaySetBase(b) {
+      stats.replayWrites++;
+      return mock.replaySetBase(b);
     },
     async agentSessions() {
       const all = await mock.agentSessions();

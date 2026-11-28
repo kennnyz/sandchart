@@ -395,6 +395,14 @@ select:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* News, not trouble (an agent finished its session). */
+.banner.info {
+  background: var(--fg-5);
+  border-bottom-color: var(--line);
+}
+.banner.info svg {
+  color: var(--muted);
+}
 .banner .retry {
   color: var(--muted);
   font-size: 12px;
@@ -1243,6 +1251,18 @@ button:disabled {
   background: var(--panel);
   font-size: 12px;
 }
+/* The bar's width, not the window's, decides whether the button labels fit. */
+.replay-bar {
+  container-type: inline-size;
+}
+/* Below the width the Russian manual bar needs with its labels (about 1026 px inside the bar's
+   padding), buttons show their icons only, the label in their tooltip, so every control stays
+   inside the bar in a narrow window. */
+@container (max-width: 1025px) {
+  .replay-bar .replay-label {
+    display: none;
+  }
+}
 .replay-controls {
   display: flex;
   align-items: center;
@@ -1322,6 +1342,18 @@ button:disabled {
   color: var(--fg);
   text-align: center;
   white-space: nowrap;
+}
+/* How far the watch is behind the agent: room for "−9999 бар." whatever it says. */
+.replay-behind {
+  flex: none;
+  width: 11ch;
+  color: var(--muted);
+  white-space: nowrap;
+}
+/* As wide as its longest label ("Вживую"), so the bar keeps its size when the speed changes. */
+.replay-bar .replay-follow-speed {
+  width: calc(6ch + 30px);
+  justify-content: space-between;
 }
 /* The watched agent's pair and base, where a manual replay has Select bar. */
 .replay-agent {
