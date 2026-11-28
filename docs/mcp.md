@@ -9,6 +9,7 @@ No tool places an order. There are no exchange keys anywhere, and nothing about 
 - [Numbers, prices and times](#numbers-prices-and-times)
 - [Tools](#tools)
 - [Limits](#limits)
+- [Agent replay mode](#agent-replay-mode)
 - [Working next to the app](#working-next-to-the-app)
 - [Privacy](#privacy)
 - [Troubleshooting](#troubleshooting)
@@ -321,6 +322,284 @@ Deletes an alert by `id`. An unknown id is not an error.
 
 The instrument list is downloaded once per server start; after a failure, at most once a minute.
 
+## Agent replay mode
+
+`sandchart-mcp --replay-agent` lets an agent trade one [replay](replay.md) bar by bar, the way you do by hand: it sees the revealed bars, steps forward, opens and closes paper trades with a stop and a take, and gets the results in R. The desktop app can show the session live while it runs (see [Watching an agent](replay.md#watching-an-agent)). Nothing is traded for real, and the results come from the same simulation as a manual replay.
+
+Start it with the same program, and `--data-dir` if the data folder is not the app's:
+
+```sh
+sandchart-mcp --replay-agent
+sandchart-mcp --replay-agent --data-dir <folder>
+```
+
+**In this mode only the eight session tools exist.** The tools above (`get_candles`, `compute_indicator`, `run_replay` and the rest) are not registered, so there is no way to ask for a bar after the cut: a call to one of them is answered as not found. The server's instructions tell the agent the rules of the session (results in R, index prices, longs only). A refusal is an error result with a sentence that says what to change.
+
+- [Anonymized sessions](#anonymized-sessions)
+- [Tools of the mode](#tools-of-the-mode)
+- [Candidate bars](#candidate-bars)
+- [Limits of the mode](#limits-of-the-mode)
+- [What the agent cannot see, and where that guarantee ends](#what-the-agent-cannot-see-and-where-that-guarantee-ends)
+- [Running an agent](#running-an-agent)
+
+### Anonymized sessions
+
+`replay_begin` anonymizes by default (`anonymize` is `true`), so that the agent cannot recognize the market from memory:
+
+- **The pair is never named** in an answer, and **the session id is not shown** (it holds the clock at the start, which could date the session). A process runs one session, so the agent needs no id.
+- **Prices are an index**: the close of the bar at the start is `100.0000`, every other price is scaled to it and written as a string with four decimals, such as `"98.5000"`. The agent sends stop and take as index strings too. One index step (`0.0001`) is one millionth of the first price.
+- **Bars are labelled by number**, not by date: `"bar 9, Tue 08:00 UTC"` is the ninth bar after the start, which opened on a Tuesday at 08:00 UTC. Bar 0 is the bar at the start; earlier bars count down (`bar -1`). Times in trades and markers use the same labels.
+- **Volume is relative**: a volume is a multiple of the mean volume of the bars revealed at the start, with two decimals (`"1.37"`).
+- **Stop and take are rounded to the real tick grid.** A long's stop is rounded down, away from the entry; a take is rounded to the nearest tick. The answers of `replay_open_trade` and `replay_edit_trade` state the values as applied.
+- **Indicators are computed on the index prices**, not on the real ones. A moving average or an RSI has the same shape, but its last digits can differ from the chart's.
+- **Marker text with digits is withheld** (a text such as `"low 61443.01"` could carry a real price). The texts of `builtin.setups` (`PB`, `SW`, `PB+SW`) are kept.
+- **Error messages are plain**: an engine message that could carry a time, a price or the pair is replaced by `the replay refused this request; the details are hidden in an anonymized session, and replay_status shows where the session is`.
+
+With `"anonymize": false` prices are ticks at the pair's `priceScale` with a `<field>Decimal` next to each, times are Unix milliseconds, `replay_begin` also returns the `instrument` and the `sessionId`, and an open trade shows `"side": "long"` (in an anonymized answer it reads `"buy"`). The answers below are anonymized.
+
+### Tools of the mode
+
+Inputs follow the rules above: camelCase, and an unknown field is an error.
+
+#### replay_begin
+
+Starts the replay of a pair, stepping the base timeframe from `start`. That bar and up to 500 bars before it are revealed. It first stores the pair's closed bars from the start up to now in the local cache (the same paging as `get_candles`), so that the app can rebuild the session from its own cache. One session at a time.
+
+| Input | |
+| --- | --- |
+| `source` | Default `binance`. |
+| `symbol` | The pair, e.g. `"BTCUSDT"`. |
+| `base` | The step timeframe: one of `1m 3m 5m 15m 30m 1h 2h 4h 6h 8h 12h 1d 3d 1w 1M`. |
+| `start` | Open time (Unix ms) of the first bar of the replay. |
+| `anonymize` | Default `true`. |
+| `allowShort` | Default `false`: sell trades are refused. |
+
+```json
+{ "symbol": "BTCUSDT", "base": "1h", "start": 1795762800000 }
+```
+
+```json
+{ "base": "1h", "anonymized": true, "allowShort": false,
+  "state": { "cut": "bar 0, Fri 07:00 UTC", "close": "100.0000", "openTrade": null, "closedTrades": 0,
+             "stats": { "count": 0, "wins": 0, "losses": 0, "winRate": 0.0, "totalR": 0.0, "averageR": 0.0,
+                        "profitFactor": null, "maxDrawdownR": 0.0, "longestLosingStreak": 0 },
+             "caughtUp": false } }
+```
+
+Every answer that has a `state` shows the same fields: `cut` (the last revealed bar), `close` (its close), `openTrade`, `closedTrades`, `stats` in R and `caughtUp`. The next examples shorten it where it adds nothing.
+
+#### replay_step
+
+Reveals the next bars. Without `until` it reveals `bars` bars (default 1); with `until` it stops earlier, on the first [candidate bar](#candidate-bars).
+
+| Input | |
+| --- | --- |
+| `bars` | 1 to 5000, default 1. The most bars this step reveals. |
+| `until` | Optional: `{ "marker": { "module": id, "params": {...}, "shapes": ["up", "down", "dot"] } }` or `{ "touch": { "drawing": id } }`. `params` and `shapes` are optional. |
+
+```json
+{ "bars": 200, "until": { "marker": { "module": "builtin.setups", "shapes": ["up"] } } }
+```
+
+```json
+{ "stopped": "candidate", "bars": 9, "newerError": null,
+  "state": { "cut": "bar 9, Fri 16:00 UTC", "close": "101.2400", "openTrade": null, "closedTrades": 0, "stats": { "...": "..." }, "caughtUp": false } }
+```
+
+`stopped` says why the step ended: `candidate` (the condition held), `tradeClosed` (the open trade exited on the last bar), `maxBars` (all `bars` were revealed), `caughtUp` (the replay reached real time and its backtest ended) or `atEnd` (no bar is left to reveal; if newer bars could not be loaded, `newerError` says so and the next step tries again). `bars` is how many bars this step revealed.
+
+#### replay_open_trade
+
+Opens a trade at the last revealed close, with a stop and a take, both required.
+
+| Input | |
+| --- | --- |
+| `side` | `buy`. (`sell` is refused unless the session allows shorts.) |
+| `stop` | Below the entry: an index string like `"98.5000"` when anonymized, else integer ticks. |
+| `take` | Above the entry, in the same terms. |
+| `priceScale` | The pair's; required with ticks, not given in an anonymized session. |
+
+```json
+{ "side": "buy", "stop": "100.4000", "take": "102.8000" }
+```
+
+```json
+{ "applied": { "stop": "100.4000", "take": "102.8000" },
+  "state": { "cut": "bar 9, Fri 16:00 UTC", "close": "101.2400",
+             "openTrade": { "side": "buy", "entry": "bar 9, Fri 16:00 UTC", "entryPrice": "101.2400",
+                            "initialStop": "100.4000", "stop": "100.4000", "take": "102.8000",
+                            "exit": null, "exitPrice": null, "reason": "open", "ambiguous": false, "r": 0.0 },
+             "closedTrades": 0, "stats": { "...": "..." }, "caughtUp": false } }
+```
+
+A buy needs the stop below the entry and the take above it, or it is refused with the values as applied: `a buy needs its stop below the entry and its take above it: entry 101.2400 (the last close), stop 101.5000, take 102.8000 as applied`. Only one trade is open at a time: `a trade is already open; replay_close_trade closes it first`.
+
+#### replay_edit_trade
+
+Moves the stop, the take or both of the open trade. They apply from the next bar. The new levels are checked against the last close like an opening.
+
+| Input | |
+| --- | --- |
+| `stop`, `take` | At least one, in the same terms as in `replay_open_trade`. |
+| `priceScale` | As in `replay_open_trade`. |
+
+```json
+{ "stop": "101.2400" }
+```
+
+```json
+{ "applied": { "stop": "101.2400", "take": "102.8000" }, "state": { "...": "..." } }
+```
+
+With neither a stop nor a take it answers `replay_edit_trade needs a stop, a take or both`; with no trade open, `no trade is open; replay_open_trade opens one`.
+
+#### replay_close_trade
+
+Closes the open trade at the last revealed close. No input.
+
+```json
+{}
+```
+
+```json
+{ "state": { "cut": "bar 14, Fri 21:00 UTC", "close": "102.1000", "openTrade": null, "closedTrades": 1, "stats": { "...": "..." }, "caughtUp": false } }
+```
+
+#### replay_status
+
+The session's state, the last revealed bars, indicators computed over the revealed bars only, and the levels of the pair's lines at the cut.
+
+| Input | |
+| --- | --- |
+| `lastBars` | 1 to 200, default 30. Newest last. |
+| `indicators` | Up to 5 of `{ "module": id, "params": {...} }`, for example `{ "module": "builtin.ema", "params": { "period": 20 } }`. |
+
+```json
+{ "lastBars": 2, "indicators": [ { "module": "builtin.ema", "params": { "period": 20 } } ] }
+```
+
+```json
+{ "state": { "...": "..." },
+  "bars": [
+    { "label": "bar 13, Fri 20:00 UTC", "open": "101.9000", "high": "102.3000", "low": "101.7000", "close": "102.0000", "volume": "0.84" },
+    { "label": "bar 14, Fri 21:00 UTC", "open": "102.0000", "high": "102.2000", "low": "101.8000", "close": "102.1000", "volume": "1.12" }
+  ],
+  "indicators": [ { "module": "builtin.ema", "series": [ { "id": "ema", "values": [101.31, 101.38] } ] } ],
+  "levels": [ { "id": "hline-1", "kind": "hline", "level": "103.5000" } ] }
+```
+
+`values` runs over the same bars as `bars`, oldest first, with `null` where the indicator has no value yet. A marker series comes as `{ "id": ..., "markers": [ { "bar": "bar 14, ...", "shape": "up", "text": "PB" } ] }`. `levels` lists the pair's horizontal lines and trend lines at the cut, with the ids that `until` takes in a `touch`. Indicator values are plain numbers.
+
+#### replay_save
+
+Saves the session as a new `.replay` file. The session goes on. The app opens the file with the same trades and numbers.
+
+| Input | |
+| --- | --- |
+| `path` | The absolute path of a new file ending in `.replay`, in a folder that exists. An existing file is never overwritten. |
+
+```json
+{ "path": "/Users/me/Desktop/agent-run-1.replay" }
+```
+
+```json
+{ "path": "/Users/me/Desktop/agent-run-1.replay", "bytes": 48213 }
+```
+
+A refusal says what is wrong: `"agent.replay" is not an absolute path`, `"/tmp/x.txt" is not a .replay file`, `the folder of "/nowhere/x.replay" does not exist` or `"/tmp/x.replay" already exists; name a new file`. The file holds the real candles and the real pair: anonymizing is only what the agent is shown.
+
+#### replay_end
+
+Ends the session and returns its trades and statistics in R. The process can then begin another session.
+
+```json
+{}
+```
+
+```json
+{ "trades": [
+    { "side": "buy", "entry": "bar 9, Fri 16:00 UTC", "entryPrice": "101.2400", "initialStop": "100.4000", "stop": "101.2400",
+      "take": "102.8000", "exit": "bar 14, Fri 21:00 UTC", "exitPrice": "102.1000", "reason": "manual", "ambiguous": false, "r": 1.02 }
+  ],
+  "stats": { "count": 1, "wins": 1, "losses": 0, "winRate": 1.0, "totalR": 1.02, "averageR": 1.02,
+             "profitFactor": null, "maxDrawdownR": 0.0, "longestLosingStreak": 0 } }
+```
+
+`reason` is `take`, `stop`, `manual`, `open` or `unfinished`, as in [`run_replay`](#run_replay). Fills, R and statistics are those of [Replay](replay.md#fills-and-r).
+
+### Candidate bars
+
+An agent that steps one bar at a time spends most of its turns on bars with nothing to see. `replay_step` with `until` skips them: it reveals bars one by one and stops on the first newly revealed base bar where
+
+- **an indicator marks the bar**: `{ "marker": { "module": "builtin.setups" } }` stops where the module puts a marker. With `shapes` only markers of those shapes count (`up`, `down`, `dot`); without it, any. Any indicator that draws markers works, your own included; `params` sets its parameters as in `replay_status`. **`builtin.setups`** marks two long setups:
+  - `PB` (pullback): the close is above the EMA, the low touched it or went below it, and the previous `lookback` closes were all above it;
+  - `SW` (sweep): the low is below the lowest low of the previous `lookback` bars and the close is back above that low.
+
+  A bar with both gets one marker, `PB+SW`. Markers are long-side only and never repaint. Its parameters: `ema` (EMA period, 5 to 400, default 50), `lookback` (3 to 200, default 20), `pullback` and `sweep` (each on by default).
+- **the price touches a drawing**: `{ "touch": { "drawing": "<id>" } }` stops where a bar reaches the level of that horizontal line or trend line, by the same rule as [alerts](alerts.md). Take the id from `levels` in `replay_status`.
+
+A step also stops when the open trade exits, and at the `bars` cap (default 1, at most 5000), so a trade is never skipped over and a step never runs on without end. A touch on a drawing that is not a horizontal or trend line is refused: `a step can stop at a touch of a horizontal or a trend line only`.
+
+### Limits of the mode
+
+| What | Limit |
+| --- | --- |
+| Sessions per server process | 1 (`a replay session is already running; replay_end ends it first`) |
+| Bars per `replay_step` | 5000 (`bars must be 1 to 5000, not 6000`) |
+| Bars per `replay_status` | 200 (`lastBars must be 1 to 200, not 201`) |
+| Indicators per `replay_status` | 5 (`at most 5 indicators, not 6`) |
+| Span stored by `replay_begin` | 60 pages of 1000 bars (60 000 bars) from the start to now. A longer one is refused with the earliest start that fits: `a replay stores at most 60000 1h bars from its start to now; the earliest start that fits is <time>` |
+| Trades | Longs only, unless `replay_begin` was called with `allowShort`: `this session takes longs only; replay_begin with allowShort to allow shorts`. The flag cannot change during a session |
+| Replay file | The limits of [Replay](replay.md#limits) |
+
+### What the agent cannot see, and where that guarantee ends
+
+Every answer is built from the **revealed bars only**: the state, the bar summary, the indicator values (computed over the revealed bars, also after the replay catches up with real time) and the levels of the lines. The tools that read the whole cache do not exist in this mode. A test runs the same scripted session over two caches that are equal up to the cut and differ after it (no later bars, or a thousand random ones) and asserts that every answer is byte-for-byte the same.
+
+That is a guarantee of this mode, not of the machine:
+
+- **An agent that also has a shell or file access can read the SQLite file**, and the cache holds later bars (`replay_begin` stores the span up to now). Give a session agent no shell, no file tools and no other MCP servers; [Running an agent](#running-an-agent) shows how.
+- **Horizontal lines you drew are shown** in `levels`, even if you drew them knowing later bars, since a line without a time cannot be placed on the timeline. **Trend lines with an anchor at or after the cut are left out**, and appear once the cut has passed their last anchor.
+- **Anonymization hides the symbol, the dates and the price level, not the shape of a move.** A well-known crash or rally can still be recognized from its bars. For a session that is meant to measure skill, pick a span after the model's training cutoff.
+
+### Running an agent
+
+Claude Code can run a session headless, with its tools limited to this server. Write the server's settings to `agent.json`:
+
+```json
+{ "mcpServers": { "sandchart": { "command": "sandchart-mcp", "args": ["--replay-agent"] } } }
+```
+
+Write what the agent should do to `prompt.md` (an example is below), then run:
+
+```sh
+claude -p "$(cat prompt.md)" --mcp-config agent.json --strict-mcp-config \
+  --tools "" --allowedTools "mcp__sandchart__replay_*" --max-turns 300
+```
+
+| Flag | What it does |
+| --- | --- |
+| `--mcp-config agent.json` | Loads the server defined above. |
+| `--strict-mcp-config` | Uses only that file: the agent gets none of your other MCP servers, including the full `sandchart` server with `get_candles`. |
+| `--tools ""` | Turns off Claude Code's built-in tools (shell, files, web), so there is no way to read the SQLite file. |
+| `--allowedTools "mcp__sandchart__replay_*"` | Lets the agent call the session tools without asking each time. |
+| `--max-turns 300` | Ends the run after 300 turns, so that a stuck agent stops. |
+
+A starting prompt:
+
+```text
+You are a discretionary trader replaying past market data. Trade longs only.
+Start with replay_begin (symbol ETHUSDT, base 1h, start 1795762800000). Use replay_step
+with until on the module builtin.setups to skip to candidate bars, then look at the
+situation with replay_status (the last 60 bars, an EMA and the levels) before you decide.
+Open a trade only when you would take it, and always set a stop and a take. Manage the
+trade with replay_edit_trade or replay_close_trade. When the data ends or you have made
+about twenty decisions, call replay_save with the path /Users/me/Desktop/agent-run-1.replay
+and then replay_end, and report the result in R.
+```
+
+Open the app, start a replay and press **Watch agent** to follow the session while it runs. Other MCP clients work too if they can be restricted to this server's tools, with no shell, no file tools and no other servers; the flags above are Claude Code's way to do that.
+
 ## Working next to the app
 
 The server and the app may run at the same time. Both use the same SQLite file in WAL mode: reads never wait, and a write waits up to 5 seconds for the other program's write instead of failing. The server never deletes indicator files or compiled modules; that is the app's job.
@@ -332,7 +611,7 @@ The server and the app may run at the same time. Both use the same SQLite file i
 
 ## Privacy
 
-The server adds no host. It talks only to the market-data hosts in [Privacy and network](../README.md#privacy-and-network) (`data-api.binance.vision` for the instrument list and candles), through the same client as the app: the instrument list once per process, the newest candles on each candle call, older ones only when they are not cached. It opens no port and listens on no network; it only reads stdin and writes stdout. Outside Sandchart's own folders (its database, installed indicators and compiled-module cache) it reads only the `.replay` file you name through `run_replay`. Your agent sees what the tools return; what the agent does with it is up to the agent and its provider.
+The server adds no host. It talks only to the market-data hosts in [Privacy and network](../README.md#privacy-and-network) (`data-api.binance.vision` for the instrument list and candles), through the same client as the app: the instrument list once per process, the newest candles on each candle call, older ones only when they are not cached. It opens no port and listens on no network; it only reads stdin and writes stdout. In [agent replay mode](#agent-replay-mode) the server adds no outgoing host either; the model is called by your own agent program, not by Sandchart. Outside Sandchart's own folders (its database, installed indicators and compiled-module cache) it reads only the `.replay` file you name through `run_replay`. Your agent sees what the tools return; what the agent does with it is up to the agent and its provider.
 
 ## Troubleshooting
 

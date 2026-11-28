@@ -12,6 +12,7 @@ Replay walks through history bar by bar, as if it were live: you see a bar, deci
 - [Results](#results)
 - [The .replay file](#the-replay-file)
 - [Sharing](#sharing)
+- [Watching an agent](#watching-an-agent)
 - [Limits](#limits)
 
 ## Start a replay
@@ -155,6 +156,34 @@ It holds no results. **Open** reads the file, checks its version, its limits, th
 ## Sharing
 
 Send the `.replay` file. Whoever opens it gets the same chart, the same trades and the same numbers, on any computer, without a network connection and without the pair being cached: the file carries its own candles. The hash catches a file whose candles were damaged or changed; an edited command or pair is not caught, since the hash covers the candles only. It is a check, not a signature, so it proves nothing about who made the file.
+
+## Watching an agent
+
+An AI agent can trade a replay through the [MCP server](mcp.md#agent-replay-mode) (`sandchart-mcp --replay-agent`). The app shows that session as it goes, read-only: the bars appear, trades open and close, and the results update. You only watch; the agent trades.
+
+1. Start the agent. The server writes its session to the same local database the app uses, so the app and the agent can run in any order.
+2. Click **Replay** in the top bar. When an agent session is active, **Watch agent** appears next to **Open** on the bar. The list of sessions is read once, when this bar appears: if the agent starts after that, press X and click **Replay** again.
+3. Click **Watch agent**. With several active sessions the button opens a list (pair, timeframe and when each last changed); pick one.
+
+The chart switches to the session's pair and timeframe and shows the replay as the agent has it. The bar changes to a read-only one:
+
+| Control | What it does |
+| --- | --- |
+| Agent · BTCUSDT 1h | Says this replay follows an agent's session, with its pair and base timeframe. The agent trades, you watch. |
+| 1x 2x 5x 10x, Live | How fast the shown point moves toward the agent's: 1, 2, 5 or 10 bars per second, or **Live**, which shows each new bar of the agent at once. It starts at Live. The agent never waits for it. |
+| Date and time | Where the replay stands: the close of the last revealed bar, in UTC. |
+| Save | Saves the session as a `.replay` file. |
+| Disconnect | Stops following. The replay stays on screen at the point it showed, and the usual replay bar comes back, so you can save it or end it with X. |
+
+The bar has no Step, Play, Buy, Sell or Close trade: while it follows, the replay refuses steps and commands (`this replay follows an agent's session; disconnect to use it yourself`). The results panel works as in a manual replay.
+
+Three banners say what is happening with the session:
+
+- **The agent finished the session**: the agent ended it. What you see is its final state.
+- **No update from the agent for a minute**: the session is active but has not changed for 60 seconds, for instance because the agent is stopped or waiting.
+- **Cannot show the agent's session**, in the engine's words, such as `cannot show the agent's session: its candles differ from this cache`: the app's cached candles are not the ones the agent traded on, so it shows an error instead of numbers from other candles. The chart stays at the last state that matched.
+
+The results are the same simulation as a manual replay, with the agent's commands in order, so a `.replay` file saved from a watched session (or by the agent with `replay_save`) opens with the same trades and numbers. In an anonymized session the agent sees index prices and bar numbers; you see the real chart.
 
 ## Limits
 
