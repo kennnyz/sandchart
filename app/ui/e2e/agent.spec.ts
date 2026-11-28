@@ -437,7 +437,8 @@ test("the agent's level, trend and zone appear on the chart and vanish when it e
   await page.mouse.click(lx, ly);
   await frames(page);
   expect((await dbg(page)).selectedDrawing).toBeNull();
-  for (const k of ["Delete", "Backspace", "Meta+KeyZ", "Control+KeyZ", "Alt+KeyA"]) await page.keyboard.press(k);
+  // (Not Backspace: with nothing selected, WebKit takes it as "back" and leaves the page.)
+  for (const k of ["Delete", "Meta+KeyZ", "Control+KeyZ", "Alt+KeyA"]) await page.keyboard.press(k);
   await page.mouse.move(lx, ly);
   await page.mouse.down();
   await page.mouse.move(lx, ly + 60, { steps: 6 });

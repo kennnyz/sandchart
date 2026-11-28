@@ -62,6 +62,9 @@ export function Loading({ symbol, tf, source }: { symbol: string; tf: string; so
 }
 
 /** The chart column: banner, canvas with legend and states; a `ChartSession` feeds it. */
+/** The legend box the marks' labels keep out of is rounded up to this many CSS px. */
+const AVOID_STEP = 40;
+
 /** The newest note at or before the shown cut, one line under the chart; the whole text in its tooltip. */
 function NoteLine({ note }: { note: MarkNote }) {
   return (
@@ -208,7 +211,8 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
   useLayoutEffect(() => {
     const host = hostRef.current;
     if (!chart || !host) return;
-    if (!marks) {
+    // Only labels need it; and with none, no layout read on every render (a crosshair move).
+    if (!marks?.drawings.some((d) => d.label)) {
       chart.setMarksAvoid(null);
       return;
     }
@@ -222,7 +226,10 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
         ? { left: Math.min(box.left, b.left), top: Math.min(box.top, b.top), right: Math.max(box.right, b.right), bottom: Math.max(box.bottom, b.bottom) }
         : b;
     }
-    chart.setMarksAvoid(box && { left: Math.round(box.left), top: Math.round(box.top), right: Math.round(box.right), bottom: Math.round(box.bottom) });
+    // Rounded up to coarse steps: the legend's width moves with the values under the crosshair, and
+    // a new box repaints the base layer.
+    const up = (v: number) => Math.ceil(v / AVOID_STEP) * AVOID_STEP;
+    chart.setMarksAvoid(box && { left: 0, top: 0, right: up(box.right), bottom: up(box.bottom) });
   });
   useEffect(() => {
     chart?.setReplay(
