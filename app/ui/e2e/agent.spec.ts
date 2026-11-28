@@ -39,6 +39,14 @@ const stat = (page: Page, id: string) => page.getByTestId(`replay-stat-${id}`);
 const savedFile = (page: Page) =>
   page.evaluate(() => (window as unknown as { __sandchartMock: { replayFile(): string | null } }).__sandchartMock.replayFile());
 
+/** Waits until the mock answered `n` `agentSessions` calls in all, and the page drew the answer. */
+async function readsDone(page: Page, n: number): Promise<void> {
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __sandchartMock: { agentSessionReads: number } }).__sandchartMock.agentSessionReads))
+    .toBe(n);
+  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+}
+
 /** Presses Replay and waits for picking, where the bar offers to watch an agent. */
 async function pick(page: Page): Promise<void> {
   await page.getByTestId("replay-button").click();
@@ -61,8 +69,7 @@ async function watch(page: Page): Promise<number> {
 test("the Watch button appears only with an active session", async ({ page }) => {
   await openChart(page);
   await pick(page);
-  // The Open button is where it always is; nothing is reserved for Watch.
-  const open = (await page.getByTestId("replay-open").boundingBox())!;
+  await readsDone(page, 1);
   await expect(page.getByTestId("replay-watch")).toHaveCount(0);
   await page.getByTestId("replay-cancel").click();
 
@@ -70,18 +77,34 @@ test("the Watch button appears only with an active session", async ({ page }) =>
   await pick(page);
   await expect(page.getByTestId("replay-watch")).toBeVisible();
   await expect(page.getByTestId("replay-watch")).toHaveText("Watch agent");
-  // It appears right of Open, and nothing else moves.
+  // At the end of the group, after Open.
+  const open = (await page.getByTestId("replay-open").boundingBox())!;
   const watchBox = (await page.getByTestId("replay-watch").boundingBox())!;
-  expect(watchBox.x).toBeGreaterThan(open.x + open.width);
-  expect(await page.getByTestId("replay-open").boundingBox()).toEqual(open);
+  expect(watchBox.x).toBeGreaterThanOrEqual(open.x + open.width);
   await page.getByTestId("replay-cancel").click();
 
   // An ended session is not offered.
   await agent(page, "end");
   await pick(page);
-  await expect(page.getByTestId("replay-hint")).toBeVisible();
-  await page.waitForTimeout(100);
+  await readsDone(page, 3);
   await expect(page.getByTestId("replay-watch")).toHaveCount(0);
+});
+
+test("the Watch button stays inside a narrow bar and overlaps nothing", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 700 });
+  await openChart(page);
+  await agent(page, "begin");
+  await pick(page);
+  const watch = page.getByTestId("replay-watch");
+  await expect(watch).toBeVisible();
+  const bar = (await page.getByTestId("replay-bar").boundingBox())!;
+  const w = (await watch.boundingBox())!;
+  const open = (await page.getByTestId("replay-open").boundingBox())!;
+  const cancel = (await page.getByTestId("replay-cancel").boundingBox())!;
+  expect(w.x).toBeGreaterThanOrEqual(bar.x);
+  expect(w.x + w.width).toBeLessThanOrEqual(bar.x + bar.width);
+  expect(w.x).toBeGreaterThanOrEqual(open.x + open.width);
+  expect(w.x + w.width).toBeLessThanOrEqual(cancel.x);
 });
 
 test("several active sessions open a list by pair, base and last update", async ({ page }) => {

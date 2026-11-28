@@ -361,6 +361,8 @@ export class ReplayController {
         this.agentStatus = null;
         this.show(st);
         this.switchTo?.(st.instrument.id, st.tf);
+        // An event sent before `following` was set was dropped: catch up with the session now.
+        await this.sync();
       } finally {
         this.starting = false;
       }
@@ -368,21 +370,25 @@ export class ReplayController {
   }
 
   /**
-   * An `agent-session` event. `changed` reads the bars and trades since the ones shown, as after a
-   * step (one read queued at a time) and clears `stale` and `failed`; the others only say so, and
-   * the chart stays at the last good state.
+   * An `agent-session` event. `changed`, `ended` and `stale` read the bars and trades since the
+   * ones shown, as after a step (one read queued at a time); `changed` clears `stale` and `failed`.
+   * `failed` only says so, and the chart stays at the last good state.
    */
   agentEvent(e: AgentSessionEvent): void {
     if (!this.following || this.phase !== "on") return;
-    if (e.kind !== "changed") {
-      this.agentStatus = e.kind === "failed" ? { kind: "failed", message: e.message ?? "" } : { kind: e.kind };
+    if (e.kind === "failed") {
+      this.agentStatus = { kind: "failed", message: e.message ?? "" };
       this.changed();
       return;
     }
-    if (this.agentStatus && this.agentStatus.kind !== "ended") {
+    if (e.kind !== "changed") {
+      this.agentStatus = { kind: e.kind };
+      this.changed();
+    } else if (this.agentStatus && this.agentStatus.kind !== "ended") {
       this.agentStatus = null;
       this.changed();
     }
+    // `ended` and `stale` read the state too: a `changed` missed before them is caught up.
     if (this.redrawQueued) return;
     this.redrawQueued = true;
     void this.run(
@@ -772,6 +778,7 @@ export class ReplayController {
   /** Forgets the session at once and moves to `phase`. */
   private drop(phase: ReplayPhase): void {
     this.savedKey = null;
+    this.revertTf = null;
     this.following = null;
     this.agentStatus = null;
     this.phase = phase;

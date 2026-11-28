@@ -115,6 +115,8 @@ function browserMock(): Backend {
     replayFile: () => mock.replayFile(),
     emitLive: (e: LiveEvent) => mock.emitLive(e),
     agent: mock.agent,
+    /** `agentSessions` calls answered so far. */
+    agentSessionReads: 0,
   };
   (window as unknown as { __sandchartMock: typeof stats }).__sandchartMock = stats;
   return {
@@ -122,6 +124,11 @@ function browserMock(): Backend {
     getCandles(...args) {
       stats.getCandles++;
       return mock.getCandles(...args);
+    },
+    async agentSessions() {
+      const all = await mock.agentSessions();
+      stats.agentSessionReads++;
+      return all;
     },
     checkUpdate() {
       stats.checkUpdate++;

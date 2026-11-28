@@ -932,14 +932,16 @@ describe("watching an agent's session", () => {
   /** A controller following a mock agent session that started 300 bars before the newest one. */
   async function following(candles = 2000) {
     const s = await setup(candles);
-    const stop = s.backend.onAgentSession((e) => s.c.agentEvent(e));
+    /** While set, events are lost on the way, as on a lagged receiver. */
+    const lost = { on: false };
+    const stop = s.backend.onAgentSession((e) => lost.on || s.c.agentEvent(e));
     const switched: string[] = [];
     s.c.onSwitch((to, tf) => switched.push(`${to.symbol} ${tf}`));
     const agentId = s.backend.agent.begin({ back: 300 });
     s.c.pick();
     await vi.waitFor(() => expect(s.c.agentSessions.map((a) => a.id)).toEqual([agentId]));
     await s.c.follow(agentId);
-    return { ...s, agentId, stop, switched };
+    return { ...s, agentId, stop, switched, lost };
   }
 
   /** Waits until the controller has drawn the agent's cut. */
@@ -1107,6 +1109,41 @@ describe("watching an agent's session", () => {
     await c.requestExit();
     expect(c.phase).toBe("off");
     expect(feed.reloads).toBe(1);
+  });
+
+  it("an event sent before the follow was set up still ends in the newest state", async () => {
+    const { backend, c } = await setup();
+    backend.onAgentSession((e) => c.agentEvent(e));
+    const id = backend.agent.begin({ back: 300 });
+    const real = backend.replayFollow.bind(backend);
+    vi.spyOn(backend, "replayFollow").mockImplementation(async (...args) => {
+      const st = await real(...args);
+      // The agent moves while the answer is on its way: its `changed` reaches no follower yet.
+      backend.agent.step(4);
+      return st;
+    });
+    c.pick();
+    await c.follow(id);
+    expect(c.view!.cut).toBe((await backend.agentSessions())[0]!.cut);
+  });
+
+  it("ended and stale catch up with a change missed before them", async () => {
+    const { c, backend, lost } = await following();
+    // A `changed` lost on the way: the agent moved, the controller heard nothing.
+    lost.on = true;
+    backend.agent.step(2);
+    lost.on = false;
+    const cut = (await backend.agentSessions())[0]!.cut;
+    expect(c.view!.cut).toBeLessThan(cut);
+    backend.agent.stale();
+    await settled(c, () => cut);
+    expect(c.agentStatus).toEqual({ kind: "stale" });
+  });
+
+  it("a failed event without a message keeps an empty message for the banner's own words", async () => {
+    const { c } = await following();
+    c.agentEvent({ kind: "failed" });
+    expect(c.agentStatus).toEqual({ kind: "failed", message: "" });
   });
 
   it("a refused follow stays picking with the engine's message", async () => {

@@ -514,7 +514,9 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
           testId="agent-status"
           text={
             // The engine's own words: they say what is wrong with the agent's session.
-            rp.agentStatus.kind === "failed" ? rp.agentStatus.message : t(`agent.${rp.agentStatus.kind}`)
+            rp.agentStatus.kind === "failed"
+              ? rp.agentStatus.message || t("agent.failed")
+              : t(`agent.${rp.agentStatus.kind}`)
           }
           retryAt={null}
           retryLabel={() => ""}

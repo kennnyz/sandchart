@@ -212,7 +212,7 @@ export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
   const sessions = r.agentSessions;
   const watchButton = sessions.length > 0 && (
     <button
-      className="text-button with-icon replay-watch"
+      className="text-button with-icon"
       data-testid="replay-watch"
       title={t("agent.watch.title")}
       {...(sessions.length > 1 ? menuButton("agents") : { onClick: () => void r.follow(sessions[0]!.id) })}
@@ -246,7 +246,7 @@ export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
   if (picking) {
     return (
       <div className="replay-bar" role="toolbar" aria-label={t("replay.controls")} data-testid="replay-bar" onMouseDown={keepFocus}>
-        <div className="replay-controls replay-picking">
+        <div className="replay-controls">
           <Rewind size={14} className="replay-icon" />
           <span className="replay-hint" data-testid="replay-hint">
             {t("replay.hint")}

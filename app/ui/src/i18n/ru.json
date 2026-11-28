@@ -281,6 +281,7 @@
   "agent.disconnect.title": "Перестать следить: реплей останется, его можно сохранить или закрыть",
   "agent.ended": "Агент завершил сессию",
   "agent.stale": "От агента нет обновлений уже минуту",
+  "agent.failed": "Не удаётся показать сессию агента",
   "replay.trades.take": "Тейк",
   "replay.trades.stop": "Стоп",
   "replay.trades.manual": "Закрыта",
