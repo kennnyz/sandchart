@@ -828,7 +828,7 @@ fn two_processes_opening_an_old_file_migrate_it_once() {
     let version: u32 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 6);
+    assert_eq!(version, 7);
 }
 
 #[test]
@@ -861,7 +861,7 @@ fn a_second_process_never_migrates_an_older_apps_database() {
             err,
             StoreError::SchemaTooOld {
                 found: 3,
-                supported: 6
+                supported: 7
             }
         ),
         "{err:?}"

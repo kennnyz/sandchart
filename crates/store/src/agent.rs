@@ -1,6 +1,7 @@
 //! Replay sessions of an AI agent: the MCP server writes them, the app reads them.
 
 use rusqlite::{OptionalExtension, params};
+use sandchart_core::marks::Mark;
 use sandchart_core::replay::Command;
 use sandchart_core::{InstrumentId, Timeframe};
 
@@ -24,6 +25,9 @@ pub struct AgentSessionRow {
     pub allow_short: bool,
     /// Stored as JSON text.
     pub commands: Vec<Command>,
+    /// The session's marks ([`sandchart_core::marks`]), stored as JSON text; a row written
+    /// before marks existed has none.
+    pub marks: Vec<Mark>,
     /// `core::replay::candle_hash` of the revealed base candles from the one that closes at
     /// `start` through `cut` (the context before the start is left out).
     pub candle_hash: String,
@@ -34,7 +38,7 @@ pub struct AgentSessionRow {
 }
 
 const COLUMNS: &str = "id, source, symbol, price_scale, base, start, cut, caught_up_at, \
-                       anonymize, allow_short, commands, candle_hash, active, updated_at";
+                       anonymize, allow_short, commands, candle_hash, active, updated_at, marks";
 
 type RawRow = (
     String,
@@ -51,6 +55,7 @@ type RawRow = (
     String,
     bool,
     i64,
+    String,
 );
 
 fn raw_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawRow> {
@@ -69,6 +74,7 @@ fn raw_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawRow> {
         row.get(11)?,
         row.get(12)?,
         row.get(13)?,
+        row.get(14)?,
     ))
 }
 
@@ -89,12 +95,14 @@ fn decode(raw: RawRow) -> Option<AgentSessionRow> {
         candle_hash,
         active,
         updated_at,
+        marks,
     ) = raw;
     let decoded = (
         Timeframe::from_code(&base),
         serde_json::from_str::<Vec<Command>>(&commands),
+        serde_json::from_str::<Vec<Mark>>(&marks),
     );
-    let (Some(base), Ok(commands)) = decoded else {
+    let (Some(base), Ok(commands), Ok(marks)) = decoded else {
         eprintln!("agent session {id} cannot be read");
         return None;
     };
@@ -109,6 +117,7 @@ fn decode(raw: RawRow) -> Option<AgentSessionRow> {
         anonymize,
         allow_short,
         commands,
+        marks,
         candle_hash,
         active,
         updated_at,
@@ -120,11 +129,12 @@ impl Store {
     /// transaction.
     pub fn put_agent_session(&mut self, row: &AgentSessionRow) -> Result<(), StoreError> {
         let commands = serde_json::to_string(&row.commands)?;
+        let marks = serde_json::to_string(&row.marks)?;
         let tx = write(&mut self.conn)?;
         tx.execute(
             &format!(
                 "INSERT OR REPLACE INTO agent_sessions ({COLUMNS})
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"
             ),
             params![
                 row.id,
@@ -141,6 +151,7 @@ impl Store {
                 row.candle_hash,
                 row.active,
                 row.updated_at,
+                marks,
             ],
         )?;
         tx.execute(
@@ -194,8 +205,51 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use sandchart_core::Side;
+    use sandchart_core::drawing::Anchor;
+    use sandchart_core::marks::{MarkBody, ParamValue, Shape};
 
     use super::*;
+
+    fn marks() -> Vec<Mark> {
+        let t = 1_700_003_600_000;
+        vec![
+            Mark {
+                time: t,
+                body: MarkBody::Draw {
+                    id: "d1".into(),
+                    shape: Shape::Zone {
+                        a: Anchor {
+                            t: 1_699_996_400_000,
+                            p: 9_000_000,
+                        },
+                        b: Anchor {
+                            t: 1_700_000_000_000,
+                            p: 9_500_000,
+                        },
+                        extend_right: true,
+                    },
+                    label: Some("demand \"zone\"".into()),
+                },
+            },
+            Mark {
+                time: t,
+                body: MarkBody::IndicatorOn {
+                    id: "i1".into(),
+                    module: "builtin.ema".into(),
+                    params: vec![
+                        ("period".into(), ParamValue::Int(20)),
+                        ("k".into(), ParamValue::Float(2.0)),
+                    ],
+                },
+            },
+            Mark {
+                time: 1_700_007_200_000,
+                body: MarkBody::Note {
+                    text: "line one\nline two \u{1F600}".into(),
+                },
+            },
+        ]
+    }
 
     fn row(id: &str, updated_at: i64) -> AgentSessionRow {
         AgentSessionRow {
@@ -227,6 +281,7 @@ mod tests {
                     time: 1_700_010_800_000,
                 },
             ],
+            marks: marks(),
             candle_hash: "ab".repeat(32),
             active: true,
             updated_at,
@@ -247,6 +302,7 @@ mod tests {
         a.anonymize = false;
         a.allow_short = true;
         a.commands.clear();
+        a.marks.clear();
         a.active = false;
         store.put_agent_session(&a).unwrap();
         assert_eq!(store.agent_session("b").unwrap(), Some(a));
@@ -316,5 +372,71 @@ mod tests {
         let store = Store::open(&path).unwrap();
         assert!(has_table());
         assert!(store.agent_sessions().unwrap().is_empty());
+    }
+
+    fn raw_marks(path: &std::path::Path, id: &str, marks: &str) {
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .execute(
+                "UPDATE agent_sessions SET marks = ?2 WHERE id = ?1",
+                params![id, marks],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn a_row_whose_marks_do_not_parse_is_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sandchart.db");
+        let mut store = Store::open(&path).unwrap();
+        store.put_agent_session(&row("a", 10)).unwrap();
+        store.put_agent_session(&row("b", 20)).unwrap();
+        raw_marks(&path, "a", r#"[{"kind":"scribble","time":1}]"#);
+        assert_eq!(store.agent_session("a").unwrap(), None);
+        assert_eq!(store.agent_sessions().unwrap(), vec![row("b", 20)]);
+    }
+
+    #[test]
+    fn a_row_written_before_marks_reads_as_no_marks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sandchart.db");
+        let mut old = row("a", 10);
+        old.marks.clear();
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.put_agent_session(&row("a", 10)).unwrap();
+            store.migrate_down_to(6).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.agent_session("a").unwrap(), Some(old));
+    }
+
+    #[test]
+    fn migration_0007_down_drops_the_marks_and_up_adds_them_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sandchart.db");
+        let has_marks = || -> bool {
+            rusqlite::Connection::open(&path)
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM pragma_table_info('agent_sessions') WHERE name = 'marks'",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap()
+                == 1
+        };
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.put_agent_session(&row("a", 10)).unwrap();
+            assert!(has_marks());
+            store.migrate_down_to(6).unwrap();
+            assert!(!has_marks());
+        }
+        let mut store = Store::open(&path).unwrap();
+        assert!(has_marks());
+        assert!(store.agent_session("a").unwrap().unwrap().marks.is_empty());
+        store.put_agent_session(&row("a", 11)).unwrap();
+        assert_eq!(store.agent_session("a").unwrap(), Some(row("a", 11)));
     }
 }

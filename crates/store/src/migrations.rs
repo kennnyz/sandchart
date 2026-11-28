@@ -35,6 +35,10 @@ const MIGRATIONS: &[Migration] = &[
         up: include_str!("../migrations/0006_agent_sessions.up.sql"),
         down: include_str!("../migrations/0006_agent_sessions.down.sql"),
     },
+    Migration {
+        up: include_str!("../migrations/0007_agent_session_marks.up.sql"),
+        down: include_str!("../migrations/0007_agent_session_marks.down.sql"),
+    },
 ];
 
 fn user_version(conn: &Connection) -> Result<u32, StoreError> {

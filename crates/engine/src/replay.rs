@@ -632,6 +632,7 @@ impl Session {
             anonymize,
             allow_short,
             commands: self.commands.clone(),
+            marks: Vec::new(),
             candle_hash: candle_hash(Session::agent_span(
                 self.base,
                 &self.candles,

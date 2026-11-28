@@ -1277,6 +1277,7 @@ mod tests {
             anonymize: false,
             allow_short: false,
             commands: vec![],
+            marks: vec![],
             candle_hash: "00".into(),
             active,
             updated_at,
