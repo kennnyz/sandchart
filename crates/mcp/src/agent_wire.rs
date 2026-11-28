@@ -19,32 +19,34 @@ use serde_json::{Map, Value, json};
 
 use crate::wire;
 
-fn binance() -> String {
-    wire::BINANCE.to_owned()
-}
-
-fn yes() -> bool {
-    true
-}
-
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BeginInput {
-    /// Data source; default "binance".
-    #[serde(default = "binance")]
-    pub source: String,
-    /// Symbol, e.g. "ETHUSDT".
-    pub symbol: String,
+    /// Data source; default: the exchange the app loads from. Leave every field out when
+    /// the session is preset.
+    pub source: Option<String>,
+    /// Symbol of the pair, as the exchange spells it.
+    pub symbol: Option<String>,
     /// The step timeframe: one of 1m 3m 5m 15m 30m 1h 2h 4h 6h 8h 12h 1d 3d 1w 1M.
-    pub base: String,
+    pub base: Option<String>,
     /// Open time (Unix ms) of the first bar of the replay; it is revealed at once.
-    pub start: i64,
+    pub start: Option<i64>,
     /// Hide the pair, the dates and the real prices; default true.
-    #[serde(default = "yes")]
-    pub anonymize: bool,
+    pub anonymize: Option<bool>,
     /// Allow sell (short) trades in this session; default false.
-    #[serde(default)]
-    pub allow_short: bool,
+    pub allow_short: Option<bool>,
+}
+
+impl BeginInput {
+    /// Whether the call names any part of a session.
+    pub fn any(&self) -> bool {
+        self.source.is_some()
+            || self.symbol.is_some()
+            || self.base.is_some()
+            || self.start.is_some()
+            || self.anonymize.is_some()
+            || self.allow_short.is_some()
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

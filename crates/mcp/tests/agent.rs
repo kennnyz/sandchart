@@ -11,7 +11,7 @@ use rmcp::service::{RoleClient, RunningService};
 use sandchart_core::{Anchor, Candle, Drawing, DrawingBody, InstrumentId, Style, format_scaled};
 use sandchart_data::Binance;
 use sandchart_engine::Engine;
-use sandchart_mcp::{AGENT_TOOLS, ReplayAgent, Sandchart};
+use sandchart_mcp::{AGENT_TOOLS, PRESET_ONLY, Preset, ReplayAgent, Sandchart};
 use serde_json::{Value, json};
 use url::Url;
 use wiremock::matchers::{method, path};
@@ -155,6 +155,11 @@ struct Harness {
 /// The agent server over an exchange serving `candles`, with the clock at `now`, the
 /// instrument list stored, and an hline and a trend line of the pair.
 async fn harness(candles: Vec<Candle>, now: i64) -> Harness {
+    preset_harness(candles, now, None).await
+}
+
+/// [`harness`] with a session preset by the owner.
+async fn preset_harness(candles: Vec<Candle>, now: i64, preset: Option<Preset>) -> Harness {
     let mock = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/api/v3/exchangeInfo"))
@@ -215,7 +220,7 @@ async fn harness(candles: Vec<Candle>, now: i64) -> Harness {
     };
     engine.save_drawing(line("trend-late", late)).await.unwrap();
     let (server_io, client_io) = tokio::io::duplex(1 << 22);
-    let server = ReplayAgent::new(Arc::clone(&engine));
+    let server = ReplayAgent::with_preset(Arc::clone(&engine), preset);
     tokio::spawn(async move {
         let running = server.serve(server_io).await.unwrap();
         let _ = running.waiting().await;
@@ -1387,4 +1392,210 @@ async fn scale_free_indicator_values_match_the_plain_session() {
     for (a, p) in anon.iter().zip(&plain) {
         assert!((a - p).abs() <= 1e-6 * p.abs(), "{a} vs {p}");
     }
+}
+
+/// The owner's preset of the usual test session.
+fn preset(pair: &str, start: i64, anonymize: bool, allow_short: bool) -> Preset {
+    Preset::parse(pair, "1h", &start.to_string(), anonymize, allow_short).unwrap()
+}
+
+#[tokio::test]
+async fn preset_begin_takes_no_arguments() {
+    let p = preset("binance/BTCUSDT", START, true, false);
+    let h = preset_harness(history(40), now_after(40), Some(p)).await;
+    let text = h.client.peer_info().unwrap().instructions.clone().unwrap();
+    assert_contains(&text, "already chosen: call replay_begin with no arguments");
+    for field in [
+        json!({ "source": "binance" }),
+        json!({ "symbol": "BTCUSDT" }),
+        json!({ "base": "1h" }),
+        json!({ "start": START }),
+        json!({ "anonymize": true }),
+        json!({ "allowShort": false }),
+        json!({ "symbol": "BTCUSDT", "base": "1h", "start": START }),
+    ] {
+        let e = h.fail("replay_begin", field.clone()).await;
+        assert_eq!(e, PRESET_ONLY, "{field}");
+    }
+    assert_eq!(
+        PRESET_ONLY,
+        "this server's session is preset by its owner; call replay_begin with no arguments"
+    );
+    let begun = h.call("replay_begin", json!({})).await;
+    assert_eq!(begun["state"]["close"], "100.0000");
+    assert_eq!(begun["anonymized"], true);
+    let e = h.fail("replay_begin", json!({ "x": 1 })).await;
+    assert_contains(&e, "unknown field `x`");
+}
+
+#[tokio::test]
+async fn begin_without_a_preset_needs_its_fields() {
+    let h = harness(history(40), now_after(40)).await;
+    let text = h.client.peer_info().unwrap().instructions.clone().unwrap();
+    assert_contains(&text, "you choose the pair and the start");
+    let e = h.fail("replay_begin", json!({})).await;
+    assert_eq!(e, "missing field `symbol`");
+    let e = h.fail("replay_begin", json!({ "symbol": "BTCUSDT" })).await;
+    assert_eq!(e, "missing field `base`");
+    let e = h
+        .fail("replay_begin", json!({ "symbol": "BTCUSDT", "base": "1h" }))
+        .await;
+    assert_eq!(e, "missing field `start`");
+}
+
+#[tokio::test]
+async fn preset_session_runs_and_never_names_the_pair() {
+    let candles = history(80);
+    let p = preset("binance/BTCUSDT", START, true, false);
+    let h = preset_harness(candles.clone(), now_after(80), Some(p)).await;
+    let mut seen = vec![h.client.peer_info().unwrap().instructions.clone().unwrap()];
+    for t in h.client.list_all_tools().await.unwrap() {
+        seen.push(Value::Object((*t.input_schema).clone()).to_string());
+    }
+    let mut requests = Vec::new();
+    let begun = h.call("replay_begin", json!({})).await;
+    requests.push(json!({}));
+    seen.push(begun.to_string());
+    let st = begun["state"].clone();
+    let indicators = json!([
+        { "module": "builtin.ema", "params": { "period": 5 } },
+        { "module": "builtin.macd" },
+        { "module": "builtin.setups", "params": { "ema": 5, "lookback": 3 } }
+    ]);
+    let calls = [
+        (
+            "replay_status",
+            json!({ "lastBars": 50, "indicators": indicators }),
+        ),
+        ("replay_step", json!({ "bars": 3 })),
+        ("replay_open_trade", open_args(&st, "buy", 990, 1010)),
+        ("replay_edit_trade", json!({ "take": "250" })),
+        ("replay_step", json!({ "bars": 40 })),
+        ("replay_close_trade", json!({})),
+        (
+            "replay_step",
+            json!({ "bars": 5, "until": { "touch": { "drawing": "hline-1" } } }),
+        ),
+        (
+            "replay_step",
+            json!({ "bars": 9, "until": { "marker": { "module": "builtin.setups", "params": { "ema": 5, "lookback": 3 } } } }),
+        ),
+        ("replay_open_trade", open_args(&st, "sell", 1010, 990)),
+        ("replay_begin", json!({})),
+        ("replay_step", json!({ "bars": 5000 })),
+        (
+            "replay_status",
+            json!({ "lastBars": 200, "indicators": indicators }),
+        ),
+        ("replay_step", json!({})),
+        ("replay_end", json!({})),
+    ];
+    for (name, args) in calls {
+        requests.push(args.clone());
+        seen.push(h.raw(name, args).await.1);
+    }
+    let all = seen.join("\n");
+    assert_contains(&all, "\"stopped\":\"caughtUp\"");
+    for text in &seen {
+        assert_hidden(text, &candles);
+    }
+    // What the agent sent names nothing either: no pair, no source, no time.
+    for r in &requests {
+        assert_hidden(&r.to_string(), &candles);
+    }
+}
+
+#[tokio::test]
+async fn preset_begin_errors_are_anonymized() {
+    let cannot = "the preset session cannot start: ";
+    let unknown = preset("binance/NOPEUSDT", START, true, false);
+    let h = preset_harness(history(40), now_after(40), Some(unknown)).await;
+    let e = h.fail("replay_begin", json!({})).await;
+    assert_eq!(e, format!("{cannot}its pair is unknown"));
+
+    let not_a_bar = preset("binance/BTCUSDT", START + 1, true, false);
+    let h = preset_harness(history(40), now_after(40), Some(not_a_bar)).await;
+    let e = h.fail("replay_begin", json!({})).await;
+    assert_eq!(
+        e,
+        format!("{cannot}its start is not a stored bar of its timeframe")
+    );
+
+    let n = 61_000;
+    let too_long = preset("binance/BTCUSDT", T0, true, false);
+    let h = preset_harness(walk(0, n, 3), T0 + n as i64 * H + H / 2, Some(too_long)).await;
+    let e = h.fail("replay_begin", json!({})).await;
+    assert_eq!(
+        e,
+        format!("{cannot}its span is longer than this server loads")
+    );
+
+    let failing = preset("binance/BTCUSDT", START, true, false);
+    let h = preset_harness(history(1399), now_after(1399), Some(failing)).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/klines"))
+        .and(PagesBack)
+        .respond_with(ResponseTemplate::new(500).set_body_string("BTCUSDT busy"))
+        .with_priority(1)
+        .mount(&h.mock)
+        .await;
+    let e = h.fail("replay_begin", json!({})).await;
+    assert_eq!(e, format!("{cannot}its candles could not be loaded"));
+
+    // Not anonymized, the owner's session says what is wrong.
+    let plain = preset("binance/BTCUSDT", START + 1, false, false);
+    let h = preset_harness(history(40), now_after(40), Some(plain)).await;
+    let e = h.fail("replay_begin", json!({})).await;
+    assert_contains(&e, "no cached 1h bar opens at");
+}
+
+#[tokio::test]
+async fn preset_allow_short_and_no_anonymize_are_honoured() {
+    let p = preset("binance/BTCUSDT", START, false, true);
+    let h = preset_harness(history(40), now_after(40), Some(p)).await;
+    let begun = h.call("replay_begin", json!({})).await;
+    assert_eq!(begun["anonymized"], false);
+    assert_eq!(begun["allowShort"], true);
+    assert_eq!(begun["instrument"]["symbol"], "BTCUSDT");
+    let opened = h
+        .call(
+            "replay_open_trade",
+            open_args(&begun["state"], "sell", 1010, 990),
+        )
+        .await;
+    assert_eq!(opened["state"]["openTrade"]["side"], "short");
+    let row = h.engine.agent_sessions().await.unwrap().remove(0);
+    assert!(row.allow_short && !row.anonymize);
+
+    // The defaults: anonymized, longs only.
+    let p = preset("binance/BTCUSDT", START, true, false);
+    let h = preset_harness(history(40), now_after(40), Some(p)).await;
+    let begun = h.call("replay_begin", json!({})).await;
+    assert_eq!(begun["anonymized"], true);
+    let e = h
+        .fail(
+            "replay_open_trade",
+            open_args(&begun["state"], "sell", 1010, 990),
+        )
+        .await;
+    assert_eq!(
+        e,
+        "this session takes longs only; replay_begin with allowShort to allow shorts"
+    );
+}
+
+#[tokio::test]
+async fn begin_again_after_end_restarts_the_preset() {
+    let p = preset("binance/BTCUSDT", START, false, false);
+    let h = preset_harness(history(40), now_after(40), Some(p)).await;
+    let first = h.call("replay_begin", json!({})).await;
+    h.call("replay_step", json!({ "bars": 5 })).await;
+    h.call("replay_end", json!({})).await;
+    let second = h.call("replay_begin", json!({})).await;
+    assert_eq!(second["state"]["cut"], START + H);
+    assert_eq!(second["state"], first["state"]);
+    assert_ne!(second["sessionId"], first["sessionId"]);
+    let rows = h.engine.agent_sessions().await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.iter().filter(|r| r.active).count(), 1);
 }

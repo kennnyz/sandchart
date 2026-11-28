@@ -30,7 +30,8 @@ use crate::agent_wire::{
     stopped_name,
 };
 use crate::{
-    Sandchart, ToolResult, capped, check_scale, indicator_params, ok, timeframe, write_replay,
+    Sandchart, ToolResult, capped, check_name, check_scale, indicator_params, ok, timeframe,
+    write_replay,
 };
 
 /// The tools of the replay agent mode, sorted.
@@ -54,14 +55,92 @@ const MONTH_MS: i64 = 31 * 24 * 60 * 60 * 1000;
 
 const NO_SESSION: &str = "no replay session is running; replay_begin starts one";
 
-const INSTRUCTIONS: &str = "You trade one replay of past market data, bar by bar. \
-replay_begin starts it and reveals the bars before the start; replay_step reveals more; \
-replay_open_trade, replay_edit_trade and replay_close_trade trade at the last revealed close; \
+macro_rules! instructions {
+    ($begin:literal) => {
+        concat!(
+            "You trade one replay of past market data, bar by bar. ",
+            $begin,
+            " replay_step reveals more; replay_open_trade, replay_edit_trade and replay_close_trade trade at the last revealed close; \
 replay_status shows the last bars, indicators and drawing levels; replay_end finishes. \
 Results are in R (the trade's gain over its initial risk). In an anonymized session prices \
 are index values where the session's first price is 100.0000 (send them as strings like \
 \"98.5000\") and bars are labelled by number. Trades are longs (buy) only unless the session \
-allows shorts. Nothing here can see bars that are not revealed yet.";
+allows shorts. Nothing here can see bars that are not revealed yet."
+        )
+    };
+}
+
+const INSTRUCTIONS: &str = instructions!(
+    "replay_begin starts it (you choose the pair and the start) and reveals the bars before \
+     the start;"
+);
+
+const PRESET_INSTRUCTIONS: &str = instructions!(
+    "The session is already chosen: call replay_begin with no arguments; it reveals the bars \
+     before the start;"
+);
+
+/// The refusal of session arguments when the owner preset the session.
+pub const PRESET_ONLY: &str =
+    "this server's session is preset by its owner; call replay_begin with no arguments";
+
+/// A session the owner fixed on the command line (`--pair`, `--base`, `--start`): the agent
+/// begins it without naming it, so an anonymized one never learns the pair or the dates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Preset {
+    pub source: String,
+    pub symbol: String,
+    pub base: Timeframe,
+    pub start: i64,
+    pub anonymize: bool,
+    pub allow_short: bool,
+}
+
+impl Preset {
+    /// Checks the flags' values: `pair` as `<source>/<symbol>`, a timeframe code and a
+    /// start in Unix milliseconds. The pair and the start bar are checked at the begin.
+    pub fn parse(
+        pair: &str,
+        base: &str,
+        start: &str,
+        anonymize: bool,
+        allow_short: bool,
+    ) -> Result<Preset, String> {
+        let shape =
+            || format!("--pair must be <source>/<symbol>, e.g. binance/BTCUSDT, not {pair:?}");
+        let (source, symbol) = pair.split_once('/').ok_or_else(shape)?;
+        if symbol.contains('/') {
+            return Err(shape());
+        }
+        check_name("the source of --pair", source)?;
+        check_name("the symbol of --pair", symbol)?;
+        let start = start
+            .parse()
+            .map_err(|_| format!("--start must be a time in Unix milliseconds, not {start:?}"))?;
+        Ok(Preset {
+            source: source.to_owned(),
+            symbol: symbol.to_owned(),
+            base: timeframe(base)?,
+            start,
+            anonymize,
+            allow_short,
+        })
+    }
+
+    /// The session an agent asks for, with the defaults; a missing field is refused as
+    /// the JSON parser would.
+    fn of_input(p: BeginInput) -> Result<Preset, String> {
+        let missing = |f: &str| format!("missing field `{f}`");
+        Ok(Preset {
+            source: p.source.unwrap_or_else(|| crate::wire::BINANCE.to_owned()),
+            symbol: p.symbol.ok_or_else(|| missing("symbol"))?,
+            base: timeframe(&p.base.ok_or_else(|| missing("base"))?)?,
+            start: p.start.ok_or_else(|| missing("start"))?,
+            anonymize: p.anonymize.unwrap_or(true),
+            allow_short: p.allow_short.unwrap_or(false),
+        })
+    }
+}
 
 /// The open session of this process.
 struct Session {
@@ -69,6 +148,14 @@ struct Session {
     instrument: Instrument,
     view: View,
     allow_short: bool,
+}
+
+/// Why the span of a session could not be stored.
+enum SpanFail {
+    /// It needs more pages than [`MAX_BEGIN_PAGES`].
+    TooLong(String),
+    /// A page could not be loaded.
+    Load(String),
 }
 
 /// Why a tool failed: a sentence of ours, or an engine error that [`engine_message`]
@@ -122,16 +209,24 @@ pub struct ReplayAgent {
     session: Arc<tokio::sync::Mutex<Option<Session>>>,
     /// Sessions begun by this server, for the session id.
     begun: Arc<AtomicU64>,
+    /// The session the owner fixed, if any; `replay_begin` then takes no arguments.
+    preset: Option<Preset>,
     tool_router: ToolRouter<Self>,
 }
 
 impl ReplayAgent {
     pub fn new(engine: Arc<Engine>) -> Self {
+        Self::with_preset(engine, None)
+    }
+
+    /// A server whose session is `preset` by its owner, when given.
+    pub fn with_preset(engine: Arc<Engine>, preset: Option<Preset>) -> Self {
         Self {
             charts: Sandchart::new(Arc::clone(&engine)),
             engine,
             session: Arc::default(),
             begun: Arc::default(),
+            preset,
             tool_router: Self::tool_router(),
         }
     }
@@ -187,7 +282,12 @@ impl ReplayAgent {
 
     /// Stores the pair's base candles from before `start` to now, walking back from the
     /// newest page, so the session reads newer candles from the cache.
-    async fn store_span(&self, inst: &Instrument, base: Timeframe, start: i64) -> Result<(), Fail> {
+    async fn store_span(
+        &self,
+        inst: &Instrument,
+        base: Timeframe,
+        start: i64,
+    ) -> Result<(), SpanFail> {
         let bar = base.fixed_ms().unwrap_or(MONTH_MS);
         let reach = start.saturating_sub(bar.saturating_mul(REPLAY_CONTEXT as i64));
         let f = self
@@ -200,31 +300,73 @@ impl ReplayAgent {
                 Some(reach),
                 MAX_BEGIN_PAGES,
             )
-            .await?;
+            .await
+            .map_err(SpanFail::Load)?;
         let oldest = f.candles.first().map_or(i64::MAX, |c| c.open_time);
         if oldest <= start || f.at_history_start {
             return Ok(());
         }
         Err(match f.warning {
-            Some(w) => format!("the bars back to the start could not be loaded: {w}"),
-            None => format!(
+            Some(w) => SpanFail::Load(format!(
+                "the bars back to the start could not be loaded: {w}"
+            )),
+            None => SpanFail::TooLong(format!(
                 "a replay stores at most {} {} bars from its start to now; the earliest \
                  start that fits is {oldest}",
                 MAX_BEGIN_PAGES * usize::from(PAGE),
                 base.code()
-            ),
+            )),
+        })
+    }
+
+    /// The session the call asks for: the preset (the call must name nothing), else the
+    /// call's own; and whether begin errors must hide the pair and the start.
+    fn plan(&self, p: BeginInput) -> Result<(Preset, bool), String> {
+        match &self.preset {
+            Some(_) if p.any() => Err(PRESET_ONLY.into()),
+            Some(preset) => Ok((preset.clone(), preset.anonymize)),
+            None => Ok((Preset::of_input(p)?, false)),
         }
-        .into())
     }
 
     async fn begin(&self, slot: &mut Option<Session>, p: BeginInput) -> Answer {
         if slot.is_some() {
             return Err("a replay session is already running; replay_end ends it first".into());
         }
-        let base = timeframe(&p.base)?;
-        let inst = self.charts.instrument(&p.source, &p.symbol).await?;
-        self.store_span(&inst, base, p.start).await?;
-        let st = self.engine.replay_start(&inst.id, base, p.start).await?;
+        let (p, hide) = self.plan(p)?;
+        // A preset anonymized session's refusals name neither its pair nor its start; the
+        // owner reads the detail on stderr.
+        let refuse = |what: &str, detail: String| -> Fail {
+            if !hide {
+                return Fail::Said(detail);
+            }
+            eprintln!("sandchart-mcp: the preset session cannot start: {detail}");
+            Fail::Said(format!("the preset session cannot start: {what}"))
+        };
+        let base = p.base;
+        let inst = self
+            .charts
+            .instrument(&p.source, &p.symbol)
+            .await
+            .map_err(|e| refuse("its pair is unknown", e))?;
+        self.store_span(&inst, base, p.start)
+            .await
+            .map_err(|e| match e {
+                SpanFail::TooLong(d) => refuse("its span is longer than this server loads", d),
+                SpanFail::Load(d) => refuse("its candles could not be loaded", d),
+            })?;
+        let st = match self.engine.replay_start(&inst.id, base, p.start).await {
+            Ok(st) => st,
+            Err(e) if !hide => return Err(e.into()),
+            Err(e) => {
+                let detail = e.to_string();
+                let not_a_bar = matches!(&e, EngineError::Replay(m) if m.starts_with("no cached"));
+                return Err(match not_a_bar {
+                    true => refuse("its start is not a stored bar of its timeframe", detail),
+                    false => refuse("its candles could not be loaded", detail),
+                });
+            }
+        };
         let opened = match self.open(inst, base, &st, p.anonymize, p.allow_short) {
             Ok(s) => self.state(&s).map(|state| (s, state)),
             Err(e) => Err(e.into()),
@@ -516,7 +658,8 @@ impl ReplayAgent {
     #[tool(
         description = "Starts the replay of a pair stepping the base timeframe from start \
                        (a bar's open time, Unix ms); that bar and up to 500 before it are \
-                       revealed. One session at a time.",
+                       revealed. One session at a time. When the session is preset, call it \
+                       with no arguments.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     async fn replay_begin(&self, Parameters(p): Parameters<BeginInput>) -> ToolResult {
@@ -602,6 +745,9 @@ impl ServerHandler for ReplayAgent {
                 "sandchart-mcp",
                 env!("CARGO_PKG_VERSION"),
             ))
-            .with_instructions(INSTRUCTIONS)
+            .with_instructions(match self.preset {
+                Some(_) => PRESET_INSTRUCTIONS,
+                None => INSTRUCTIONS,
+            })
     }
 }

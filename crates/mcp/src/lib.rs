@@ -26,7 +26,7 @@ use sandchart_engine::{Engine, EngineError};
 use sandchart_indicators::{Meta, ParamKind, ParamValue, SeriesData};
 use serde_json::{Map, Value, json};
 
-pub use agent::{AGENT_TOOLS, ReplayAgent};
+pub use agent::{AGENT_TOOLS, PRESET_ONLY, Preset, ReplayAgent};
 use wire::{
     AlertInput, BINANCE, CandlesInput, DEFAULT_STYLE, DrawingInput, IdInput, IndicatorInput,
     PairInput, PositionInput, ReplayInput, SearchInput,
