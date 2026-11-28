@@ -352,12 +352,12 @@ An anonymized answer has:
 - **Prices are an index**: the close of the bar at the start is `100.0000`, every other price is scaled to it and written as a string with four decimals, such as `"98.5000"`. The agent sends stop and take as index strings too. One index step (`0.0001`) is one millionth of the first price.
 - **Bars are labelled by number**, not by date: `"bar 9, Tue 08:00 UTC"` is the ninth bar after the start, which opened on a Tuesday at 08:00 UTC. Bar 0 is the bar at the start; earlier bars count down (`bar -1`). Times in trades and markers use the same labels.
 - **Volume is relative**: a volume is a multiple of the mean volume of the bars revealed at the start, with two decimals (`"1.37"`).
-- **Stop and take are rounded to the real tick grid.** A long's stop is rounded down, away from the entry; a take is rounded to the nearest tick. The answers of `replay_open_trade` and `replay_edit_trade` state the values as applied.
-- **Indicators are computed on the index prices**, not on the real ones. A moving average or an RSI has the same shape, but its last digits can differ from the chart's.
+- **Stop and take are rounded to the real tick grid.** A long's stop is rounded down, away from the entry; a take is rounded to the nearest tick. The answers of `replay_open_trade` and `replay_edit_trade` state the values as applied. A level must be between `0.0001` and `100000.0000`; any other is refused with `a level must be between 0.0001 and 100000.0000`, the same answer whatever the real price.
+- **Indicators are computed on the index prices**, not on the real ones. A moving average or an RSI has the same shape, but its last digits can differ from the chart's. The markers that `until` stops on are computed the same way, so a step stops on a bar that `replay_status` marks.
 - **Marker text with digits is withheld** (a text such as `"low 61443.01"` could carry a real price). The texts of `builtin.setups` (`PB`, `SW`, `PB+SW`) are kept.
 - **Error messages are plain**: an engine message that could carry a time, a price or the pair is replaced by `the replay refused this request; the details are hidden in an anonymized session, and replay_status shows where the session is`.
 
-With `"anonymize": false` prices are ticks at the pair's `priceScale` with a `<field>Decimal` next to each, times are Unix milliseconds, `replay_begin` also returns the `instrument` and the `sessionId`, and an open trade shows `"side": "long"` (in an anonymized answer it reads `"buy"`). The bars of `replay_status` are the exception: they always come as decimal strings, with an ISO time as the label (`2026-06-01T07:00Z`) and the volume as a decimal at the pair's `qtyScale`, not as ticks with a `<field>Decimal`. The answers below are anonymized.
+With `"anonymize": false` prices are ticks at the pair's `priceScale` with a `<field>Decimal` next to each, times are Unix milliseconds, `replay_begin` also returns the `instrument` and the `sessionId`, and and a trade's `side` reads `"buy"` or `"sell"`, as the agent sends it, in every session. The bars of `replay_status` are the exception: they always come as decimal strings, with an ISO time as the label (`2026-06-01T07:00Z`) and the volume as a decimal at the pair's `qtyScale`, not as ticks with a `<field>Decimal`. The answers below are anonymized.
 
 ### Tools of the mode
 
@@ -434,7 +434,7 @@ Opens a trade at the last revealed close, with a stop and a take, both required.
              "closedTrades": 0, "stats": { "...": "..." }, "caughtUp": false } }
 ```
 
-A buy needs the stop below the entry and the take above it, or it is refused with the values as applied: `a buy needs its stop below the entry and its take above it: entry 101.2400 (the last close), stop 101.5000, take 102.8000 as applied`. Only one trade is open at a time: `a trade is already open; replay_close_trade closes it first`.
+A buy needs the stop below the entry and the take above it, or it is refused with the values as applied: `a buy needs its stop below the entry and its take above it: entry 101.2400 (the last close), stop 101.5000, take 102.8000 as applied`. Only one trade is open at a time: `a trade is already open; replay_close_trade closes it first`. If the trade opened but the session could not be written for the app (the database stayed locked), the error ends with `; the change stands, and replay_status shows where the session is`: the trade is open, so do not send it again. `replay_edit_trade` and `replay_close_trade` say the same.
 
 #### replay_edit_trade
 
@@ -505,14 +505,16 @@ Saves the session as a new `.replay` file. The session goes on. The app opens th
 ```
 
 ```json
-{ "path": "/Users/me/Desktop/agent-run-1.replay", "bytes": 48213 }
+{ "path": "/Users/me/Desktop/agent-run-1.replay" }
 ```
+
+Without anonymization the answer also has `bytes`, the file's size; an anonymized one leaves it out, since the size hints at the price level.
 
 A refusal says what is wrong: `"agent.replay" is not an absolute path`, `"/tmp/x.txt" is not a .replay file`, `the folder of "/nowhere/x.replay" does not exist` or `"/tmp/x.replay" already exists; name a new file`. The file holds the real candles and the real pair: anonymizing is only what the agent is shown.
 
 #### replay_end
 
-Ends the session and returns its trades and statistics in R. The process can then begin another session.
+Ends the session and returns its trades and statistics in R. The process can then begin another session, unless the session was [preset](#running-an-agent): a preset session is played once per process. A session the agent does not end (its client closes the connection, a budget cap stops the run, it crashes) is ended when the connection closes, so the app shows it as finished.
 
 ```json
 {}
@@ -538,7 +540,7 @@ An agent that steps one bar at a time spends most of its turns on bars with noth
   - `SW` (sweep): the low is below the lowest low of the previous `lookback` bars and the close is back above that low.
 
   A bar with both gets one marker, `PB+SW`. Markers are long-side only and never repaint. Its parameters: `ema` (EMA period, 5 to 400, default 50), `lookback` (3 to 200, default 20), `pullback` and `sweep` (each on by default).
-- **the price touches a drawing**: `{ "touch": { "drawing": "<id>" } }` stops where a bar reaches the level of that horizontal line or trend line, by the same rule as [alerts](alerts.md). Take the id from `levels` in `replay_status`.
+- **the price touches a drawing**: `{ "touch": { "drawing": "<id>" } }` stops where a bar reaches the level of that horizontal line or trend line, by the same rule as [alerts](alerts.md): the level at the bar's open lies within the bar's range, or the bar opened beyond it from a close on the other side (a gap). A bar after one that closed exactly on the level counts only when its own range reaches it. Take the id from `levels` in `replay_status`.
 
 A step also stops when the open trade exits, and at the `bars` cap (default 1, at most 5000), so a trade is never skipped over and a step never runs on without end. A touch on a drawing that is not a horizontal or trend line is refused: `a step can stop at a touch of a horizontal or a trend line only`.
 
@@ -546,7 +548,7 @@ A step also stops when the open trade exits, and at the `bars` cap (default 1, a
 
 | What | Limit |
 | --- | --- |
-| Sessions per server process | 1 (`a replay session is already running; replay_end ends it first`) |
+| Sessions per server process | 1 at a time (`a replay session is already running; replay_end ends it first`); a preset session once (`this server's preset session has been played; start the server again for a new one`) |
 | Bars per `replay_step` | 5000 (`bars must be 1 to 5000, not 6000`) |
 | Bars per `replay_status` | 200 (`lastBars must be 1 to 200, not 201`) |
 | Indicators per `replay_status` | 5 (`at most 5 indicators, not 6`) |
@@ -562,6 +564,9 @@ That is a guarantee of this mode, not of the machine:
 
 - **An agent that also has a shell or file access can read the SQLite file**, and the cache holds later bars (`replay_begin` stores the span up to now). Give a session agent no shell, no file tools and no other MCP servers; [Running an agent](#running-an-agent) shows how.
 - **Horizontal lines you drew are shown** in `levels`, even if you drew them knowing later bars, since a line without a time cannot be placed on the timeline. **Trend lines with an anchor at or after the cut are left out**, and appear once the cut has passed their last anchor.
+- **Index prices give away a coarse price.** One index step is a millionth of the first price, so for a pair whose price is fewer than about a million ticks (0.50 at two decimals, say) the index values sit on a coarser grid of whole ticks, and the step between them tells the first price.
+- **Bar labels on a `1M` base count calendar months**, and the weekday of each month's first bar shows the month lengths, which can date the session.
+- **A preset session is played once per server process**, so the agent cannot begin it again after seeing its bars. Restart the server for a new session.
 - **Anonymization keeps the pair, the dates and the price level out of the answers, not the shape of a move.** Unless the session is preset, the agent passes `symbol` and `start` itself and so knows both. Only a preset session keeps them from the model altogether, and even then a well-known crash or rally can be recognized from its bars. For a session that is meant to measure skill, use a preset session on a span after the model's training cutoff.
 
 ### Running an agent
@@ -580,7 +585,7 @@ sandchart-mcp --replay-agent --pair <source>/<symbol> --base <timeframe> --start
 | `--no-anonymize` | Show the pair, dates and prices to the agent. Without it the session is anonymized. |
 | `--allow-short` | Allow sell trades. Without it a sell is refused with `this session takes longs only; its owner did not allow shorts`. |
 
-`--pair`, `--base` and `--start` go together, the other two need them, and all five need `--replay-agent`; a wrong combination or value stops the server at start with a message (`a preset session needs --pair, --base and --start together; missing: --start`), and so does a flag given twice (`--pair is given twice; give it once`). With a preset, `replay_begin` takes no arguments (any field is refused, see above), and after `replay_end` another `replay_begin` starts the same session again. In an anonymized preset session, a `replay_begin` that cannot start says only `the preset session cannot start: its pair is unknown`, `... its start is not a stored bar of its timeframe`, `... its span is longer than this server loads` or `... its candles could not be loaded` (also when the failure comes after the session started); the detail goes to the server's stderr.
+`--pair`, `--base` and `--start` go together, the other two need them, and all five need `--replay-agent`; a wrong combination or value stops the server at start with a message (`a preset session needs --pair, --base and --start together; missing: --start`), and so does a flag given twice (`--pair is given twice; give it once`). With a preset, `replay_begin` takes no arguments (any field is refused, see above), and the session is played once per process: after `replay_end`, or a begin that started the session and then failed, another `replay_begin` is refused with `this server's preset session has been played; start the server again for a new one`. A begin refused before the session started (an unknown pair, a start that is not a bar, too long a span, candles that could not be loaded) may be tried again. In an anonymized preset session, a `replay_begin` that cannot start says only `the preset session cannot start: its pair is unknown`, `... its start is not a stored bar of its timeframe`, `... its span is longer than this server loads` or `... its candles could not be loaded` (also when the failure comes after the session started); the detail goes to the server's stderr.
 
 **Simple mode:** `sandchart-mcp --replay-agent` without a preset. The agent chooses the pair, the timeframe and the start in `replay_begin` itself, so it knows them, and anonymizing only hides them from the answers.
 
@@ -632,12 +637,12 @@ The server and the app may run at the same time. Both use the same SQLite file i
 
 ## Privacy
 
-The server adds no host. It talks only to the market-data hosts in [Privacy and network](../README.md#privacy-and-network) (`data-api.binance.vision` for the instrument list and candles), through the same client as the app: the instrument list once per process, the newest candles on each candle call, older ones only when they are not cached. It opens no port and listens on no network; it only reads stdin and writes stdout. In [agent replay mode](#agent-replay-mode) the server adds no outgoing host either; the model is called by your own agent program, not by Sandchart. Outside Sandchart's own folders (its database, installed indicators and compiled-module cache) it reads only the `.replay` file you name through `run_replay`. Your agent sees what the tools return; what the agent does with it is up to the agent and its provider.
+The server adds no host. It talks only to the market-data hosts in [Privacy and network](../README.md#privacy-and-network) (`data-api.binance.vision` for the instrument list and candles), through the same client as the app: the instrument list once per process, the newest candles on each candle call, older ones only when they are not cached. It opens no port and listens on no network; it only reads stdin and writes stdout. In [agent replay mode](#agent-replay-mode) the server adds no outgoing host either; the model is called by your own agent program, not by Sandchart. Outside Sandchart's own folders (its database, installed indicators and compiled-module cache) it reads only the `.replay` file you name through `run_replay`. In agent replay mode `replay_save` also writes: it creates a new `.replay` file at the absolute path the agent names, in a folder that exists, and never overwrites a file. Your agent sees what the tools return; what the agent does with it is up to the agent and its provider.
 
 ## Troubleshooting
 
-- **"database schema version 6 is newer than supported version 5"**: the app is newer than the server. Install the server of the same version.
-- **"database schema version 4 is older than this program's version 5; update the Sandchart app first"**: the server is newer than the app. Update the app and start it once; it upgrades its database, and the server then opens it.
+- **"database schema version 7 is newer than supported version 6"**: the app is newer than the server. Install the server of the same version.
+- **"database schema version 5 is older than this program's version 6; update the Sandchart app first"**: the server is newer than the app. Update the app and start it once; it upgrades its database, and the server then opens it.
 - **"database is locked"**: the other program held a write for more than 5 seconds. Try again.
 - **The first indicator call is slow**: the server compiles the built-in indicators once, unless the app has already done it on this machine.
 - The server writes its own messages to stderr; MCP clients usually show them in their log of the server.

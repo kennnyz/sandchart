@@ -242,7 +242,7 @@ The update requests are plain downloads of public files. Nothing about you or yo
 
 Alerts add no host: their live prices come from `data-stream.binance.vision` like the chart's, and their notifications are shown by your operating system, with no push service in between.
 
-The MCP server (`sandchart-mcp`) adds no host either: it fetches candles from `data-api.binance.vision` like the app (the newest page on each call, older ones only when they are not cached) and refreshes the instrument list from there once per process. It opens no port and reads no file outside Sandchart's own folders except a `.replay` file you name. What your agent does with the answers is between you and the agent.
+The MCP server (`sandchart-mcp`) adds no host either: it fetches candles from `data-api.binance.vision` like the app (the newest page on each call, older ones only when they are not cached) and refreshes the instrument list from there once per process. It opens no port and reads no file outside Sandchart's own folders except a `.replay` file you name. In agent replay mode `replay_save` also writes a new `.replay` file at a path the agent names; it never overwrites an existing file. What your agent does with the answers is between you and the agent.
 
 The agent replay mode (`sandchart-mcp --replay-agent`) adds no outgoing host and no port either. The model is called by your own agent program, not by Sandchart; the app only reads the session from the local database.
 

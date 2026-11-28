@@ -75,7 +75,7 @@ Switch the chart's timeframe at any time:
 
 ### Catching up
 
-Steps do not stop at the bars that were cached when the replay began: when the last of them is revealed, the app loads the bars that have closed since (from the cache, else from the exchange). If they cannot be loaded (no connection, for instance), a notice says so in the replay bar; the replay stays where it is and the next step tries again. When no newer closed bar exists, the replay has **caught up with real time**, and the backtest ends there:
+Steps do not stop at the bars that were cached when the replay began: when the last of them is revealed, the app loads the bars that have closed since (from the cache, else from the exchange; those that join the cached bars are stored in the cache). If they cannot be loaded (no connection, for instance), a notice says so in the replay bar; the replay stays where it is and the next step tries again. When no newer closed bar exists, the replay has **caught up with real time**, and the backtest ends there:
 
 - the point it reached is kept as the catch-up time and does not move again; trades and results count the bars up to it only;
 - a trade still open then is **not finished at real time**: it stays in the trades list with its R at that moment, and like an open trade it does not count in the results;
@@ -173,7 +173,7 @@ The chart switches to the session's pair and timeframe and shows the replay as t
 | 1x 2x 5x 10x, Live | How fast the shown point moves toward the agent's: 1, 2, 5 or 10 bars per second, or **Live**, which shows each new bar of the agent at once. It starts at Live. The agent never waits for it. |
 | Date and time | Where the replay stands: the close of the last revealed bar, in UTC. |
 | Save | Saves the session as a `.replay` file. |
-| Disconnect | Stops following. The replay stays on screen at the point it showed, and the usual replay bar comes back, so you can save it or end it with X. |
+| Disconnect | Stops following. The replay jumps to the agent's last cut that matched this cache (also when the shown point was behind it at a slower speed), and the usual replay bar comes back, so you can save it or end it with X. |
 
 The bar has no Step, Play, Buy, Sell or Close trade: while it follows, the replay refuses steps and commands (`this replay follows an agent's session; disconnect to use it yourself`). The results panel works as in a manual replay.
 
