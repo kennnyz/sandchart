@@ -3311,3 +3311,40 @@ async fn a_thin_zone_is_taken_whatever_the_price() {
     assert_eq!(runs[0], runs[1]);
     assert_eq!(runs[0].1, "a zone needs two different prices");
 }
+
+/// A session indicator that fails to compute does not fail the status: it is listed with a
+/// notice and adds nothing to the bars.
+#[tokio::test]
+async fn a_failing_session_indicator_does_not_fail_the_status() {
+    let wasm = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../indicators/target/wasm32-wasip2/release/testguest_loop_forever.wasm");
+    let bytes = std::fs::read(&wasm).expect("build the test guests first (AGENTS.md)");
+    for anonymize in [false, true] {
+        let h = harness(history(40), now_after(40)).await;
+        h.engine.install_indicator(bytes.clone()).await.unwrap();
+        h.begin(anonymize).await;
+        // It spins with `spin` on until its fuel runs out: it installs, then never computes.
+        let spin = json!({ "module": "test.loop", "params": { "spin": true } });
+        h.call("replay_indicator_on", spin.clone()).await;
+        h.call("replay_indicator_on", json!({ "module": "builtin.ema" }))
+            .await;
+        let st = h.call("replay_status", json!({ "lastBars": 3 })).await;
+        assert_eq!(
+            st["activeIndicators"][0]["error"],
+            "this indicator could not be computed; switch it off with replay_indicator_off"
+        );
+        assert!(st["activeIndicators"][1].get("error").is_none());
+        for b in st["bars"].as_array().unwrap() {
+            assert!(b["ind"].get("i1").is_none(), "{b}");
+            assert!(b["ind"]["i2"]["ema"].is_f64());
+        }
+        // An indicator asked for in this call still fails it.
+        let e = h
+            .fail("replay_status", json!({ "indicators": [spin] }))
+            .await;
+        assert!(!e.is_empty());
+        h.call("replay_indicator_off", json!({ "id": "i1" })).await;
+        let st = h.call("replay_status", json!({ "lastBars": 1 })).await;
+        assert_eq!(st["activeIndicators"].as_array().unwrap().len(), 1);
+    }
+}

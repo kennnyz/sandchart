@@ -735,25 +735,32 @@ impl ReplayAgent {
                 }
             }
         }
-        // The session's own indicators, keyed by their id, on the same (index) bars.
+        // The session's own indicators, keyed by their id, on the same (index) bars. One that
+        // fails is shown with a notice and nothing in `ind`; the status still answers.
+        let mut listed = Vec::new();
         for i in &active {
-            let params = i
-                .params
-                .iter()
-                .map(|(k, v)| (k.clone(), host_param(v)))
-                .collect();
-            let (at, computed) = self
-                .engine
-                .replay_indicator_at(tf, &i.module, params, times.len(), s.view.anon)
-                .await?;
-            aligned(&i.module, &at, &times, &computed)?;
-            let meta = self.meta(&i.module).await?;
-            let (_, values) = s.view.indicator(&meta, &times, computed);
-            for (series, per_bar) in values {
-                for (bar, v) in bars.iter_mut().zip(per_bar) {
-                    bar["ind"][&i.id][&series] = v;
+            let mut entry = active_indicator(i);
+            match self.active_values(s, tf, i, &times).await {
+                Ok(values) => {
+                    for (series, per_bar) in values {
+                        for (bar, v) in bars.iter_mut().zip(per_bar) {
+                            bar["ind"][&i.id][&series] = v;
+                        }
+                    }
+                }
+                Err(e) => {
+                    let detail = match e {
+                        Fail::Said(m) => m,
+                        Fail::Engine(e) => e.to_string(),
+                    };
+                    eprintln!(
+                        "sandchart-mcp: indicator {} could not be computed: {detail}",
+                        i.id
+                    );
+                    entry["error"] = ACTIVE_FAILED.into();
                 }
             }
+            listed.push(entry);
         }
         let drawings: Vec<Value> = st
             .marks
@@ -775,13 +782,35 @@ impl ReplayAgent {
             "indicators": indicators,
             "levels": levels,
             "drawings": drawings,
-            "activeIndicators": active.iter().map(active_indicator).collect::<Vec<_>>(),
+            "activeIndicators": listed,
             "trades": trades,
         });
         if omitted > 0 {
             out["omittedBars"] = omitted.into();
         }
         Ok((out, (tf, current, st.partial)))
+    }
+
+    /// The values of the session's indicator `i` over the bars of `times` at `tf`.
+    async fn active_values(
+        &self,
+        s: &Session,
+        tf: Timeframe,
+        i: &sandchart_core::marks::ViewIndicator,
+        times: &[i64],
+    ) -> Result<Vec<(String, Vec<Value>)>, Fail> {
+        let params = i
+            .params
+            .iter()
+            .map(|(k, v)| (k.clone(), host_param(v)))
+            .collect();
+        let (at, computed) = self
+            .engine
+            .replay_indicator_at(tf, &i.module, params, times.len(), s.view.anon)
+            .await?;
+        aligned(&i.module, &at, times, &computed)?;
+        let meta = self.meta(&i.module).await?;
+        Ok(s.view.indicator(&meta, times, computed).1)
     }
 
     /// The meta of an installed module.
@@ -962,6 +991,11 @@ fn without_echoed_input(v: &Value) -> Value {
     strip(&mut copy, false);
     copy
 }
+
+/// The notice on a session indicator that could not be computed, the same in every session;
+/// the detail goes to stderr.
+const ACTIVE_FAILED: &str =
+    "this indicator could not be computed; switch it off with replay_indicator_off";
 
 /// The last look of a timeframe: the timeframe, the index of its newest bar shown and
 /// whether that bar was still forming.
