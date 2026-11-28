@@ -1599,6 +1599,27 @@ async fn script(h: &Harness, anonymize: bool, catch_up: bool) -> Run {
             json!({ "bars": 8, "until": { "touch": { "drawing": "d1" } } }),
         )
         .await);
+    // A touch of a session zone (d3) and of a session trend line (d4), flat at the close.
+    let now = say(h.raw("replay_status", json!({ "lastBars": 1 })).await)["state"].clone();
+    let flat = draw_span(
+        anonymize,
+        "trend",
+        (1, level(&now, 1000)),
+        (3, level(&now, 1000)),
+    );
+    say(h.raw("replay_draw", flat).await);
+    say(h
+        .raw(
+            "replay_step",
+            json!({ "bars": 8, "until": { "touch": { "drawing": "d3" } } }),
+        )
+        .await);
+    say(h
+        .raw(
+            "replay_step",
+            json!({ "bars": 8, "until": { "touch": { "drawing": "d4" } } }),
+        )
+        .await);
     say(h
         .raw(
             "replay_step",
@@ -1652,6 +1673,8 @@ async fn script(h: &Harness, anonymize: bool, catch_up: bool) -> Run {
     say(h
         .raw("replay_step", json!({ "bars": 6, "until": marker }))
         .await);
+    // One more bar, so the final cut of the shorter run falls inside a 4h and a 1d bar.
+    say(h.raw("replay_step", json!({})).await);
     if catch_up {
         // To the last bar: the exchange has nothing closed after it at this clock.
         let mut stopped = String::new();
@@ -1727,7 +1750,11 @@ async fn stored(h: &Harness) -> Vec<Candle> {
 /// statuses show a forming bar.
 fn assert_inside_higher_bars(last: usize) {
     let cut = START + (last as i64 + 1) * H;
-    assert_ne!(cut % (4 * H), 0, "the final cut closes a 4h bar");
+    assert_ne!(
+        cut % (4 * H),
+        0,
+        "the final cut after bar {last} closes a 4h bar"
+    );
     assert_ne!(cut % (24 * H), 0, "the final cut closes a 1d bar");
 }
 
@@ -1802,6 +1829,9 @@ async fn no_answer_depends_on_bars_after_the_cut() {
         assert_contains(&all, "\"drawings\":[{");
         assert_contains(&all, "\"activeIndicators\":[{");
         assert_contains(&all, "\"partial\":true");
+        // The session's zone and trend line were touched.
+        assert_contains(&all, "\"drawing\":\"d3\"");
+        assert_contains(&all, "\"drawing\":\"d4\"");
         let file: Value = serde_json::from_slice(&ra.file).unwrap();
         assert_eq!(file["version"], 3, "the saved file has the marks");
     }
