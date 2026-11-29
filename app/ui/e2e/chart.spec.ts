@@ -69,6 +69,61 @@ test("drag_pans_chart", async ({ page }) => {
   expect(Math.abs(moved - before)).toBeLessThanOrEqual(HOUR);
 });
 
+interface Scale {
+  autoScale: boolean;
+  priceRange: [number, number];
+}
+
+async function scaleState(page: Page): Promise<Scale> {
+  await nextFrame(page);
+  return page.evaluate(() => {
+    const d = (window as unknown as { __sandchartDebug: Scale }).__sandchartDebug;
+    return { autoScale: d.autoScale, priceRange: [...d.priceRange] as [number, number] };
+  });
+}
+
+test("vertical_drag_after_a_timeframe_switch_moves_the_price_range", async ({ page }) => {
+  const plot = await openChart(page);
+  const x = plot.left + plot.width / 2;
+  const y = plot.top + plot.height / 3;
+  // Stretching the price axis turns autoscale off; a timeframe switch turns it back on.
+  await page.mouse.move(plot.left + plot.width + 20, y);
+  await page.mouse.down();
+  await page.mouse.move(plot.left + plot.width + 20, y + 40, { steps: 5 });
+  await page.mouse.up();
+  expect((await scaleState(page)).autoScale).toBe(false);
+  await page.getByRole("button", { name: "4h", exact: true }).click();
+  await expect(page.getByTestId("legend")).toContainText("4h");
+  // Wait for the 4h candles: an empty plot has the range [0, 1].
+  await expect.poll(async () => (await scaleState(page)).priceRange[0]).toBeGreaterThan(1);
+  const before = await scaleState(page);
+  expect(before.autoScale).toBe(true);
+
+  // The first vertical drag on the plot moves the prices with the pointer.
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y + 90, { steps: 10 });
+  await page.mouse.up();
+  const after = await scaleState(page);
+  expect(after.autoScale).toBe(false);
+  const [lo, hi] = before.priceRange;
+  const movedPx = ((after.priceRange[0] - lo) / (hi - lo)) * plot.height;
+  expect(Math.abs(movedPx - 90)).toBeLessThan(3);
+  expect(after.priceRange[1] - after.priceRange[0]).toBeCloseTo(hi - lo, 6);
+});
+
+test("horizontal_drag_with_a_little_vertical_wobble_keeps_autoscale", async ({ page }) => {
+  const plot = await openChart(page);
+  const x = plot.left + plot.width / 2;
+  const y = plot.top + plot.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 150, y + 3, { steps: 5 });
+  await page.mouse.move(x + 300, y - 3, { steps: 5 });
+  await page.mouse.up();
+  expect((await scaleState(page)).autoScale).toBe(true);
+});
+
 test("wheel_zooms_at_cursor", async ({ page }) => {
   const plot = await openChart(page);
   const x = plot.left + plot.width * 0.4;
