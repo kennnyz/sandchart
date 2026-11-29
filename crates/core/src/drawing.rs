@@ -107,14 +107,14 @@ pub fn validate_id(id: &str) -> Result<(), String> {
 }
 
 /// JavaScript holds integers exactly only up to 2^53 - 1, so every number must fit.
-fn check_int(what: &str, v: i64) -> Result<(), String> {
+pub(crate) fn check_int(what: &str, v: i64) -> Result<(), String> {
     if v.unsigned_abs() > JS_SAFE_MAX.unsigned_abs() {
         return Err(format!("{what} {v} is outside ±(2^53 - 1)"));
     }
     Ok(())
 }
 
-fn check_anchor(what: &str, a: Anchor) -> Result<(), String> {
+pub(crate) fn check_anchor(what: &str, a: Anchor) -> Result<(), String> {
     check_int(&format!("{what} time"), a.t)?;
     check_int(&format!("{what} price"), a.p)
 }

@@ -2,10 +2,12 @@
 //!
 //! Prices and quantities are integers in ticks (`i64`); see [`decimal`].
 
+pub mod agent;
 pub mod aggregate;
 pub mod alert;
 pub mod decimal;
 pub mod drawing;
+pub mod marks;
 pub mod model;
 pub mod position;
 pub mod replay;

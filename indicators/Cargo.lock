@@ -43,6 +43,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "builtin-setups"
+version = "0.1.0"
+dependencies = [
+ "sandchart-indicator",
+]
+
+[[package]]
 name = "builtin-sma"
 version = "0.1.0"
 dependencies = [

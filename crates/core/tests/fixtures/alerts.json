@@ -1,5 +1,5 @@
 {
-  "_comment": "Hand-computed alert cases, read by crates/core/tests/alert.rs and app/ui/src/backend/mockAlerts.test.ts. Never generate the expected values with the code under test.",
+  "_comment": "Hand-computed alert cases, read by crates/core/tests/alert.rs and app/ui/src/backend/mockAlerts.test.ts (`touches` and `zoneTouches`, the replay touch rules, by the Rust test only). Never generate the expected values with the code under test.",
   "levels": [
     { "name": "a flat level is the same at every time", "level": { "kind": "flat", "p": 100 }, "t": -5000, "value": 100 },
     { "name": "inside the segment", "level": { "kind": "line", "a": { "t": 1000, "p": 100 }, "b": { "t": 2000, "p": 200 }, "extendLeft": false, "extendRight": false }, "t": 1500, "value": 150 },
@@ -99,5 +99,37 @@
   "valid": [
     { "name": "a price alert", "alert": { "id": "a-1_Z", "kind": { "kind": "price", "price": -9007199254740991 }, "direction": "cross" } },
     { "name": "a line alert", "alert": { "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "kind": { "kind": "drawing", "drawingId": "d-1" }, "direction": "below" } }
+  ],
+  "touches": [
+    { "name": "the level inside the bar's range touches", "level": { "kind": "flat", "p": 100 }, "bar": { "openTime": 0, "open": 98, "high": 102, "low": 97, "close": 99 }, "prevClose": 98, "touches": true },
+    { "name": "the level at the high touches", "level": { "kind": "flat", "p": 100 }, "bar": { "openTime": 0, "open": 98, "high": 100, "low": 97, "close": 99 }, "prevClose": 98, "touches": true },
+    { "name": "the level at the low touches", "level": { "kind": "flat", "p": 100 }, "bar": { "openTime": 0, "open": 103, "high": 104, "low": 100, "close": 101 }, "prevClose": 103, "touches": true },
+    { "name": "a level above the bar's range does not touch", "level": { "kind": "flat", "p": 100 }, "bar": { "openTime": 0, "open": 98, "high": 99, "low": 97, "close": 98 }, "prevClose": 98, "touches": false },
+    { "name": "a gap up over the level touches", "level": { "kind": "flat", "p": 100 }, "bar": { "openTime": 0, "open": 105, "high": 108, "low": 104, "close": 107 }, "prevClose": 95, "touches": true },
+    { "name": "a gap down over the level touches", "level": { "kind": "flat", "p": 100 }, "bar": { "openTime": 0, "open": 95, "high": 96, "low": 93, "close": 94 }, "prevClose": 105, "touches": true },
+    { "name": "a gap up that opens on the level touches", "level": { "kind": "flat", "p": 100 }, "bar": { "openTime": 0, "open": 100, "high": 104, "low": 100, "close": 103 }, "prevClose": 95, "touches": true },
+    { "name": "previous bar closed exactly on the level, next bar opens and stays away: no touch", "level": { "kind": "flat", "p": 100 }, "bar": { "openTime": 0, "open": 103, "high": 106, "low": 102, "close": 105 }, "prevClose": 100, "touches": false },
+    { "name": "previous bar closed exactly on the level, next bar opens below and stays away: no touch", "level": { "kind": "flat", "p": 100 }, "bar": { "openTime": 0, "open": 97, "high": 98, "low": 95, "close": 96 }, "prevClose": 100, "touches": false },
+    { "name": "without a previous close only the range counts", "level": { "kind": "flat", "p": 100 }, "bar": { "openTime": 0, "open": 105, "high": 108, "low": 104, "close": 107 }, "prevClose": null, "touches": false },
+    { "name": "a trend line's level at the bar's open time inside the range touches", "level": { "kind": "line", "a": { "t": 1000, "p": 100 }, "b": { "t": 2000, "p": 200 }, "extendLeft": false, "extendRight": false }, "bar": { "openTime": 1500, "open": 145, "high": 155, "low": 140, "close": 150 }, "prevClose": 144, "touches": true },
+    { "name": "a trend line's level at the bar's open time above the range does not touch", "level": { "kind": "line", "a": { "t": 1000, "p": 100 }, "b": { "t": 2000, "p": 200 }, "extendLeft": false, "extendRight": false }, "bar": { "openTime": 1500, "open": 140, "high": 149, "low": 135, "close": 141 }, "prevClose": 140, "touches": false },
+    { "name": "a gap over a trend line's level at the bar's open time touches", "level": { "kind": "line", "a": { "t": 1000, "p": 100 }, "b": { "t": 2000, "p": 200 }, "extendLeft": false, "extendRight": false }, "bar": { "openTime": 1500, "open": 160, "high": 165, "low": 158, "close": 162 }, "prevClose": 140, "touches": true },
+    { "name": "off the trend line's span nothing touches", "level": { "kind": "line", "a": { "t": 1000, "p": 100 }, "b": { "t": 2000, "p": 200 }, "extendLeft": false, "extendRight": false }, "bar": { "openTime": 2500, "open": 100, "high": 300, "low": 50, "close": 200 }, "prevClose": 90, "touches": false }
+  ],
+  "zoneTouches": [
+    { "name": "a bar inside the zone touches at its open", "a": { "t": 1000, "p": 100 }, "b": { "t": 2000, "p": 120 }, "extendRight": false, "bar": { "openTime": 1500, "open": 110, "high": 115, "low": 105, "close": 112 }, "touch": 110 },
+    { "name": "a bar whose low reaches the top edge touches at the top", "a": { "t": 1000, "p": 100 }, "b": { "t": 2000, "p": 120 }, "extendRight": false, "bar": { "openTime": 1500, "open": 125, "high": 128, "low": 120, "close": 126 }, "touch": 120 },
+    { "name": "a bar whose high reaches the bottom edge touches at the bottom", "a": { "t": 1000, "p": 100 }, "b": { "t": 2000, "p": 120 }, "extendRight": false, "bar": { "openTime": 1500, "open": 95, "high": 100, "low": 92, "close": 96 }, "touch": 100 },
+    { "name": "a bar above the zone does not touch", "a": { "t": 1000, "p": 100 }, "b": { "t": 2000, "p": 120 }, "extendRight": false, "bar": { "openTime": 1500, "open": 125, "high": 128, "low": 121, "close": 126 }, "touch": null },
+    { "name": "a bar below the zone does not touch", "a": { "t": 1000, "p": 100 }, "b": { "t": 2000, "p": 120 }, "extendRight": false, "bar": { "openTime": 1500, "open": 95, "high": 99, "low": 92, "close": 96 }, "touch": null },
+    { "name": "a bar across the whole zone touches at the edge it opened past", "a": { "t": 1000, "p": 100 }, "b": { "t": 2000, "p": 120 }, "extendRight": false, "bar": { "openTime": 1500, "open": 130, "high": 131, "low": 90, "close": 91 }, "touch": 120 },
+    { "name": "a gap over the zone without a wick into it does not touch", "a": { "t": 1000, "p": 100 }, "b": { "t": 2000, "p": 120 }, "extendRight": false, "bar": { "openTime": 1500, "open": 130, "high": 135, "low": 125, "close": 131 }, "touch": null },
+    { "name": "a bar before the earlier anchor does not touch", "a": { "t": 1000, "p": 100 }, "b": { "t": 2000, "p": 120 }, "extendRight": false, "bar": { "openTime": 999, "open": 110, "high": 115, "low": 105, "close": 112 }, "touch": null },
+    { "name": "a bar at the earlier anchor's time touches", "a": { "t": 1000, "p": 100 }, "b": { "t": 2000, "p": 120 }, "extendRight": false, "bar": { "openTime": 1000, "open": 110, "high": 115, "low": 105, "close": 112 }, "touch": 110 },
+    { "name": "a bar at the later anchor's time touches", "a": { "t": 1000, "p": 100 }, "b": { "t": 2000, "p": 120 }, "extendRight": false, "bar": { "openTime": 2000, "open": 110, "high": 115, "low": 105, "close": 112 }, "touch": 110 },
+    { "name": "a bar after the later anchor does not touch when the zone does not extend", "a": { "t": 1000, "p": 100 }, "b": { "t": 2000, "p": 120 }, "extendRight": false, "bar": { "openTime": 2001, "open": 110, "high": 115, "low": 105, "close": 112 }, "touch": null },
+    { "name": "a bar long after the later anchor touches when the zone extends right", "a": { "t": 1000, "p": 100 }, "b": { "t": 2000, "p": 120 }, "extendRight": true, "bar": { "openTime": 9000, "open": 95, "high": 101, "low": 94, "close": 99 }, "touch": 100 },
+    { "name": "an extended zone still starts at its earlier anchor", "a": { "t": 1000, "p": 100 }, "b": { "t": 2000, "p": 120 }, "extendRight": true, "bar": { "openTime": 500, "open": 110, "high": 115, "low": 105, "close": 112 }, "touch": null },
+    { "name": "anchors in either order give the same zone", "a": { "t": 2000, "p": 120 }, "b": { "t": 1000, "p": 100 }, "extendRight": false, "bar": { "openTime": 1500, "open": 130, "high": 135, "low": 119, "close": 131 }, "touch": 120 }
   ]
 }

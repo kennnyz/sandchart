@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use sandchart_core::agent::{Anon, INDEX_SCALE};
+use sandchart_core::marks;
 use sandchart_core::{Candle, Instrument, InstrumentId, Timeframe};
 use sandchart_indicators::{
     Bar, Meta, Module, ParamKind, ParamValue, REPAINT_BARS, REPAINT_PREFIXES, Runtime, SeriesData,
@@ -21,6 +23,7 @@ use sandchart_store::{Store, StoreError, StoredInstance, StoredModule};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+use crate::replay::ReplayBars;
 use crate::{Engine, EngineError, Shared, lock, spawn_blocking};
 
 /// The compute window: at most this many of the newest cached bars.
@@ -188,8 +191,38 @@ pub(crate) struct Service {
     /// `<data_dir>/indicators`, the installed module files.
     dir: PathBuf,
     memo: Mutex<HashMap<String, Memo>>,
+    /// The last results of [`Engine::replay_mark_indicators`] and what they were computed from.
+    mark_memo: Mutex<Option<(MarkMemoKey, Vec<InstanceResult>)>>,
     store_reads: AtomicU64,
     module_calls: AtomicU64,
+    /// `compute` calls by [`Engine::replay_mark_indicators`].
+    #[cfg(test)]
+    pub(crate) mark_calls: AtomicU64,
+}
+
+/// What the results of [`Engine::replay_mark_indicators`] depend on: the session at one
+/// version (its marks and revealed bars), the chart's timeframe and cut-off, and the
+/// module each active indicator resolved to (`None` when it did not).
+#[derive(PartialEq)]
+struct MarkMemoKey {
+    session: u64,
+    version: u64,
+    tf: Timeframe,
+    from_time: i64,
+    modules: Vec<Option<[u8; 32]>>,
+}
+
+impl Service {
+    /// Forgets the results of [`Engine::replay_mark_indicators`]: the session they were
+    /// computed for ended or was replaced.
+    pub(crate) fn clear_mark_memo(&self) {
+        *guard(&self.mark_memo) = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_memo_held(&self) -> bool {
+        guard(&self.mark_memo).is_some()
+    }
 }
 
 fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -238,8 +271,11 @@ impl Service {
             ready: Arc::new(ready),
             dir: data_dir.join("indicators"),
             memo: Mutex::default(),
+            mark_memo: Mutex::default(),
             store_reads: AtomicU64::new(0),
             module_calls: AtomicU64::new(0),
+            #[cfg(test)]
+            mark_calls: AtomicU64::new(0),
         };
         let done = ReadyOnDrop(Arc::clone(&service.ready));
         let Ok(runtime) = service.runtime.clone() else {
@@ -286,10 +322,21 @@ fn load_all(
     housekeeping: bool,
 ) {
     let mut keep = Vec::new();
-    for (id, bytes) in builtins() {
+    // Each module compiles on one thread, so the built-ins load side by side.
+    let loads: Vec<_> = std::thread::scope(|s| {
+        let loading: Vec<_> = builtins()
+            .iter()
+            .map(|(_, bytes)| s.spawn(move || runtime.load(bytes)))
+            .collect();
+        loading
+            .into_iter()
+            .map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+            .collect()
+    });
+    for ((id, bytes), loaded) in builtins().iter().zip(loads) {
         let hash = module_hash(bytes);
         keep.push(hash);
-        match runtime.load(bytes) {
+        match loaded {
             Ok(module) => {
                 guard(modules).insert(
                     (*id).to_owned(),
@@ -907,14 +954,7 @@ impl Engine {
         let (loaded, resolved) = self.resolve_strict(module_id, &params).await?;
 
         let bars = match self.shared.replay_bars(id, tf)? {
-            Some(r) => {
-                spawn_blocking(move || {
-                    let candles = r.revealed()?;
-                    let newest = &candles[candles.len().saturating_sub(MAX_INDICATOR_BARS)..];
-                    Ok(Arc::new(to_bars(newest, &r.instrument)))
-                })
-                .await?
-            }
+            Some(r) => revealed_bars(r, None).await?,
             None => {
                 let (store, key) = (Arc::clone(&self.shared.store), id.clone());
                 let inst = spawn_blocking(move || Ok(lock(&store).instrument(&key)?))
@@ -924,16 +964,88 @@ impl Engine {
                 spawn_blocking(move || Ok(cached_bars(&shared, &inst, tf)?.0)).await?
             }
         };
-        let module = loaded.module.clone();
-        spawn_blocking(move || {
-            let start = bars.len().saturating_sub(last_n);
-            let from_time = bars.get(start).map_or(i64::MAX, |b| b.time);
-            let computed = compute_one(&module, &resolved, &bars, from_time)
-                .map_err(EngineError::Indicator)?;
-            let times = bars[start..].iter().map(|b| b.time).collect();
-            Ok((times, computed))
-        })
-        .await
+        compute_last(&loaded, resolved, bars, last_n).await
+    }
+
+    /// Like [`Engine::compute_indicator`] over the open replay's revealed bars of `tf`, the
+    /// base or a timeframe that builds from it (the base candles aggregated; the last bar may
+    /// be forming), also once it has caught up with real time: an agent session never reads
+    /// the cache, which may hold candles after the cut (and the forming bar's future part).
+    /// With `anon`, the module sees the candles of an anonymized session (ADR 0009, decision
+    /// 8): prices in index units at [`INDEX_SCALE`] decimals and volumes in hundredths of the
+    /// mean volume, so every value it returns is in those terms. Bar times stay real.
+    pub async fn replay_indicator_at(
+        &self,
+        tf: Timeframe,
+        module_id: &str,
+        params: Vec<(String, ParamValue)>,
+        last_n: usize,
+        anon: Option<Anon>,
+    ) -> Result<(Vec<i64>, Computed), EngineError> {
+        let (loaded, resolved) = self.resolve_strict(module_id, &params).await?;
+        let bars = revealed_bars(self.shared.session_bars_at(tf)?, anon).await?;
+        compute_last(&loaded, resolved, bars, last_n).await
+    }
+
+    /// The indicators the open replay's marks have switched on at its cut, computed over its
+    /// revealed bars of `tf` (the newest [`MAX_INDICATOR_BARS`]) as [`Engine::compute_indicators`]
+    /// computes the chart's instances during a replay, cut to the bars with
+    /// `open_time >= from_time`. The instance is the mark's id (`i1`, …). Also once it has
+    /// caught up, it never reads the cache. One failing indicator gets its error as its
+    /// result; the others still compute. The last results are kept until the session changes
+    /// (a step, a mark, a re-base, a new session) or the call asks for other bars.
+    pub async fn replay_mark_indicators(
+        &self,
+        tf: Timeframe,
+        from_time: i64,
+    ) -> Result<Vec<InstanceResult>, EngineError> {
+        let svc = &self.indicators;
+        let (session, version, active, snapshot) = self.shared.session_mark_indicators(tf)?;
+        if active.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut resolved = Vec::with_capacity(active.len());
+        for ind in &active {
+            let r = self
+                .resolve_strict(&ind.module, &host_params(&ind.params))
+                .await;
+            resolved.push(r.map_err(|e| e.to_string()));
+        }
+        let key = MarkMemoKey {
+            session,
+            version,
+            tf,
+            from_time,
+            modules: resolved
+                .iter()
+                .map(|r| r.as_ref().ok().map(|(l, _)| l.hash))
+                .collect(),
+        };
+        if let Some((k, results)) = guard(&svc.mark_memo).as_ref()
+            && *k == key
+        {
+            return Ok(results.clone());
+        }
+        let bars = revealed_bars(snapshot, None).await?;
+        let mut out = Vec::with_capacity(active.len());
+        for (ind, r) in active.into_iter().zip(resolved) {
+            let result = match r {
+                Ok((loaded, params)) => {
+                    #[cfg(test)]
+                    svc.mark_calls.fetch_add(1, Ordering::SeqCst);
+                    let (module, bars) = (loaded.module.clone(), Arc::clone(&bars));
+                    spawn_blocking(move || Ok(compute_one(&module, &params, &bars, from_time)))
+                        .await?
+                }
+                Err(e) => Err(e),
+            };
+            out.push(InstanceResult {
+                instance: ind.id,
+                result,
+            });
+        }
+        *guard(&svc.mark_memo) = Some((key, out.clone()));
+        Ok(out)
     }
 
     pub fn indicator_stats(&self) -> IndicatorStats {
@@ -942,6 +1054,78 @@ impl Engine {
             module_calls: self.indicators.module_calls.load(Ordering::Relaxed),
         }
     }
+}
+
+/// Parameters of a mark ([`sandchart_core::marks::ParamValue`]) as the indicator host takes them.
+pub fn host_params(params: &[(String, marks::ParamValue)]) -> Vec<(String, ParamValue)> {
+    params
+        .iter()
+        .map(|(name, v)| {
+            let v = match v {
+                marks::ParamValue::Int(i) => ParamValue::Int(*i),
+                marks::ParamValue::Float(f) => ParamValue::Float(*f),
+                marks::ParamValue::Bool(b) => ParamValue::Boolean(*b),
+                marks::ParamValue::Choice(c) => ParamValue::Choice(c.clone()),
+            };
+            (name.clone(), v)
+        })
+        .collect()
+}
+
+/// The newest [`MAX_INDICATOR_BARS`] revealed bars of a replay snapshot, off the async threads.
+/// With `anon`, the candles are given as [`anonymized`] ones.
+async fn revealed_bars(r: ReplayBars, anon: Option<Anon>) -> Result<Arc<Vec<Bar>>, EngineError> {
+    spawn_blocking(move || {
+        let candles = r.revealed()?;
+        let newest = &candles[candles.len().saturating_sub(MAX_INDICATOR_BARS)..];
+        Ok(Arc::new(match anon {
+            Some(a) => anonymized(newest, &r.instrument, &a),
+            None => to_bars(newest, &r.instrument),
+        }))
+    })
+    .await
+}
+
+/// Bars of an anonymized session: OHLC in index units at [`INDEX_SCALE`] decimals (the
+/// reference price is 100), volume in hundredths of the mean volume as the agent's bar
+/// summary shows it.
+fn anonymized(candles: &[Candle], inst: &Instrument, a: &Anon) -> Vec<Bar> {
+    let shown: Vec<Candle> = candles
+        .iter()
+        .map(|c| Candle {
+            open_time: c.open_time,
+            open: a.index(c.open),
+            high: a.index(c.high),
+            low: a.index(c.low),
+            close: a.index(c.close),
+            volume: a.volume_hundredths(c.volume),
+        })
+        .collect();
+    let scaled = Instrument {
+        price_scale: INDEX_SCALE as u8,
+        qty_scale: 2,
+        ..inst.clone()
+    };
+    to_bars(&shown, &scaled)
+}
+
+/// Computes `loaded` over `bars` and keeps the last `last_n`, with their open times.
+async fn compute_last(
+    loaded: &Loaded,
+    resolved: Vec<(String, ParamValue)>,
+    bars: Arc<Vec<Bar>>,
+    last_n: usize,
+) -> Result<(Vec<i64>, Computed), EngineError> {
+    let module = loaded.module.clone();
+    spawn_blocking(move || {
+        let start = bars.len().saturating_sub(last_n);
+        let from_time = bars.get(start).map_or(i64::MAX, |b| b.time);
+        let computed =
+            compute_one(&module, &resolved, &bars, from_time).map_err(EngineError::Indicator)?;
+        let times = bars[start..].iter().map(|b| b.time).collect();
+        Ok((times, computed))
+    })
+    .await
 }
 
 /// The cached bars of `(inst, tf)` with their generation, read from the store on a

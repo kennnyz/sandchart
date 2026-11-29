@@ -1,6 +1,6 @@
 import { Bell, BellOff, ChevronsDown, ChevronsUp, EyeOff, Lock, LockOpen, Settings2, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { Backend, ConnectionState, Drawing, InstrumentId, TimeframeCode } from "../backend/types";
+import type { Backend, ConnectionState, Drawing, InstrumentId, MarkNote, TimeframeCode } from "../backend/types";
 import { Chart, type AlertMenuAt, type PriceMenuAt } from "../chart/chart";
 import { formatDate, formatPrice, formatUtcClock } from "../chart/format";
 import { priceMenuEntries } from "../chart/plus";
@@ -8,14 +8,15 @@ import { HorizontalLevelIcon } from "../icons";
 import type { PriceScaleMode } from "../chart/scale";
 import type { ChartTheme } from "../chart/theme";
 import { t, useLanguage } from "../i18n";
-import { altShortcutLabel, bannerText, deleteKeyLabel, enterKeyLabel, sourceName } from "../labels";
+import { clip, type MarksHover } from "../chart/marks";
+import { agentStatusText, altShortcutLabel, bannerText, deleteKeyLabel, enterKeyLabel, sourceName } from "../labels";
 import { ChartSession, type SessionState } from "../state/chartSession";
 import { alertKey } from "../chart/drawings/keys";
 import type { DrawingPatch } from "../chart/drawings/state";
 import type { AlertStore } from "../state/alerts";
 import type { DrawingStore } from "../state/drawings";
 import type { IndicatorStore } from "../state/indicators";
-import { MAX_REPLAY_FILE_MIB, REPLAY_KEYS, type ReplayStore } from "../state/replay";
+import { MAX_REPLAY_FILE_MIB, REPLAY_KEYS, type ReplayController, type ReplayStore } from "../state/replay";
 import { Banner } from "./Banner";
 import { DrawingStyle, type LineAlert } from "./DrawingStyle";
 import { IndicatorLegend } from "./IndicatorLegend";
@@ -24,7 +25,7 @@ import { Legend } from "./Legend";
 import { Menu, type MenuItem } from "./Menu";
 import { NoteEditor } from "./NoteEditor";
 import { ReplayBar } from "./ReplayBar";
-import { ReplayStats } from "./ReplayStats";
+import { fillTime, ReplayStats } from "./ReplayStats";
 import { tfLabel } from "./TimeframePicker";
 import { Confirm } from "./Confirm";
 
@@ -57,6 +58,145 @@ export function Loading({ symbol, tf, source }: { symbol: string; tf: string; so
       </div>
       <div className="title">{t("loading.title", { symbol, tf })}</div>
       <div className="detail">{t("loading.detail", { source })}</div>
+    </div>
+  );
+}
+
+/** The legend box the marks keep out of is rounded up to this many CSS px. */
+const AVOID_STEP = 40;
+/** A note in the marker tooltip is cut after this many characters. */
+const TOOLTIP_NOTE_CHARS = 600;
+/** The marks tip: its gap to the point, its largest share of the chart's height, and the room of its parts. */
+const TIP_GAP = 12;
+const TIP_MAX_SHARE = 0.6;
+const TIP_PAD = 14;
+const TIP_ROW_GAP = 6;
+const TIP_MORE_H = 22;
+/** The tip's largest width (its CSS max-width, borders included). */
+const TIP_W = 360;
+
+/**
+ * The newest note at or before the shown cut, under the chart: up to three lines, then "…"; the
+ * whole text in its tooltip. Its height changes only when its line count does.
+ */
+function NoteLine({ note }: { note: MarkNote }) {
+  return (
+    <div className="replay-note" data-testid="replay-note" data-time={note.time} title={note.text}>
+      <div className="replay-note-clamp">
+        <span className="replay-note-time mono">{fillTime(note.time)}</span>
+        <span className="replay-note-sep"> · </span>
+        <span className="replay-note-text" dir="auto">
+          {note.text}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** Where the marks tip goes: below the point, or above it when it would cross the plot's bottom; never off the top. */
+export function tipTop(y: number, tipH: number, hostH: number): number {
+  const below = y + TIP_GAP;
+  if (below + tipH <= hostH - 4) return below;
+  return Math.max(4, y - TIP_GAP - tipH);
+}
+
+/**
+ * How many of the notes (heights in px, oldest first) fit in `maxH` with room left for a "… N more"
+ * line; at least one, which the tooltip's max-height and fade clip when it alone is too tall.
+ */
+export function notesThatFit(heights: readonly number[], maxH: number, moreH: number): number {
+  let used = 0;
+  for (let i = 0; i < heights.length; i++) {
+    const rest = i + 1 < heights.length ? moreH : 0;
+    if (used + heights[i]! + rest > maxH) return Math.max(1, i);
+    used += heights[i]!;
+  }
+  return heights.length;
+}
+
+/** The marks tip's left edge: right of its point, kept inside the chart (it is at most TIP_W wide). */
+export function tipLeft(x: number, width: number): number {
+  return Math.max(4, Math.min(x + 12, width - TIP_W - 8));
+}
+
+/**
+ * What of the agent's marks is under the pointer: every note of that bar (oldest first), or a
+ * drawing's read-only hint. At most TIP_MAX_SHARE of the plot high: notes that do not fit end in
+ * "… N more in Notes" over a fade; above the point when it would cross the plot's bottom.
+ */
+function MarksTip({ hover, width, height }: { hover: MarksHover; width: number; height: number }) {
+  const ref = useRef<HTMLDivElement>(null);
+  // Two passes: with every note to see which fit, then with those to place it by its real height.
+  const [fit, setFit] = useState<{ key: MarksHover; shown: number; top: number | null } | null>(null);
+  const maxH = Math.floor(height * TIP_MAX_SHARE);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (fit?.key !== hover) {
+      const rows = [...el.querySelectorAll<HTMLElement>('[data-testid="marks-tip-note"]')].map((r) => r.offsetHeight + TIP_ROW_GAP);
+      const shown = hover.kind === "notes" ? notesThatFit(rows, maxH - TIP_PAD, TIP_MORE_H) : 0;
+      setFit({ key: hover, shown, top: null });
+      return;
+    }
+    if (fit.top === null) setFit({ ...fit, top: tipTop(hover.y, Math.min(el.offsetHeight, maxH), height) });
+  }, [hover, maxH, height, fit]);
+  const left = tipLeft(hover.x, width);
+  const measured = fit?.key === hover ? fit : null;
+  const notes = hover.kind === "notes" ? (measured ? hover.notes.slice(0, measured.shown) : hover.notes) : [];
+  const more = hover.kind === "notes" && measured ? hover.notes.length - measured.shown : 0;
+  return (
+    <div
+      ref={ref}
+      className={more > 0 ? "marks-tip cut" : "marks-tip"}
+      data-testid="marks-tip"
+      data-kind={hover.kind}
+      style={{ left, top: measured?.top ?? hover.y + TIP_GAP, maxHeight: maxH, visibility: measured?.top != null ? "visible" : "hidden" }}
+      role="tooltip"
+    >
+      {hover.kind === "notes" ? (
+        <>
+          {notes.map((n, i) => (
+            <div key={i} className="marks-tip-note" data-testid="marks-tip-note">
+              <span className="mono marks-tip-time">{fillTime(n.time)}</span>
+              <span dir="auto">{clip(n.text, TOOLTIP_NOTE_CHARS)}</span>
+            </div>
+          ))}
+          {more > 0 && (
+            <div className="marks-tip-more" data-testid="marks-tip-more">
+              {t("agent.notes.more", { n: more })}
+            </div>
+          )}
+        </>
+      ) : (
+        <div data-testid="marks-tip-drawing">
+          {t("agent.drawing")}
+          {hover.label ? <span className="marks-tip-label"> · {hover.label}</span> : null}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Where the shown bar is while watching or reviewing, and how far the newest is, with the way
+ * there. It stays while watching (only its words change), so nothing moves as bars come.
+ */
+function PastStrip({ replay: r }: { replay: ReplayController }) {
+  const p = r.pastStrip;
+  if (!p) return null;
+  const kind = p.review ? "end" : "agent";
+  const key = p.behind === 0 ? `review.strip.newest.${kind}` : p.behind === 1 ? `review.strip.${kind}.one` : `review.strip.${kind}`;
+  return (
+    <div className="replay-past" data-testid="replay-past" data-behind={p.behind}>
+      <span className="replay-past-text">{t(key, { time: fillTime(p.time), n: p.behind })}</span>
+      <button
+        className="text-button"
+        data-testid="replay-past-newest"
+        style={{ visibility: p.behind > 0 ? "visible" : "hidden" }}
+        onClick={() => void r.watchToNewest()}
+      >
+        {r.newestIsLive ? t("agent.goLive") : t("review.toEnd")}
+      </button>
     </div>
   );
 }
@@ -183,6 +323,45 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
   }, [chart, picking, rp, source, symbol, tf]);
 
   const replayView = rp.phase === "on" ? rp.view : null;
+  // The replay's marks: the agent's drawings and notes on the chart, its indicators next to the user's.
+  const marks = rp.phase === "on" ? rp.marks : null;
+  useEffect(() => {
+    chart?.setMarks(marks ? { drawings: marks.drawings, notes: marks.notes, focus: rp.focusedNote } : null);
+  }, [chart, marks, rp.focusedNote]);
+  useEffect(() => {
+    ind.setAgent(marks?.indicators ?? []);
+  }, [ind, marks]);
+  const legendKey = useRef("");
+  // The marks keep out of the legend's box (lines are not drawn in it, labels move below it): measured
+  // after every render while there are agent drawings. Only the price plot's legend counts; an
+  // indicator in its own pane has its legend there.
+  useLayoutEffect(() => {
+    const host = hostRef.current;
+    if (!chart || !host) return;
+    // Only labels need it; and with none, no layout read on every render (a crosshair move).
+    if (!marks?.drawings.length) {
+      legendKey.current = "";
+      chart.setMarksLegend(null);
+      return;
+    }
+    const base = host.getBoundingClientRect();
+    let box: { left: number; top: number; right: number; bottom: number } | null = null;
+    for (const el of host.querySelectorAll<HTMLElement>('[data-testid="legend"], .ind-legend[data-pane="price"]')) {
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) continue;
+      const b = { left: r.left - base.left, top: r.top - base.top, right: r.right - base.left, bottom: r.bottom - base.top };
+      box = box
+        ? { left: Math.min(box.left, b.left), top: Math.min(box.top, b.top), right: Math.max(box.right, b.right), bottom: Math.max(box.bottom, b.bottom) }
+        : b;
+    }
+    // The box itself is sent, but only when it moved by a coarse step: the legend's width moves with
+    // the values under the crosshair, and a new box repaints the base layer.
+    const up = (v: number) => Math.ceil(v / AVOID_STEP) * AVOID_STEP;
+    const key = box ? `${up(box.right)},${up(box.bottom)}` : "";
+    if (key === legendKey.current) return;
+    legendKey.current = key;
+    chart.setMarksLegend(box && { left: Math.floor(box.left), top: Math.floor(box.top), right: Math.ceil(box.right), bottom: Math.ceil(box.bottom) });
+  });
   useEffect(() => {
     chart?.setReplay(
       replayView
@@ -193,15 +372,38 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
             cut: replayView.cut,
             label: t("replay.marker"),
             caughtUp: replayView.caughtUp,
+            readOnly: rp.readOnly,
           }
         : null,
     );
-  }, [chart, replayView, lang]);
+  }, [chart, replayView, rp.readOnly, lang]);
   useEffect(() => {
     if (!chart) return;
     chart.onReplayEdit((stop, take) => void rp.edit(stop, take));
     return () => chart.onReplayEdit(null);
   }, [chart, rp]);
+  // Stable, so the notes list's rows do not render again with every change of the replay.
+  // A note picked in the list or on the chart: while watching or reviewing, the session is shown at
+  // its moment (a seek), and its bar is brought into view.
+  const showNote = useCallback(
+    (time: number) => {
+      void rp.seekToNote(time).then(() => chart?.showTime(time - 1));
+    },
+    [chart, rp],
+  );
+  useEffect(() => {
+    if (!chart) return;
+    chart.onNoteClick(showNote);
+    return () => chart.onNoteClick(null);
+  }, [chart, showNote]);
+  // What of the agent's marks is under the pointer, for a tooltip (display only: nothing selects).
+  const [marksHover, setMarksHover] = useState<MarksHover | null>(null);
+  useEffect(() => {
+    if (!chart) return;
+    chart.onMarksHover(setMarksHover);
+    return () => chart.onMarksHover(null);
+  }, [chart]);
+  const answerStopWatching = useCallback((yes: boolean) => (yes ? void rp.confirm() : rp.cancelConfirm()), [rp]);
   const pickByDate = useCallback(
     (time: number) => {
       const bar = chart?.barAtOrAfter(time);
@@ -397,7 +599,9 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
       run();
     };
     // A replay's prices are from the past: no alert there, a paper trade at the current close instead.
-    const entries = priceMenuEntries(rp.phase !== "off" ? { finished: rp.finished, hasOpen: rp.view?.open != null } : null);
+    const entries = priceMenuEntries(
+      rp.phase !== "off" ? { finished: rp.finished, hasOpen: rp.view?.open != null, readOnly: rp.readOnly } : null,
+    );
     chartItems = entries.map((e): MenuItem => {
       const off = { disabled: e.disabled, title: e.realTime ? t("replay.realTime.title") : undefined };
       switch (e.id) {
@@ -506,7 +710,8 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
           dismiss={{ label: t("replay.file.close"), onDismiss: () => rp.dismissFileError() }}
         />
       )}
-      {rp.error !== null && (
+      {/* One banner at a time: a message newer than the agent's status (an agent event clears it) shows instead. */}
+      {rp.error !== null ? (
         <Banner
           testId="replay-error"
           text={t("replay.error", { error: rp.error })}
@@ -514,6 +719,24 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
           retryLabel={() => ""}
           detail={rp.error}
         />
+      ) : rp.notice !== null ? (
+        <Banner
+          testId="agent-notice"
+          text={t(rp.notice.review ? "review.lowerTf" : "agent.lowerTf", { base: tfLabel(rp.notice.base) })}
+          retryAt={null}
+          retryLabel={() => ""}
+        />
+      ) : (
+        rp.agentStatus !== null && (
+          <Banner
+            testId="agent-status"
+            tone={rp.agentStatus.kind === "ended" ? "info" : "warning"}
+            text={agentStatusText(rp.agentStatus)}
+            detail={rp.agentStatus.kind === "failed" ? rp.agentStatus.message || undefined : undefined}
+            retryAt={null}
+            retryLabel={() => ""}
+          />
+        )
       )}
       <div
         ref={hostRef}
@@ -602,6 +825,16 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
             onClose={closeChartMenu}
           />
         )}
+        {rp.confirming === "stopWatching" && (
+          <Confirm
+            title={t("agent.stop.title")}
+            text={t("agent.stop.text")}
+            ok={t("agent.stop.ok")}
+            cancel={t("replay.cancel")}
+            testId="agent-stop-confirm"
+            onAnswer={answerStopWatching}
+          />
+        )}
         {deleteQuestion && (
           <Confirm
             title={deleteQuestion.count === 1 ? t("drawingDelete.one") : t("drawingDelete.many", { n: deleteQuestion.count })}
@@ -619,10 +852,13 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
             {t("drawings.selected", { n: drawings.state.selectionCount })}
           </div>
         )}
+        {marksHover && <MarksTip hover={marksHover} width={hostWidth} height={hostHeight} />}
         {loading && <Loading symbol={symbol} tf={tfLabel(tf)} source={sourceLabel} />}
       </div>
+      {replayView && rp.noteLine && <NoteLine note={rp.noteLine} />}
+      {replayView && <PastStrip replay={rp} />}
       {rp.phase !== "off" && <ReplayBar replay={rp} range={range} onDate={pickByDate} />}
-      {replayView && <ReplayStats replay={rp} />}
+      {replayView && <ReplayStats replay={rp} onNote={showNote} />}
     </>
   );
 }

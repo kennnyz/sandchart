@@ -60,6 +60,26 @@ export interface ChartDebug {
   alertLevels: { id: string; y: number }[];
   /** Centre of the "+" at the crosshair price at the last overlay frame, in CSS px of the chart; null when not shown. */
   plusButton: { x: number; y: number } | null;
+  /**
+   * A replay's marks painted at the last base frame: the drawing ids, how many note markers, each
+   * level's y and each label pill's box (CSS px of the chart).
+   */
+  marks: {
+    drawings: string[];
+    notes: number;
+    levels: { id: string; y: number }[];
+    labels: { id: string; x: number; y: number; w: number; h: number }[];
+  };
+  /** Prices of the agent's levels tagged on the price axis at the last base frame. */
+  agentAxisPrices: number[];
+  /** The legend box the marks keep out of (CSS px of the chart), null when there is none. */
+  marksLegend: { left: number; top: number; right: number; bottom: number } | null;
+  /** Height of the price plot at the last base frame (CSS px). */
+  priceHeight: number;
+  /** Note rows the results panel has rendered since the debug hook was enabled. */
+  noteRowRenders: number;
+  /** Note markers at the last base frame, in CSS px of the chart. */
+  noteMarkers: { x: number; y: number; focused: boolean }[];
 }
 
 let debug: ChartDebug | null = null;
@@ -78,6 +98,12 @@ export function enableChartDebug(): void {
     plotWidth: 0,
     historyLabel: null,
     panes: 0,
+    marks: { drawings: [], notes: 0, levels: [], labels: [] },
+    noteRowRenders: 0,
+    agentAxisPrices: [],
+    marksLegend: null,
+    priceHeight: 0,
+    noteMarkers: [],
     drawingsPainted: 0,
     selectedDrawing: null,
     hoveredDrawing: null,

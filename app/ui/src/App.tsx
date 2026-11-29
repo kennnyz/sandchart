@@ -82,6 +82,9 @@ export function App() {
   });
   const replaying = useMemo(() => (replayingKey ? (JSON.parse(replayingKey) as InstrumentId) : null), [replayingKey]);
 
+  // Follow events of a watched agent session go to the replay.
+  useEffect(() => backend.onAgentSession((e) => replay.state.agentEvent(e)), [replay]);
+
   // An opened replay file shows its own instrument and timeframe.
   useEffect(() => {
     replay.state.onSwitch((id, at) => {

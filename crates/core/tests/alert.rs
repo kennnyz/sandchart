@@ -1,8 +1,12 @@
 //! Alert levels, the firing rule and validation against `fixtures/alerts.json`, which the
 //! browser mock's copy of the rule runs too, so the two cannot drift apart.
 
+use sandchart_core::Candle;
 use sandchart_core::InstrumentId;
-use sandchart_core::alert::{Alert, AlertKind, Direction, Level, Update, fires, validate};
+use sandchart_core::alert::{
+    Alert, AlertKind, Direction, Level, Update, fires, touches, validate, zone_touch,
+};
+use sandchart_core::drawing::Anchor;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -26,6 +30,43 @@ struct FireCase {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Bar {
+    open_time: i64,
+    open: i64,
+    high: i64,
+    low: i64,
+    close: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TouchCase {
+    name: String,
+    level: Level,
+    bar: Bar,
+    prev_close: Option<i64>,
+    touches: bool,
+}
+
+#[derive(Deserialize)]
+struct AnchorCase {
+    t: i64,
+    p: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ZoneTouchCase {
+    name: String,
+    a: AnchorCase,
+    b: AnchorCase,
+    extend_right: bool,
+    bar: Bar,
+    touch: Option<i64>,
+}
+
+#[derive(Deserialize)]
 struct Input {
     id: String,
     kind: AlertKind,
@@ -40,11 +81,14 @@ struct ValidationCase {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Fixture {
     levels: Vec<LevelCase>,
     fires: Vec<FireCase>,
     invalid: Vec<ValidationCase>,
     valid: Vec<ValidationCase>,
+    touches: Vec<TouchCase>,
+    zone_touches: Vec<ZoneTouchCase>,
 }
 
 fn fixture() -> Fixture {
@@ -84,6 +128,53 @@ fn firing_matches_the_fixture() {
     for c in cases {
         let got = fires(c.direction, &c.level, &c.prev, &c.cur, c.same_stream);
         assert_eq!(got, c.fired, "{}", c.name);
+    }
+}
+
+#[test]
+fn touches_match_the_fixture() {
+    let cases = fixture().touches;
+    assert!(cases.len() >= 14);
+    for c in cases {
+        let b = c.bar;
+        let bar = Candle {
+            open_time: b.open_time,
+            open: b.open,
+            high: b.high,
+            low: b.low,
+            close: b.close,
+            volume: 0,
+        };
+        assert_eq!(
+            touches(&c.level, &bar, c.prev_close),
+            c.touches,
+            "{}",
+            c.name
+        );
+    }
+}
+
+#[test]
+fn zone_touch_matches_the_fixture() {
+    let cases = fixture().zone_touches;
+    assert!(cases.len() >= 14);
+    for c in cases {
+        let b = c.bar;
+        let bar = Candle {
+            open_time: b.open_time,
+            open: b.open,
+            high: b.high,
+            low: b.low,
+            close: b.close,
+            volume: 0,
+        };
+        let anchor = |a: AnchorCase| Anchor { t: a.t, p: a.p };
+        assert_eq!(
+            zone_touch(anchor(c.a), anchor(c.b), c.extend_right, &bar),
+            c.touch,
+            "{}",
+            c.name
+        );
     }
 }
 

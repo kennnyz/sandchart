@@ -5,8 +5,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use sandchart_indicators::{
-    Bar, DEFAULT_FUEL, Limits, Module, ParamValue, REPAINT_BARS, REPAINT_PREFIXES, RepaintAt,
-    RunError, Runtime, SeriesData, builtins, check_repaint, sample_bars,
+    Bar, DEFAULT_FUEL, Limits, MarkerShape, Module, ParamValue, REPAINT_BARS, REPAINT_PREFIXES,
+    RepaintAt, RunError, Runtime, SeriesData, builtins, check_repaint, sample_bars,
 };
 
 fn load_all(rt: &Runtime) -> Vec<(&'static str, Module)> {
@@ -147,6 +147,116 @@ fn macd_matches_reference() {
     );
 }
 
+/// Marker indexes of a series, with the text of each, and the shape check.
+fn markers(out: &sandchart_indicators::Output, id: &str) -> Vec<(usize, String)> {
+    match &out.series.iter().find(|s| s.id == id).unwrap().data {
+        SeriesData::Markers(m) => m
+            .iter()
+            .map(|m| {
+                assert_eq!(m.shape, MarkerShape::Up, "{id}: shape");
+                (m.index as usize, m.text.clone().unwrap())
+            })
+            .collect(),
+        SeriesData::Values(_) => panic!("{id} is values"),
+    }
+}
+
+/// The marker list the reference columns `pb`, `sw` and `both` describe.
+fn expected_setups(r: &Reference, suffix: &str) -> Vec<(usize, String)> {
+    let col = |n: &str| r.column(&format!("setups_{n}{suffix}"));
+    let (pb, sw, both) = (col("pb"), col("sw"), col("both"));
+    (0..r.bars.len())
+        .filter(|&i| pb[i] == 1.0 || sw[i] == 1.0)
+        .map(|i| {
+            let text = if both[i] == 1.0 {
+                "PB+SW"
+            } else if pb[i] == 1.0 {
+                "PB"
+            } else {
+                "SW"
+            };
+            (i, text.to_string())
+        })
+        .collect()
+}
+
+fn setups_params(
+    ema: i64,
+    lookback: i64,
+    pullback: bool,
+    sweep: bool,
+) -> Vec<(String, ParamValue)> {
+    vec![
+        ("ema".to_string(), ParamValue::Int(ema)),
+        ("lookback".to_string(), ParamValue::Int(lookback)),
+        ("pullback".to_string(), ParamValue::Boolean(pullback)),
+        ("sweep".to_string(), ParamValue::Boolean(sweep)),
+    ]
+}
+
+#[test]
+fn setups_matches_reference() {
+    let rt = runtime();
+    let r = Reference::load();
+    let m = builtin(&rt, "builtin.setups");
+    // Defaults: ema 50, lookback 20, both rules on.
+    let out = m.compute(&[], &r.bars).unwrap();
+    let want = expected_setups(&r, "");
+    assert!(!want.is_empty());
+    assert_eq!(markers(&out, "setups"), want);
+    // A second parameter set, where the pullback and the double bar occur.
+    let out = m
+        .compute(&setups_params(20, 5, true, true), &r.bars)
+        .unwrap();
+    let want = expected_setups(&r, "_20_5");
+    assert!(want.iter().any(|(_, t)| t == "PB"));
+    assert!(want.iter().any(|(_, t)| t == "PB+SW"));
+    assert!(want.iter().any(|(_, t)| t == "SW"));
+    assert_eq!(markers(&out, "setups"), want);
+}
+
+#[test]
+fn setups_flags_switch_a_rule_off() {
+    let rt = runtime();
+    let r = Reference::load();
+    let m = builtin(&rt, "builtin.setups");
+    let col = |n: &str| r.column(&format!("setups_{n}_20_5")).to_vec();
+    let at = |c: Vec<f64>| -> Vec<usize> { (0..c.len()).filter(|&i| c[i] == 1.0).collect() };
+    let run = |pullback, sweep| {
+        let out = m
+            .compute(&setups_params(20, 5, pullback, sweep), &r.bars)
+            .unwrap();
+        markers(&out, "setups")
+    };
+    let only_pb = run(true, false);
+    assert_eq!(
+        only_pb.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+        at(col("pb"))
+    );
+    assert!(only_pb.iter().all(|(_, t)| t == "PB"));
+    let only_sw = run(false, true);
+    assert_eq!(
+        only_sw.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+        at(col("sw"))
+    );
+    assert!(only_sw.iter().all(|(_, t)| t == "SW"));
+    assert!(run(false, false).is_empty());
+}
+
+#[test]
+fn setups_does_not_repaint() {
+    let rt = runtime();
+    let m = builtin(&rt, "builtin.setups");
+    let bars = sample_bars(REPAINT_BARS);
+    for params in [
+        setups_params(50, 20, true, true),
+        setups_params(20, 5, true, true),
+    ] {
+        let found = check_repaint(&m, &params, &bars, &REPAINT_PREFIXES).unwrap();
+        assert_eq!(found, None);
+    }
+}
+
 #[test]
 fn builtin_ids_and_versions() {
     let rt = runtime();
@@ -218,7 +328,7 @@ fn slack() -> f64 {
         .unwrap_or(1.0)
 }
 
-/// Best of five runs of all five built-ins with default params; only
+/// Best of five runs of all the built-ins with default params; only
 /// `compute` is timed.
 fn best_total(bars: &[Bar]) -> Duration {
     let rt = runtime();

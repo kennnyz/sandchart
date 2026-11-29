@@ -12,3 +12,14 @@ repository = "https://github.com/kennnyz/sandchart"
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
+
+# The compiler of indicator modules is built optimized in dev and test builds too: unoptimized it
+# is about seven times slower, and those builds compile every built-in at start-up (no cache).
+[profile.dev.package.cranelift-codegen]
+opt-level = 3
+
+[profile.dev.package.regalloc2]
+opt-level = 3
+
+[profile.dev.package.wasmtime-internal-cranelift]
+opt-level = 3

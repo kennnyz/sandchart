@@ -13,12 +13,14 @@ import {
   type TextResult,
 } from "./drawings/layer";
 import { cmdHeld, macContextClick } from "./drawings/keys";
-import type { ToolId } from "./drawings/registry";
+import type { Box, ToolId } from "./drawings/registry";
 import type { DrawingChange } from "./drawings/state";
 import { alignOffset, hasOwnPane, layoutPanes, overlayRange, paneRange, seriesValues, type IndicatorLayer } from "./indicators";
 import { draw, drawingTag, drawOverlay, plotSize, priceAxisWidth, RenderBuffers, type Crosshair, type FrameInput, type Series } from "./render";
 import { onPlus, paintPlus, plusX } from "./plus";
 import type { IndicatorFrame } from "./renderIndicators";
+import { recordPills } from "./drawings/label";
+import { AGENT_SLOT, MarksLayer, type ChartMarks, type MarksHover } from "./marks";
 import { drawingCut, ReplayLayer, snapStart, type Level, type ReplayMarks } from "./replay";
 import { autoscale, PriceScale, type PriceScaleMode } from "./scale";
 import { AXIS_FONT, PRICE_AXIS_WIDTH, type ChartTheme } from "./theme";
@@ -111,6 +113,8 @@ type Drag = {
   lastX: number;
   lastY: number;
   pick?: { x: number; y: number } | null;
+  /** Where a pan began: a release there (within PICK_SLOP) on a note marker picks that note. */
+  from?: { x: number; y: number };
 };
 
 /** A press that moves this far (CSS px) before release pans instead of picking a replay start. */
@@ -175,6 +179,11 @@ export class Chart {
   private drawingSelectionCb: ((count: number) => void) | null = null;
   /** A replay's trades and cut; its stop and take handles come before drawings for input. */
   private readonly replay = new ReplayLayer();
+  /** A replay's marks (the agent's drawings and notes): painted only, never input. */
+  private readonly marks = new MarksLayer();
+  private marksHoverCb: ((h: MarksHover | null) => void) | null = null;
+  private marksHoverKey = "";
+  private noteClickCb: ((time: number) => void) | null = null;
   private replayOn = false;
   private replayEditCb: ((stop: number, take: number) => void) | null = null;
   /** While a replay start is picked: called with the open time of the clicked bar. */
@@ -500,6 +509,9 @@ export class Chart {
 
   setDrawingsHidden(on: boolean): void {
     this.drawings.setHiddenAll(on);
+    // The agent's drawings too (its notes stay).
+    this.marks.setHidden(on);
+    this.invalidate();
   }
 
   /** Undo, redo, delete the selection, cancel, arm the ruler, or edit the text of the selection; false when there was nothing to do. */
@@ -566,6 +578,52 @@ export class Chart {
       return;
     }
     this.invalidate();
+  }
+
+  /** A replay's marks at the shown cut, or none; the base layer is painted again only when they change. */
+  setMarks(m: ChartMarks | null): void {
+    this.marks.set(m);
+    this.invalidate();
+  }
+
+  /** The HTML legend's box over the plot (CSS px): the marks are not drawn in it and their labels keep out of it. */
+  setMarksLegend(b: Box | null): void {
+    if (this.marks.setLegend(b)) this.invalidate();
+  }
+
+  /** Called with the time of the newest note of a marker clicked on the chart. */
+  onNoteClick(cb: ((time: number) => void) | null): void {
+    this.noteClickCb = cb;
+  }
+
+  /** Called with what of the marks is under the pointer (for a tooltip), and null when nothing is; display only. */
+  onMarksHover(cb: ((h: MarksHover | null) => void) | null): void {
+    this.marksHoverCb = cb;
+  }
+
+  private reportMarksHover(h: MarksHover | null): void {
+    // A drawing's tip follows the pointer along its line; a bar's notes tip stays on the marker.
+    const key =
+      h === null ? "" : h.kind === "notes" ? `n${h.x},${h.y},${h.notes.map((n) => n.time).join(",")}` : `d${h.id}@${Math.round(h.x)},${Math.round(h.y)}`;
+    if (key === this.marksHoverKey) return;
+    this.marksHoverKey = key;
+    this.marksHoverCb?.(h);
+  }
+
+  /** Puts the bar holding `t` in the middle of the plot (a note picked in the results). */
+  showTime(t: number): void {
+    const s = this.series;
+    if (s.count === 0) return;
+    let lo = 0;
+    let hi = s.count - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (s.time[mid]! <= t) lo = mid;
+      else hi = mid - 1;
+    }
+    const { plotW } = this.plot();
+    this.view = { barWidth: this.view.barWidth, rightIndex: lo + plotW / this.view.barWidth / 2 };
+    this.afterViewChange();
   }
 
   /** The stop or take of the open replay trade was dragged and dropped. */
@@ -637,6 +695,8 @@ export class Chart {
     this.lastFrame = null;
     this.needOlderCb = null;
     this.crosshairCb = null;
+    this.marksHoverCb = null;
+    this.noteClickCb = null;
     this.drawingCommitCb = null;
     this.drawingToolCb = null;
     this.drawingTextCb = null;
@@ -877,9 +937,31 @@ export class Chart {
     this.drawings.paintBase(this.ctx, coords, this.dpr, this.theme, (p, color) =>
       drawingTag(this.ctx, f, this.buffers, p, color),
     );
-    this.replay.paintBase(this.ctx, coords, this.dpr, this.theme);
+    this.marks.paintBase(this.ctx, coords, this.dpr, this.theme);
+    // The replay's labels (cut tag, trade labels) are recorded, so the marks' labels keep clear of them.
+    const taken: Box[] = [];
+    recordPills(taken);
+    try {
+      this.replay.paintBase(this.ctx, coords, this.dpr, this.theme);
+    } finally {
+      recordPills(null);
+    }
+    this.marks.paintLabels(this.ctx, coords, this.dpr, this.theme, taken);
+    const agentColor = this.theme.indicatorPalette[AGENT_SLOT] ?? this.theme.fg;
+    const agentPrices = this.marks.axisPrices();
+    for (const p of agentPrices) drawingTag(this.ctx, f, this.buffers, p, agentColor);
+    const dbgMarks = chartDebug();
+    if (dbgMarks) {
+      dbgMarks.agentAxisPrices = agentPrices;
+      dbgMarks.marksLegend = this.marks.legendBox();
+      dbgMarks.priceHeight = coords.priceH;
+    }
     for (const p of this.replay.axisPrices()) drawingTag(this.ctx, f, this.buffers, p, this.theme.muted);
     this.lastFrame = f;
+    // The marks under a still pointer may have changed with this frame (a step, a seek).
+    const mm = this.mouse;
+    const pw = this.plot();
+    this.reportMarksHover(mm && mm.x >= 0 && mm.x < pw.plotW && mm.y >= 0 && mm.y < pw.plotH ? this.marks.hoverAt(mm.x, mm.y) : null);
     const debug = chartDebug();
     if (debug) {
       debug.axisWidth = this.axisWidth;
@@ -910,6 +992,7 @@ export class Chart {
     }
     const dbg = chartDebug();
     if (dbg) dbg.crosshair = inPlot ? { x: ch.x, y: ch.y } : null;
+    this.reportMarksHover(inPlot && m ? this.marks.hoverAt(m.x, m.y) : null);
     const octx = this.octx;
     drawOverlay(f, octx, inPlot ? ch : null, this.buffers, () => {
       this.drawings.paintOverlay(octx, this.dpr, this.theme, (p, color) => drawingTag(octx, f, this.buffers, p, color));
@@ -984,7 +1067,7 @@ export class Chart {
       if (this.alertMoveCb) this.alertLevels.startDrag(alert);
     }
     const kind = level ? "replay" : onDrawing ? "drawing" : alert && this.alertMoveCb ? "alert" : onPriceAxis ? "price" : "pan";
-    this.drag = { kind, pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY };
+    this.drag = { kind, pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY, from: p };
     this.canvas.setPointerCapture(e.pointerId);
     if (kind === "pan") this.canvas.style.cursor = "grabbing";
     else this.updateCursor(p);
@@ -1079,7 +1162,7 @@ export class Chart {
 
   private readonly onPointerUp = (e: PointerEvent): void => {
     if (this.drag?.pointerId !== e.pointerId) return;
-    const { kind, pick } = this.drag;
+    const { kind, pick, from } = this.drag;
     this.drag = null;
     if (this.canvas.hasPointerCapture(e.pointerId)) this.canvas.releasePointerCapture(e.pointerId);
     const p = this.local(e);
@@ -1089,6 +1172,11 @@ export class Chart {
       this.updateCrosshair();
       const i = this.crosshairIndex;
       if (i !== null && p.y < this.plot().plotH) this.pickCb(this.series.time[i]!);
+    }
+    // A click (no drag) on a note marker: that note is picked (to show its moment); nothing selects.
+    if (kind === "pan" && from && this.noteClickCb && e.type !== "pointercancel" && Math.hypot(p.x - from.x, p.y - from.y) < PICK_SLOP) {
+      const h = this.marks.hoverAt(p.x, p.y);
+      if (h?.kind === "notes") this.noteClickCb(h.notes.at(-1)!.time);
     }
     if (kind === "replay") {
       // A cancelled pointer leaves the levels as they were.

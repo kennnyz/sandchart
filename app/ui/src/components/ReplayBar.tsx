@@ -5,21 +5,36 @@ import {
   ChevronsDown,
   ChevronsUp,
   CircleX,
+  Eye,
   FastForward,
   FolderOpen,
   MousePointerClick,
   Pause,
   Play,
+  History,
   Rewind,
   Save,
+  SkipForward,
+  StepBack,
   StepForward,
+  Unplug,
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ChangeEvent, type MouseEvent } from "react";
 import { TIMEFRAME_CODES } from "../backend/types";
 import { formatCrosshairTime, parseUtcDateTime } from "../chart/format";
-import { t } from "../i18n";
-import { baseChoices, MAX_REPLAY_FILE_MIB, REPLAY_KEYS, replayKeyAction, SPEEDS, type ReplayController } from "../state/replay";
+import { getLanguage, t } from "../i18n";
+import {
+  baseChoices,
+  FOLLOW_SPEEDS,
+  MAX_REPLAY_FILE_MIB,
+  REPLAY_KEYS,
+  replayKeyAction,
+  SPEEDS,
+  watchKeyAction,
+  type FollowSpeed,
+  type ReplayController,
+} from "../state/replay";
 import { Menu, type MenuItem } from "./Menu";
 import { fillTime } from "./ReplayStats";
 import { tfLabel } from "./TimeframePicker";
@@ -43,9 +58,29 @@ const keepFocus = (e: MouseEvent<HTMLDivElement>) => {
   if ((e.target as HTMLElement).closest("button")) e.preventDefault();
 };
 
-type MenuId = "select" | "speed" | "interval";
+type MenuId = "select" | "speed" | "interval" | "agents" | "followSpeed";
 
 const DAY = 86_400_000;
+
+/** "5 minutes ago", "now": how long ago `time` was, in the UI's language. */
+export function agoText(time: number, now: number): string {
+  const s = Math.round((time - now) / 1000);
+  const f = new Intl.RelativeTimeFormat(getLanguage(), { numeric: "auto" });
+  if (Math.abs(s) < 60) return f.format(s, "second");
+  if (Math.abs(s) < 3600) return f.format(Math.round(s / 60), "minute");
+  if (Math.abs(s) < 86_400) return f.format(Math.round(s / 3600), "hour");
+  return f.format(Math.round(s / 86_400), "day");
+}
+
+/**
+ * A control that may go off by its own press (a pause at the newest, a step onto the start): it
+ * stays focusable and says it is off (`aria-disabled`), so focus never drops to the page.
+ */
+function off(isOff: boolean, act: () => void): { "aria-disabled": boolean; onClick: () => void } {
+  return { "aria-disabled": isOff, onClick: () => (isOff ? undefined : act()) };
+}
+
+const followSpeedLabel = (s: FollowSpeed) => (s === null ? t("agent.live") : `${s}x`);
 
 /**
  * The replay controls, centred under the chart. While a start is picked: the hint, a date,
@@ -66,7 +101,20 @@ export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const action = replayKeyAction(e, r.phase);
+      // No replay key while a question, a dialog or a menu is open: the key is theirs.
+      if (r.confirming !== null || document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return;
+      // The watch bar's own keys; nothing else of the replay's keys works then.
+      if (r.phase === "on" && r.watching) {
+        const w = watchKeyAction(e);
+        if (!w) return;
+        e.preventDefault();
+        if (w === "play") void r.watchTogglePlay();
+        else if (w === "back") void r.watchStep(false);
+        else if (w === "forward") void r.watchStep(true);
+        else void r.watchToNewest();
+        return;
+      }
+      const action = replayKeyAction(e, r.phase, r.readOnly);
       if (!action) return;
       e.preventDefault();
       if (action === "step") void r.step(e.repeat);
@@ -112,7 +160,29 @@ export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
     return () => window.removeEventListener("keydown", onKey);
   }, [menuOpen]);
 
+  // The Watch button takes no focus, so focus may still be on the top bar's Replay button, where
+  // Space would end the replay: nothing keeps focus once a follow starts.
+  const followingId = r.following?.id;
+  useEffect(() => {
+    if (followingId === undefined) return;
+    const el = document.activeElement;
+    if (el instanceof HTMLElement && el.tagName === "BUTTON" && !el.closest(".replay-bar")) el.blur();
+  }, [followingId]);
+
   const picking = r.phase === "picking";
+  // Only while picking: the agent sessions are read again every few seconds and on focus, so one
+  // started after Replay was pressed is offered too.
+  useEffect(() => {
+    if (!picking) return;
+    const stop = r.pollAgentSessions();
+    const onFocus = () => r.readAgentSessions();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      stop();
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [picking, r]);
+
   useEffect(() => {
     if (!picking || !wantDate) return;
     setWantDate(false);
@@ -162,7 +232,7 @@ export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
         onClick={() => fileRef.current?.click()}
       >
         <FolderOpen size={14} />
-        {t("replay.open")}
+        <span className="replay-label">{t("replay.open")}</span>
       </button>
       <input
         ref={fileRef}
@@ -174,6 +244,55 @@ export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
         onChange={onFile}
       />
     </>
+  );
+
+  // Watch an agent's session: one goes at once, several open a list (pair, base, last update).
+  const sessions = r.agentSessions;
+  // Opening the list reads the sessions again, so their times are fresh.
+  const agentsMenu = menuButton("agents");
+  const agentsButton = {
+    ...agentsMenu,
+    onClick: (e: MouseEvent<HTMLButtonElement>) => {
+      if (menu?.id !== "agents") r.readAgentSessions();
+      agentsMenu.onClick(e);
+    },
+  };
+  const watchButton = sessions.length > 0 && (
+    <button
+      className="text-button with-icon"
+      data-testid="replay-watch"
+      title={t("agent.watch.title")}
+      {...(sessions.length > 1 ? agentsButton : { onClick: () => void r.follow(sessions[0]!.id) })}
+    >
+      <Eye size={14} />
+      <span className="replay-label">{t("agent.watch")}</span>
+      {sessions.length > 1 && <ChevronDown size={12} />}
+    </button>
+  );
+  const agentMenu = menu?.id === "agents" && sessions.length > 1 && (
+    <Menu
+      items={sessions.map((a) => ({
+        id: a.id,
+        label: t("agent.session", {
+          symbol: a.symbol,
+          base: tfLabel(a.base),
+          time: fillTime(a.cut),
+          ago: agoText(a.updatedAt, Date.now()),
+        }),
+        onSelect: () => {
+          closeMenu();
+          void r.follow(a.id);
+        },
+      }))}
+      label={t("agent.sessions")}
+      testId="replay-agents-menu"
+      x={menu.x}
+      y={menu.y}
+      width={window.innerWidth}
+      height={menu.y}
+      fixed
+      onClose={closeMenu}
+    />
   );
 
   if (picking) {
@@ -234,6 +353,7 @@ export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
           )}
           <div className="divider" />
           {openButton}
+          {watchButton}
         </div>
         <button
           className="icon-button replay-exit"
@@ -244,6 +364,7 @@ export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
         >
           <X size={16} />
         </button>
+        {agentMenu}
       </div>
     );
   }
@@ -341,6 +462,175 @@ export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
     </div>
   );
 
+  const following = r.following;
+  const review = r.review;
+  if (following || review) {
+    const st = r.status;
+    const paused = st?.paused ?? false;
+    const atStart = st?.atStart ?? true;
+    const atTarget = st?.atTarget ?? true;
+    const symbol = following?.symbol ?? review!.symbol;
+    const base = following?.base ?? review!.base;
+    const live = r.newestIsLive;
+    const newestLabel = live ? t("agent.goLive") : t("review.toEnd");
+    /** Playing: not paused, and not at the end of what can ever come. */
+    const playing = !paused && !(atTarget && !live);
+    const speedItems: MenuItem[] = [...FOLLOW_SPEEDS, null].map((s) => ({
+      id: s === null ? "live" : String(s),
+      label: followSpeedLabel(s),
+      icon: r.followSpeed === s ? Check : undefined,
+      checked: r.followSpeed === s,
+      title: s === null ? t("agent.live.title") : t("agent.speedValue", { n: s }),
+      onSelect: () => {
+        closeMenu();
+        void r.setFollowSpeed(s);
+      },
+    }));
+    const speedText = followSpeedLabel(r.followSpeed);
+    return (
+      <div
+        className="replay-bar"
+        role="toolbar"
+        aria-label={t("replay.controls")}
+        data-testid="replay-bar"
+        data-cut={v?.cut ?? ""}
+        data-following={following?.id ?? ""}
+        data-review={review ? (review.agent ? "agent" : "own") : ""}
+        data-paused={paused}
+        onMouseDown={keepFocus}
+      >
+        <div className="replay-controls">
+          <span className="replay-agent" data-testid="replay-agent" title={following ? t("agent.label.title") : t("review.label.title")}>
+            {following ? <Eye size={14} /> : <History size={14} />}
+            <span className="replay-label">{t(following ? "agent.label" : "review.label", { symbol, base: tfLabel(base) })}</span>
+            {/* In a narrow bar: the mode in one word (drawn by CSS, so the label's text stays one). */}
+            <span className="replay-short" data-short={t(following ? "agent.short" : "review.short")} />
+          </span>
+          <div className="divider" />
+          <button
+            className="icon-button"
+            data-testid="watch-back"
+            aria-label={t("review.back")}
+            title={titled(t("review.back"), "←")}
+            {...off(atStart, () => void r.watchStep(false))}
+          >
+            <StepBack size={16} />
+          </button>
+          <button
+            className="icon-button"
+            data-testid="watch-play"
+            aria-label={playing ? t("replay.pause") : t("replay.play")}
+            aria-pressed={playing}
+            title={titled(playing ? t("replay.pause") : t("replay.play"), KEYS.play)}
+            // At the newest there is nothing to play, unless an agent may still bring more.
+            {...off(atTarget && (paused || !live), () => void r.watchTogglePlay())}
+          >
+            {playing ? <Pause size={16} /> : <Play size={16} />}
+          </button>
+          <button
+            className="icon-button"
+            data-testid="watch-forward"
+            aria-label={t("review.forward")}
+            title={titled(t("review.forward"), "→")}
+            {...off(atTarget, () => void r.watchStep(true))}
+          >
+            <StepForward size={16} />
+          </button>
+          <button
+            className="text-button with-icon mono replay-follow-speed"
+            data-testid="replay-follow-speed"
+            {...menuButton("followSpeed")}
+            // Nothing is left to show at any speed once an ended session is shown to its end.
+            disabled={v?.atEnd ?? false}
+            aria-label={`${t("agent.speed")}: ${speedText}`}
+            title={r.followSpeed === null ? t("agent.live.title") : t("agent.speedValue", { n: r.followSpeed })}
+          >
+            {speedText}
+            <ChevronDown size={12} />
+          </button>
+          <span className="replay-time mono" data-testid="replay-time" data-time={v?.cut ?? ""} title={t("replay.time")}>
+            {v ? fillTime(v.cut) : ""}
+          </span>
+          {/* Its own width whatever it says, so the bar keeps its size as the lag changes. */}
+          <span
+            className="replay-behind mono"
+            data-testid="replay-behind"
+            data-behind={r.behind}
+            data-waiting={r.waiting}
+            data-paused={paused}
+            title={r.waiting ? t("agent.waiting.title") : paused ? t("review.paused.title") : t("agent.behind.title")}
+          >
+            {r.waiting
+              ? t("agent.waiting")
+              : [paused ? t("review.paused") : "", r.behind > 0 ? t(r.behind === 1 ? "agent.behind.one" : "agent.behind", { n: r.behind }) : ""]
+                  .filter(Boolean)
+                  .join(" ")}
+          </span>
+          <button
+            className="text-button with-icon"
+            data-testid="watch-newest"
+            title={titled(live ? t("review.live.title") : t("review.toEnd.title"), "End")}
+            {...off(atTarget && (!paused || !live), () => void r.watchToNewest())}
+          >
+            <SkipForward size={14} />
+            <span className="replay-label">{newestLabel}</span>
+          </button>
+          <div className="divider" />
+          <button className="text-button with-icon" data-testid="replay-save" title={t("replay.saveTitle")} onClick={() => void r.save()}>
+            <Save size={14} />
+            <span className="replay-label">{t("replay.save")}</span>
+          </button>
+          {following ? (
+            <button
+              className="text-button with-icon"
+              data-testid="replay-disconnect"
+              title={t("agent.disconnect.title")}
+              onClick={() => void r.disconnect()}
+            >
+              <Unplug size={14} />
+              <span className="replay-label">{t("agent.disconnect")}</span>
+            </button>
+          ) : (
+            !review!.agent && (
+              <button className="text-button with-icon" data-testid="review-close" title={t("review.close.title")} onClick={() => void r.closeReview()}>
+                <X size={14} />
+                <span className="replay-label">{t("review.close")}</span>
+              </button>
+            )
+          )}
+        </div>
+        {/* An agent's session left by Disconnect: only Save and Exit, never a step or a trade. */}
+        {review?.agent && (
+          <button
+            className="icon-button replay-exit"
+            data-testid="replay-exit"
+            aria-label={t("replay.exit")}
+            title={t("replay.exit")}
+            onClick={() => void r.requestExit()}
+          >
+            <X size={16} />
+          </button>
+        )}
+        {confirming && confirming !== "select" && confirming !== "stopWatching" && confirmBox}
+        {menu?.id === "followSpeed" && (
+          <Menu
+            key={menu.id}
+            items={speedItems}
+            label={t("agent.speed")}
+            testId="replay-follow-speed-menu"
+            x={menu.x}
+            y={menu.y}
+            width={window.innerWidth}
+            height={menu.y}
+            fixed
+            compact
+            onClose={closeMenu}
+          />
+        )}
+      </div>
+    );
+  }
+
   return (
     <div
       className="replay-bar"
@@ -360,7 +650,7 @@ export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
             title={t("replay.selectBar.title")}
           >
             <Rewind size={14} />
-            {t("replay.selectBar")}
+            <span className="replay-label">{t("replay.selectBar")}</span>
             <ChevronDown size={12} />
           </button>
           {confirming === "select" && confirmBox}
@@ -430,7 +720,7 @@ export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
           onClick={() => void r.buy()}
         >
           <ChevronsUp size={14} />
-          {t("replay.buy")}
+          <span className="replay-label">{t("replay.buy")}</span>
         </button>
         <button
           className="text-button with-icon"
@@ -440,7 +730,7 @@ export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
           onClick={() => void r.sell()}
         >
           <ChevronsDown size={14} />
-          {t("replay.sell")}
+          <span className="replay-label">{t("replay.sell")}</span>
         </button>
         <button
           className="text-button with-icon"
@@ -450,16 +740,30 @@ export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
           onClick={() => void r.closeTrade()}
         >
           <CircleX size={14} />
-          {t("replay.closeTrade")}
+          <span className="replay-label">{t("replay.closeTrade")}</span>
         </button>
         <div className="divider" />
         <button className="text-button with-icon" data-testid="replay-save" title={t("replay.saveTitle")} onClick={() => void r.save()}>
           <Save size={14} />
-          {t("replay.save")}
+          <span className="replay-label">{t("replay.save")}</span>
         </button>
         {openButton}
-        {/* A slot of its own width whatever it says, so the centred bar never shifts. */}
+        {/* A slot of its own width whatever it says, so the centred bar never shifts. A session that
+            can no longer move (a file at its end, a finished one) can be reviewed from its start. */}
         <span className="replay-status">
+          {r.reviewable && (
+            <button
+              className="text-button with-icon replay-review"
+              data-testid="replay-review"
+              aria-label={t("review.fromStart")}
+              title={t("review.fromStart.title")}
+              onClick={() => void r.reviewFromStart()}
+            >
+              <History size={16} />
+              {/* Only where the bar has room (see styles.css); the tooltip says it always. */}
+              <span className="replay-review-label">{t("review.fromStart")}</span>
+            </button>
+          )}
           {finished ? (
             <span className="replay-end" data-testid="replay-real-time" title={t("replay.realTime.title")}>
               {t("replay.realTime")}
@@ -486,7 +790,7 @@ export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
       >
         <X size={16} />
       </button>
-      {confirming && confirming !== "select" && confirmBox}
+      {confirming && confirming !== "select" && confirming !== "stopWatching" && confirmBox}
       {menu && items.length > 0 && (
         <Menu
           key={menu.id}

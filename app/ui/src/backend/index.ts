@@ -51,7 +51,9 @@ if (inTauri) void resetSubscriptions();
  * installed here) and `mockUpdateDelay` (ms until the first automatic check). The watchlist, the drawings and the alerts
  * are kept in localStorage (`sandchart.mock.drawings`, `sandchart.mock.alerts`), so a reload sees the same ones. Calls
  * are counted in `window.__sandchartMock` (`drawingWrites`: every drawing save or delete call; its `replayFile()` returns the text of the last replay save and
- * `emitLive(event)` pushes a live event into the open subscriptions, which also feeds the alerts), and the chart
+ * `emitLive(event)` pushes a live event into the open subscriptions, which also feeds the alerts; `agent.begin(opts)`, `step(n)`,
+ * `open(side, stop, take)`, `close()`, `end()`, `corrupt()`, `stale()`, `draw(shape, label?)`, `erase(id)`,
+ * `note(text)`, `indicatorOn(module, params?)` and `indicatorOff(id)` play an agent's replay session the app can follow), and the chart
  * reports draw times and axis layout into `window.__sandchartDebug` (see
  * chart/debug.ts). None of this exists inside Tauri.
  */
@@ -113,6 +115,13 @@ function browserMock(): Backend {
     drawingWrites: 0,
     replayFile: () => mock.replayFile(),
     emitLive: (e: LiveEvent) => mock.emitLive(e),
+    agent: mock.agent,
+    /** `agentSessions` calls answered so far. */
+    agentSessionReads: 0,
+    /** `replayState` calls made so far (a redraw asks it). */
+    replayReads: 0,
+    /** `replayStep`, `replayCommand` and `replaySetBase` calls made so far. */
+    replayWrites: 0,
   };
   (window as unknown as { __sandchartMock: typeof stats }).__sandchartMock = stats;
   return {
@@ -120,6 +129,27 @@ function browserMock(): Backend {
     getCandles(...args) {
       stats.getCandles++;
       return mock.getCandles(...args);
+    },
+    replayState(...args) {
+      stats.replayReads++;
+      return mock.replayState(...args);
+    },
+    replayStep(n) {
+      stats.replayWrites++;
+      return mock.replayStep(n);
+    },
+    replayCommand(c) {
+      stats.replayWrites++;
+      return mock.replayCommand(c);
+    },
+    replaySetBase(b) {
+      stats.replayWrites++;
+      return mock.replaySetBase(b);
+    },
+    async agentSessions() {
+      const all = await mock.agentSessions();
+      stats.agentSessionReads++;
+      return all;
     },
     checkUpdate() {
       stats.checkUpdate++;

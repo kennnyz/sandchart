@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::decimal::JS_SAFE_MAX;
 use crate::drawing::{Anchor, DrawingBody, MAX_ID_BYTES, rescale_ticks, validate_id};
-use crate::model::InstrumentId;
+use crate::model::{Candle, InstrumentId};
 
 /// What an alert watches. JSON is `{ "kind": "price", "price": 100 }` or
 /// `{ "kind": "drawing", "drawingId": "d1" }`, the same in the store and over IPC.
@@ -181,6 +181,33 @@ impl Level {
             .ok()
             .filter(|p| p.unsigned_abs() <= JS_SAFE_MAX.unsigned_abs())
     }
+}
+
+/// Whether the price of `bar` reaches `level` in a replay (a step's touch condition): the
+/// level at the bar's open time lies inside the bar's range, or strictly between
+/// `prev_close`, the close before, and the bar's open (it gapped over the level). As for
+/// [`fires`], the close before must be on one side of the level: a bar after one that
+/// closed exactly on it touches only when its own range reaches it. No level then, no
+/// touch.
+pub fn touches(level: &Level, bar: &Candle, prev_close: Option<i64>) -> bool {
+    let Some(l) = level.at(bar.open_time) else {
+        return false;
+    };
+    (bar.low..=bar.high).contains(&l)
+        || prev_close.is_some_and(|c| c.min(bar.open) < l && l < c.max(bar.open))
+}
+
+/// The price at which `bar` touches the zone (a rectangle) between anchors `a` and `b` in a
+/// replay, `None` when it does not: the bar opens inside the zone's time span (from the
+/// earlier anchor's time to the later one's, or on without end when it extends right) and
+/// its low-to-high range meets the zone's price range. A gap over the zone does not count.
+/// The price is the zone's price nearest the bar's open: the open itself inside the zone,
+/// else the edge the bar came to.
+pub fn zone_touch(a: Anchor, b: Anchor, extend_right: bool, bar: &Candle) -> Option<i64> {
+    let (from, to) = (a.t.min(b.t), a.t.max(b.t));
+    let (lo, hi) = (a.p.min(b.p), a.p.max(b.p));
+    let within = bar.open_time >= from && (extend_right || bar.open_time <= to);
+    (within && bar.low <= hi && bar.high >= lo).then(|| bar.open.clamp(lo, hi))
 }
 
 /// Whether an alert of `direction` on `level` fires between the consecutive updates `prev`

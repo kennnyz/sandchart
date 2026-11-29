@@ -6,7 +6,10 @@
 //! * [`Engine::drawings`] and [`Engine::save_drawing`] keep the chart drawings.
 //! * [`Engine::replay_start`] and the other `replay_*` methods run one replay session.
 //! * [`Engine::set_alert`] and [`Engine::run_alerts`] keep price and line alerts.
+//! * [`Engine::agent_publish`] writes an agent's session; [`Engine::replay_follow`] and
+//!   [`Engine::run_follow`] show one written by another process.
 
+mod agent;
 mod alerts;
 mod chart;
 mod csv_import;
@@ -25,17 +28,22 @@ use sandchart_indicators::{Limits, Runtime};
 use sandchart_store::{Store, StoreError};
 use tokio::sync::watch;
 
+pub use agent::{FOLLOW_CHECK, FOLLOW_NOTE_DWELL, FOLLOW_STALE, FollowEvent};
 pub use alerts::{AlertEvent, MAX_LIVE_STREAMS};
 pub use chart::ChartPage;
 pub use indicators::{
     Computed, FailedIndicator, IndicatorInfo, IndicatorList, IndicatorStats, Inspection, Instance,
-    InstanceResult, MAX_INDICATOR_BARS,
+    InstanceResult, MAX_INDICATOR_BARS, host_params,
 };
 pub use live::{ConnectionState, LiveEvent, LiveHandle};
-pub use replay::{REPLAY_CONTEXT, ReplayState};
+pub use replay::{
+    Candidate, FollowStatus, MAX_STEP_UNTIL, Mark, REPLAY_CONTEXT, ReplayState, StepOutcome,
+    Stopped, Until,
+};
+pub use sandchart_store::AgentSessionRow;
 
 /// Candles per provider request and per chart page.
-pub(crate) const PAGE: u16 = 1000;
+pub const PAGE: u16 = 1000;
 
 /// Binance `ticker/24hr` accepts at most this many symbols per call.
 const QUOTES_CHUNK: usize = 100;
@@ -111,6 +119,14 @@ pub struct Engine {
     /// may be one that was still forming when it was stored, so a load of the newest page
     /// always asks the provider (one request).
     refresh_newest: bool,
+    /// The last `updated_at` written per agent session id, so the next is strictly greater.
+    /// Held across a whole publish, so writes of one id happen in the order of their snapshots.
+    agent_updates: tokio::sync::Mutex<HashMap<String, i64>>,
+    /// The loop that follows an agent's session ([`Engine::run_follow`]).
+    follow: agent::FollowHub,
+    /// Held by a test to stop [`Engine::replay_mark`] between its module check and its append.
+    #[cfg(test)]
+    pub(crate) mark_gate: tokio::sync::RwLock<()>,
 }
 
 /// Locks the store; a poisoned lock is safe to reuse because every store write is a transaction.
@@ -229,9 +245,20 @@ impl Engine {
         cache_dir: Option<&Path>,
         providers: Vec<Arc<dyn Provider>>,
     ) -> Result<Engine, EngineError> {
+        Self::open_secondary_with_clock(data_dir, cache_dir, providers, Arc::new(system_now_ms))
+    }
+
+    /// Like [`Engine::open_secondary`] with an explicit clock (milliseconds since the Unix
+    /// epoch), so tests of a second process agree on "now".
+    pub fn open_secondary_with_clock(
+        data_dir: &Path,
+        cache_dir: Option<&Path>,
+        providers: Vec<Arc<dyn Provider>>,
+        clock: Clock,
+    ) -> Result<Engine, EngineError> {
         let runtime = Runtime::new(Limits::default(), cache_dir.map(Path::to_path_buf))
             .map_err(|e| format!("the indicator runtime could not start: {e}"));
-        Self::open_with_runtime(data_dir, providers, Arc::new(system_now_ms), runtime, false)
+        Self::open_with_runtime(data_dir, providers, clock, runtime, false)
     }
 
     /// Opens the engine with an indicator runtime that may have failed to start: then
@@ -273,6 +300,10 @@ impl Engine {
             clock,
             indicators,
             refresh_newest: !housekeeping,
+            agent_updates: tokio::sync::Mutex::default(),
+            #[cfg(test)]
+            mark_gate: tokio::sync::RwLock::default(),
+            follow: agent::FollowHub::default(),
         })
     }
 
@@ -280,7 +311,8 @@ impl Engine {
         self.providers.get(source).cloned()
     }
 
-    pub(crate) fn now_ms(&self) -> i64 {
+    /// The engine's clock: milliseconds since the Unix epoch.
+    pub fn now_ms(&self) -> i64 {
         (self.clock)()
     }
 

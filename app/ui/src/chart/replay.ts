@@ -20,6 +20,8 @@ export interface ReplayMarks {
   label: string;
   /** The replay caught up with real time: the chart shows live data again. */
   caughtUp?: boolean;
+  /** The replay follows an agent: its stop and take are drawn without handles to drag. */
+  readOnly?: boolean;
 }
 
 /** Where drawings stop showing: the cut while a replay holds data back, none once it caught up (or without one). */
@@ -129,7 +131,7 @@ export class ReplayLayer {
   handleAt(x: number, y: number): Level | null {
     const t = this.open();
     const c = this.coords;
-    if (!t || !c) return null;
+    if (!t || !c || this.marks?.readOnly) return null;
     const b = this.body(t, c);
     const mid = (c.x(b.entry.t) + c.x(b.endT)) / 2;
     if (Math.hypot(x - mid, y - c.y(b.stop)) <= HANDLE_HIT) return "stop";
@@ -215,7 +217,7 @@ export class ReplayLayer {
 
     for (const t of m.trades) if (t.reason !== "open" && this.paintClosed(ctx, t, c, th) && debug) debug.replayClosed++;
     const open = this.open();
-    if (open) this.paintOpen(ctx, open, c, dpr, th);
+    if (open) this.paintOpen(ctx, open, c, dpr, th, !m.readOnly);
     // Left open at real time: its zone and R as it stood there, without handles to drag.
     const unfinished = m.trades.find((t) => t.reason === "unfinished");
     if (unfinished) this.paintOpen(ctx, unfinished, c, dpr, th, false);

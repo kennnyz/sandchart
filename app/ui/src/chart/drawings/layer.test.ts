@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Drawing, DrawingBody } from "../../backend/types";
 import { PriceScale } from "../scale";
+import { countingArray } from "./testReads";
 import { dark } from "../theme";
 import type { Viewport } from "../viewport";
 import { Coords } from "./geometry";
@@ -566,27 +567,27 @@ describe("⌘ snapping and handles", () => {
   });
 });
 
+
 describe("many selected drawings", () => {
   it("hit-tests 2000 selected drawings in about linear time", () => {
-    /** Time of 200 pointer moves over `n` selected drawings: each move checks every drawing's selection twice. */
-    const moves = (n: number) => {
-      const l = layer();
-      const list = Array.from({ length: n }, (_, i) => drawing({ kind: "hline", p: 1_000 + i * 4 }));
-      l.setDrawings(list);
-      l.state.setSelection(list.map((d) => d.id));
-      l.paintBase(ctx, coords(), 1, dark, () => {});
-      const t0 = performance.now();
-      for (let i = 0; i < 200; i++) l.pointerMove(5 + (i % 100), 5, false);
-      const ms = performance.now() - t0;
-      expect(l.state.selection).toHaveLength(n);
-      return ms;
-    };
-    moves(500); // warm up the JIT
-    const small = moves(500);
-    const big = moves(2000);
-    // Four times the drawings: about four times the time. A scan of the selection per drawing
-    // would take sixteen times as long (seconds here); the floor keeps tiny timings from flaking.
-    expect(big).toBeLessThan(Math.max(8 * small, 150));
+    const n = 2000;
+    const moves = 200;
+    const l = layer();
+    const list = Array.from({ length: n }, (_, i) => drawing({ kind: "hline", p: 1_000 + i * 4 }));
+    l.setDrawings(list);
+    l.state.setSelection(list.map((d) => d.id));
+    l.paintBase(ctx, coords(), 1, dark, () => {});
+    // Every read of the drawings or the selection is counted, in any kind of loop.
+    const count = { reads: 0 };
+    l.state.drawings = countingArray(l.state.drawings, count);
+    const st = l.state as unknown as { picked: readonly string[] };
+    st.picked = countingArray(st.picked, count);
+    for (let i = 0; i < moves; i++) l.pointerMove(5 + (i % 100), 5, false);
+    expect(l.state.selection).toHaveLength(n);
+    // A few passes over the drawings per move; a scan of the selection per drawing would read
+    // n * n per move (4 million).
+    expect(count.reads).toBeLessThanOrEqual(moves * 4 * n);
+    expect(count.reads).toBeGreaterThan(0);
   });
 });
 

@@ -1,9 +1,11 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMockBackend } from "../backend/mock";
 import type { CandleColumns, LiveEvent, ReplayCommand, ReplayState, TimeframeCode } from "../backend/types";
 import { TIMEFRAME_CODES } from "../backend/types";
 import {
+  AGENT_SESSIONS_EVERY_MS,
   baseChoices,
+  watchKeyAction,
   clampLevel,
   defaultLevels,
   RESULTS_COLLAPSED_KEY,
@@ -11,6 +13,7 @@ import {
   replayFileProblem,
   replayKeyAction,
   validLevels,
+  type FollowSpeed,
   type KeyValue,
   type ReplayKey,
 } from "./replay";
@@ -907,7 +910,7 @@ describe("refused replay files", () => {
   it("sorts the engine's words into what the user is told", () => {
     expect(replayFileProblem("not a replay file: expected value at line 1 column 1")).toBe("notFile");
     expect(replayFileProblem("not a replay file: missing field `version`")).toBe("notFile");
-    expect(replayFileProblem("replay file version 3 is not supported (this app reads versions 1 and 2)")).toBe("version");
+    expect(replayFileProblem("replay file version 4 is not supported (this app reads versions 1 to 3)")).toBe("version");
     expect(replayFileProblem("the replay file is 40 MiB; the limit is 32 MiB")).toBe("tooLarge");
     expect(replayFileProblem("the candles do not match the file's sha256")).toBe("damaged");
     expect(replayFileProblem("command 2: no open trade to close")).toBe("damaged");
@@ -925,5 +928,779 @@ describe("refused replay files", () => {
     expect(c.fileError).toBeNull();
     await c.open(new TextEncoder().encode('{"version": 9}'));
     expect(c.fileError?.kind).toBe("version");
+  });
+});
+
+describe("watching an agent's session", () => {
+  /** A controller following a mock agent session that started 300 bars before the newest one. */
+  async function following(candles = 2000) {
+    const s = await setup(candles);
+    /** While set, events are lost on the way, as on a lagged receiver. */
+    const lost = { on: false };
+    const stop = s.backend.onAgentSession((e) => lost.on || s.c.agentEvent(e));
+    const switched: string[] = [];
+    s.c.onSwitch((to, tf) => switched.push(`${to.symbol} ${tf}`));
+    const agentId = s.backend.agent.begin({ back: 300 });
+    s.c.pick();
+    await vi.waitFor(() => expect(s.c.agentSessions.map((a) => a.id)).toEqual([agentId]));
+    await s.c.follow(agentId);
+    return { ...s, agentId, stop, switched, lost };
+  }
+
+  /** Waits until the controller has drawn the agent's cut; a follow plays it at 5 bars a second. */
+  async function settled(c: ReplayController, cut: () => number) {
+    await vi.waitFor(() => expect(c.view!.cut).toBe(cut()), { timeout: 3000 });
+  }
+
+  it("lists only the active sessions, read when picking begins", async () => {
+    const { backend, c } = await setup();
+    backend.agent.begin({ id: "old" });
+    backend.agent.end();
+    backend.agent.begin({ id: "new", symbol: "ETHUSDT" });
+    const list = vi.spyOn(backend, "agentSessions");
+    expect(c.agentSessions).toEqual([]);
+    c.pick();
+    await vi.waitFor(() => expect(c.agentSessions.map((a) => a.id)).toEqual(["new"]));
+    expect(c.agentSessions[0]).toMatchObject({ symbol: "ETHUSDT", base: "1h", active: true });
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it("follows the agent's pair at its cut, with the label's pair and base", async () => {
+    const { c, feed, agentId, switched } = await following();
+    expect(switched).toEqual(["BTCUSDT 1h"]);
+    expect(c.phase).toBe("on");
+    expect(c.following).toEqual({ id: agentId, symbol: "BTCUSDT", base: "1h" });
+    // A follow plays the agent's moves at 5 bars a second, not as jumps.
+    expect(c.followSpeed).toBe(5);
+    expect(c.agentStatus).toBeNull();
+    expect(feed.shows).toBe(1);
+    expect(c.readOnly).toBe(true);
+  });
+
+  it("follow_is_read_only", async () => {
+    const { c, backend } = await following();
+    const calls = [
+      vi.spyOn(backend, "replayStep"),
+      vi.spyOn(backend, "replayCommand"),
+      vi.spyOn(backend, "replaySetBase"),
+    ];
+    const cut = c.view!.cut;
+    c.play();
+    expect(c.playing).toBe(false);
+    await Promise.all([c.step(), c.jumpToEnd(), c.buy(), c.sell(), c.closeTrade(), c.edit(1, 2), c.setBase("4h"), c.selectBar()]);
+    for (const call of calls) expect(call).not.toHaveBeenCalled();
+    expect(c.phase).toBe("on");
+    expect(c.view!.cut).toBe(cut);
+    expect(c.error).toBeNull();
+    // The trade and step keys do nothing while following.
+    for (const k of [key("ArrowRight"), key("Space"), key("KeyB", { shiftKey: true }), key("KeyS", { shiftKey: true }), key("KeyC", { shiftKey: true })]) {
+      expect(replayKeyAction(k, "on", true)).toBeNull();
+      expect(replayKeyAction(k, "on")).not.toBeNull();
+    }
+  });
+
+  it("changed_redraws_from_replay_state", async () => {
+    const { c, backend, shown, feed } = await following();
+    const state = vi.spyOn(backend, "replayState");
+    const before = shown.length;
+    const cursor = c.view!.current + 1;
+    backend.agent.step(5);
+    await vi.waitFor(() => expect(shown).toHaveLength(before + 5));
+    // Only the bars after the ones shown, as after a manual step; no new show.
+    expect(state).toHaveBeenCalledWith("1h", cursor, 0);
+    expect(feed.shows).toBe(1);
+    const cut = (await backend.agentSessions())[0]!.cut;
+    expect(c.view!.cut).toBe(cut);
+
+    // The agent's long is drawn from the engine's trades, then closed: the results count it.
+    const close = c.view!.close;
+    backend.agent.open("long", close - 100, close + 1_000_000);
+    await vi.waitFor(() => expect(c.view!.open).not.toBeNull());
+    expect(c.view!.open).toMatchObject({ side: "long", entryPrice: close, reason: "open" });
+    backend.agent.step(2);
+    backend.agent.close();
+    await vi.waitFor(() => expect(c.view!.stats.count).toBe(1));
+    expect(c.view!.open).toBeNull();
+    expect(c.view!.trades).toHaveLength(1);
+  });
+
+  it("speed_picker_calls_replay_follow_speed", async () => {
+    vi.useFakeTimers();
+    const { c, backend, shown } = await following();
+    const speed = vi.spyOn(backend, "replayFollowSpeed");
+    await c.setFollowSpeed(5);
+    expect(speed).toHaveBeenLastCalledWith(5);
+    expect(c.followSpeed).toBe(5);
+    // Five bars a second: the engine (here the mock) paces, the UI only redraws.
+    const before = shown.length;
+    backend.agent.step(10);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(shown.length).toBe(before + 1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(shown.length).toBe(before + 6);
+    // Live jumps to the agent's cut.
+    await c.setFollowSpeed(null);
+    expect(speed).toHaveBeenLastCalledWith(null);
+    expect(c.followSpeed).toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(shown.length).toBe(before + 10);
+    // Nothing is sent without a watched or reviewed session.
+    await c.disconnect();
+    await c.requestExit();
+    speed.mockClear();
+    await c.setFollowSpeed(2);
+    expect(speed).not.toHaveBeenCalled();
+  });
+
+  it("failed_keeps_the_last_state", async () => {
+    const { c, backend } = await following();
+    backend.agent.step(3);
+    const cut = (await backend.agentSessions())[0]!.cut;
+    await settled(c, () => cut);
+    const view = c.view;
+    backend.agent.corrupt();
+    expect(c.agentStatus).toEqual({ kind: "failed", message: "cannot show the agent's session: its candles differ from this cache" });
+    expect(c.view).toBe(view);
+    expect(c.view!.cut).toBe(cut);
+    // The next good row clears it.
+    backend.agent.step(1);
+    await vi.waitFor(() => expect(c.view!.cut).toBeGreaterThan(cut));
+    expect(c.agentStatus).toBeNull();
+  });
+
+  it("says when the agent ended or went quiet; a change clears only the quiet", async () => {
+    const { c, backend } = await following();
+    backend.agent.stale();
+    expect(c.agentStatus).toEqual({ kind: "stale" });
+    backend.agent.step(1);
+    await vi.waitFor(() => expect(c.agentStatus).toBeNull());
+    backend.agent.end();
+    expect(c.agentStatus).toEqual({ kind: "ended" });
+    await vi.waitFor(() => expect(c.view!.atEnd).toBe(true));
+    expect(c.agentStatus).toEqual({ kind: "ended" });
+    expect(c.phase).toBe("on");
+  });
+
+  it("a timeframe below the base is refused without asking the engine, and the next agent event clears it", async () => {
+    const { c, backend } = await following();
+    const switched: string[] = [];
+    c.onSwitch((_, tf) => switched.push(tf));
+    await c.setTimeframe("4h");
+    expect(c.view!.tf).toBe("4h");
+    const rebase = vi.spyOn(backend, "replaySetBase");
+    const state = vi.spyOn(backend, "replayState");
+    await c.setTimeframe("15m");
+    expect(rebase).not.toHaveBeenCalled();
+    expect(state).not.toHaveBeenCalled();
+    expect(c.notice).toEqual({ kind: "lowerTf", base: "1h", review: false });
+    expect(c.error).toBeNull();
+    expect(switched).toEqual(["4h"]);
+    // The chart going back to 4h keeps the message.
+    await c.setTimeframe("4h");
+    expect(c.notice).not.toBeNull();
+    expect(c.view!.tf).toBe("4h");
+    backend.agent.step(1);
+    expect(c.notice).toBeNull();
+  });
+
+  it("an agent event replaces a replay error, and disconnect clears the notice", async () => {
+    const { c, backend } = await following();
+    vi.spyOn(backend, "replaySave").mockRejectedValueOnce({ code: "other", message: "disk full" });
+    await c.save();
+    expect(c.error).toBe("disk full");
+    backend.agent.stale();
+    expect(c.error).toBeNull();
+    expect(c.agentStatus).toEqual({ kind: "stale" });
+    await c.setTimeframe("15m");
+    expect(c.notice).not.toBeNull();
+    await c.disconnect();
+    expect(c.notice).toBeNull();
+  });
+
+  it("asks before a pair switch or the Replay button stops watching; cancel keeps watching", async () => {
+    const { c } = await following();
+    let switched = 0;
+    c.requestSwitch(() => switched++);
+    expect(c.confirming).toBe("stopWatching");
+    expect(switched).toBe(0);
+    c.cancelConfirm();
+    expect(c.confirming).toBeNull();
+    expect(c.following).not.toBeNull();
+    c.requestSwitch(() => switched++);
+    await c.confirm();
+    expect(switched).toBe(1);
+
+    await c.requestExit();
+    expect(c.confirming).toBe("stopWatching");
+    expect(c.phase).toBe("on");
+    await c.confirm();
+    expect(c.phase).toBe("off");
+    expect(c.following).toBeNull();
+  });
+
+  it("knows from the engine how many bars it is behind the agent", async () => {
+    vi.useFakeTimers();
+    const { c, backend } = await following();
+    expect(c.behind).toBe(0);
+    await c.setFollowSpeed(1);
+    backend.agent.step(5);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(c.behind).toBe(4);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(c.behind).toBe(2);
+    await c.setFollowSpeed(null);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(c.behind).toBe(0);
+  });
+
+  it("reads the sessions again every 5 s only while picking, and a read keeps the list until it answers", async () => {
+    vi.useFakeTimers();
+    const { c, backend } = await setup();
+    const list = vi.spyOn(backend, "agentSessions");
+    expect(c.pollAgentSessions()).toBeTypeOf("function");
+    expect(vi.getTimerCount()).toBe(0);
+    c.pick();
+    c.pollAgentSessions();
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(c.agentSessions).toEqual([]);
+    // An agent starts after Replay was pressed: the next read offers it.
+    backend.agent.begin({ id: "late" });
+    await vi.advanceTimersByTimeAsync(AGENT_SESSIONS_EVERY_MS);
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(c.agentSessions.map((a) => a.id)).toEqual(["late"]);
+    // A refresh (the list opening) keeps the rows shown until its answer.
+    c.readAgentSessions();
+    expect(c.agentSessions.map((a) => a.id)).toEqual(["late"]);
+    // Picking ends: the timer goes with it.
+    c.cancelPick();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(3 * AGENT_SESSIONS_EVERY_MS);
+    expect(list).toHaveBeenCalledTimes(3);
+    // The returned stop clears it too.
+    c.pick();
+    const stop = c.pollAgentSessions();
+    expect(vi.getTimerCount()).toBe(1);
+    stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("an ended session shown to its end is at its end, and its status stays", async () => {
+    const { c, backend } = await following();
+    backend.agent.step(2);
+    backend.agent.end();
+    await vi.waitFor(() => expect(c.view!.atEnd).toBe(true));
+    expect(c.agentStatus).toEqual({ kind: "ended" });
+    expect(c.behind).toBe(0);
+  });
+
+  it("disconnect leaves the agent's session in review at its last cut: never stepped or traded, saved and exited", async () => {
+    const { c, backend, feed } = await following();
+    backend.agent.step(2);
+    const cut = (await backend.agentSessions())[0]!.cut;
+    await settled(c, () => cut);
+    const unfollow = vi.spyOn(backend, "replayUnfollow");
+    await c.disconnect();
+    expect(unfollow).toHaveBeenCalledTimes(1);
+    expect(c.following).toBeNull();
+    expect(c.review).toEqual({ symbol: "BTCUSDT", base: "1h", agent: true, unsaved: false });
+    expect(c.readOnly).toBe(true);
+    expect(c.status).toMatchObject({ paused: true, reviewing: true, atTarget: true, behind: 0 });
+    expect(c.phase).toBe("on");
+    expect(c.view!.cut).toBe(cut);
+    // The agent's later steps no longer reach it, and nothing here steps or trades it.
+    const calls = [vi.spyOn(backend, "replayStep"), vi.spyOn(backend, "replayCommand")];
+    backend.agent.step(3);
+    await c.step();
+    await c.buy();
+    for (const call of calls) expect(call).not.toHaveBeenCalled();
+    expect(c.view!.cut).toBe(cut);
+    // "Close review" is not for an agent's session.
+    await c.closeReview();
+    expect(unfollow).toHaveBeenCalledTimes(1);
+    await c.save();
+    expect(backend.replayFile()).not.toBeNull();
+    await c.requestExit();
+    expect(c.phase).toBe("off");
+    expect(feed.reloads).toBe(1);
+  });
+
+  it("an event sent before the follow was set up still ends in the newest state", async () => {
+    const { backend, c } = await setup();
+    backend.onAgentSession((e) => c.agentEvent(e));
+    const id = backend.agent.begin({ back: 300 });
+    const real = backend.replayFollow.bind(backend);
+    vi.spyOn(backend, "replayFollow").mockImplementation(async (...args) => {
+      const st = await real(...args);
+      // The agent moves while the answer is on its way: its `changed` reaches no follower yet.
+      backend.agent.step(4);
+      return st;
+    });
+    c.pick();
+    await c.follow(id);
+    const cut = (await backend.agentSessions())[0]!.cut;
+    await settled(c, () => cut);
+  });
+
+  it("ended and stale catch up with a change missed before them", async () => {
+    const { c, backend, lost } = await following();
+    // A `changed` lost on the way: the agent moved, the controller heard nothing.
+    lost.on = true;
+    backend.agent.step(2);
+    lost.on = false;
+    const cut = (await backend.agentSessions())[0]!.cut;
+    expect(c.view!.cut).toBeLessThan(cut);
+    backend.agent.stale();
+    await settled(c, () => cut);
+    // Sent once the shown cut has caught up, so no paced move clears it.
+    await vi.waitFor(() => expect(c.agentStatus).toEqual({ kind: "stale" }));
+    expect(c.view!.cut).toBe(cut);
+  });
+
+  it("a failed event without a message keeps an empty message for the banner's own words", async () => {
+    const { c } = await following();
+    c.agentEvent({ kind: "failed" });
+    expect(c.agentStatus).toEqual({ kind: "failed", message: "" });
+  });
+
+  it("a refused follow stays picking with the engine's message", async () => {
+    const { c, backend } = await setup();
+    const id = backend.agent.begin();
+    backend.agent.corrupt();
+    c.pick();
+    await c.follow(id);
+    expect(c.phase).toBe("picking");
+    expect(c.following).toBeNull();
+    expect(c.error).toBe("cannot show the agent's session: its candles differ from this cache");
+  });
+});
+
+describe("a replay's marks", () => {
+  async function watching() {
+    const backend = createMockBackend({ candles: 2000 });
+    const c = new ReplayController(backend, () => undefined);
+    backend.onAgentSession((e) => c.agentEvent(e));
+    const id = backend.agent.begin({ back: 300 });
+    c.pick();
+    await c.follow(id);
+    await c.setFollowSpeed(null);
+    return { backend, c };
+  }
+
+  it("reads the marks only when their version changed, and derives the note line from them", async () => {
+    const { backend, c } = await watching();
+    const read = vi.spyOn(backend, "replayMarks");
+    expect(c.marks).toEqual({ drawings: [], notes: [], indicators: [] });
+    expect(c.noteLine).toBeNull();
+    backend.agent.step(3);
+    await vi.waitFor(() => expect(c.behind).toBe(0));
+    await vi.waitFor(() => expect(c.view!.current).toBeGreaterThan(0));
+    expect(read).not.toHaveBeenCalled();
+    backend.agent.draw({ shape: "level", p: 10_000 }, "support");
+    await vi.waitFor(() => expect(c.marks?.drawings.map((d) => d.id)).toEqual(["d1"]));
+    expect(read).toHaveBeenCalledTimes(1);
+    backend.agent.note("first");
+    backend.agent.step(2);
+    backend.agent.note("second, newer");
+    await vi.waitFor(() => expect(c.noteLine?.text).toBe("second, newer"));
+    expect(c.noteLine!.time).toBe(c.view!.cut);
+    const reads = read.mock.calls.length;
+    backend.agent.step(1);
+    await vi.waitFor(() => expect(c.view!.cut).toBe(c.noteLine!.time + 3_600_000));
+    expect(read.mock.calls.length).toBe(reads);
+    expect(c.noteLine!.text).toBe("second, newer");
+  });
+
+  it("switches the results between trades and notes only when there are notes", async () => {
+    const { backend, c } = await watching();
+    c.setResultsTab("notes");
+    expect(c.shownTab).toBe("trades");
+    backend.agent.note("why I wait");
+    await vi.waitFor(() => expect(c.marks?.notes).toHaveLength(1));
+    c.setResultsTab("trades");
+    expect(c.shownTab).toBe("trades");
+    c.setResultsTab("notes");
+    expect(c.shownTab).toBe("notes");
+    await c.disconnect();
+    await c.requestExit();
+    expect(c.marks).toBeNull();
+    expect(c.resultsTab).toBeNull();
+    expect(c.shownTab).toBe("trades");
+  });
+
+  it("says it is waiting for the agent only when it shows everything and the agent goes on", async () => {
+    vi.useFakeTimers();
+    const { backend, c } = await watching();
+    expect(c.waiting).toBe(true);
+    await c.setFollowSpeed(1);
+    backend.agent.step(5);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(c.behind).toBeGreaterThan(0);
+    expect(c.waiting).toBe(false);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(c.behind).toBe(0);
+    expect(c.waiting).toBe(true);
+    backend.agent.corrupt();
+    expect(c.waiting).toBe(false);
+    backend.agent.step(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(c.waiting).toBe(true);
+    backend.agent.end();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(c.waiting).toBe(false);
+    await c.disconnect();
+    expect(c.waiting).toBe(false);
+  });
+
+  it("holds a paced follow 2 s on a note's bar", async () => {
+    vi.useFakeTimers();
+    const { backend, c } = await watching();
+    await c.setFollowSpeed(1);
+    const start = c.view!.cut;
+    backend.agent.step(1);
+    backend.agent.step(1);
+    backend.agent.note("look here");
+    backend.agent.step(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(c.view!.cut).toBe(start + H);
+    expect(c.noteLine).toBeNull();
+    // The note's bar comes a second later, with its note; the next one 2 s after that.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(c.view!.cut).toBe(start + 2 * H);
+    expect(c.noteLine?.text).toBe("look here");
+    await vi.advanceTimersByTimeAsync(1_900);
+    expect(c.view!.cut).toBe(start + 2 * H);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(c.view!.cut).toBe(start + 3 * H);
+  });
+});
+
+describe("a replay's marks across sessions", () => {
+  it("holds the version read with the marks, and drops them at once when a file opens over the session", async () => {
+    const backend = createMockBackend({ candles: 2000 });
+    const c = new ReplayController(backend, () => undefined);
+    backend.onAgentSession((e) => c.agentEvent(e));
+    const id = backend.agent.begin({ back: 300 });
+    backend.agent.note("before the file");
+    c.pick();
+    await c.follow(id);
+    await c.setFollowSpeed(null);
+    expect(c.marks?.notes).toHaveLength(1);
+    // The marks come with their own version: a state at that version reads nothing more.
+    const read = vi.spyOn(backend, "replayMarks");
+    const real = backend.replayState.bind(backend);
+    const state = vi.spyOn(backend, "replayState");
+    backend.agent.step(1);
+    await vi.waitFor(() => expect(state).toHaveBeenCalled());
+    await c.setTimeframe("4h");
+    expect(read).not.toHaveBeenCalled();
+    state.mockImplementation(real);
+
+    // A file without marks: the old note must not show while the new state is on its way.
+    const other = createMockBackend({ candles: 2000 });
+    const page = await other.getCandles({ source: "mock", symbol: "BTCUSDT" }, "1h");
+    await other.replayStart({ source: "mock", symbol: "BTCUSDT" }, "1h", page.time.at(-50)!);
+    await other.replaySave();
+    const text = other.replayFile()!;
+    let shownMarks: unknown = "never";
+    const feed = { show: () => (shownMarks = c.marks), append: () => undefined, follow: () => undefined, reload: () => undefined };
+    c.attach(feed);
+    await c.disconnect();
+    await c.open(new TextEncoder().encode(text));
+    expect(shownMarks).toBeNull();
+    expect(c.marks).toEqual({ drawings: [], notes: [], indicators: [] });
+    expect(c.noteLine).toBeNull();
+  });
+});
+
+describe("the results panel with an agent's notes", () => {
+  async function watched() {
+    const backend = createMockBackend({ candles: 2000 });
+    const c = new ReplayController(backend, () => undefined);
+    backend.onAgentSession((e) => c.agentEvent(e));
+    const id = backend.agent.begin({ back: 300 });
+    c.pick();
+    await c.follow(id);
+    await c.setFollowSpeed(null);
+    return { backend, c };
+  }
+
+  it("decides the default list once, when the session opens, and then only the user changes it", async () => {
+    // Opened with notes and no trades: Notes, and it stays when a trade comes.
+    const backend = createMockBackend({ candles: 2000 });
+    const c = new ReplayController(backend, () => undefined);
+    backend.onAgentSession((e) => c.agentEvent(e));
+    const id = backend.agent.begin({ back: 300 });
+    backend.agent.note("why I wait");
+    c.pick();
+    await c.follow(id);
+    await c.setFollowSpeed(null);
+    await vi.waitFor(() => expect(c.marks?.notes).toHaveLength(1));
+    expect(c.shownTab).toBe("notes");
+    const close = c.view!.close;
+    backend.agent.open("long", close - 100, close + 100_000);
+    backend.agent.step(1);
+    backend.agent.close();
+    await vi.waitFor(() => expect(c.view!.trades).toHaveLength(1));
+    expect(c.shownTab).toBe("notes");
+    c.setResultsTab("trades");
+    expect(c.shownTab).toBe("trades");
+    // Opened without notes: Trades, also once a note comes.
+    const { backend: b2, c: c2 } = await watched();
+    b2.agent.note("later");
+    await vi.waitFor(() => expect(c2.marks?.notes).toHaveLength(1));
+    expect(c2.shownTab).toBe("trades");
+  });
+
+  it("holds the picked note until another is picked, the list is left or the panel folds", async () => {
+    const { backend, c } = await watched();
+    backend.agent.note("first");
+    backend.agent.step(1);
+    backend.agent.note("second");
+    await vi.waitFor(() => expect(c.marks?.notes).toHaveLength(2));
+    const [a, b] = c.marks!.notes;
+    c.focusNote(a!.time);
+    expect(c.focusedNote).toBe(a!.time);
+    c.focusNote(b!.time);
+    expect(c.focusedNote).toBe(b!.time);
+    c.setResultsTab("trades");
+    expect(c.focusedNote).toBeNull();
+    c.setResultsTab("notes");
+    c.focusNote(a!.time);
+    if (c.resultsCollapsed) c.toggleResults();
+    c.toggleResults();
+    expect(c.focusedNote).toBeNull();
+  });
+});
+
+describe("reviewing a session", () => {
+  // Real time here: an earlier describe can leave fake timers on.
+  beforeEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function watchingAt(speed: FollowSpeed = null) {
+    const backend = createMockBackend({ candles: 2000 });
+    const c = new ReplayController(backend, () => undefined);
+    backend.onAgentSession((e) => c.agentEvent(e));
+    const id = backend.agent.begin({ back: 300 });
+    c.pick();
+    await c.follow(id);
+    await c.setFollowSpeed(speed);
+    return { backend, c };
+  }
+
+  it("sends each control to the engine and takes its state and status back", async () => {
+    const { backend, c } = await watchingAt();
+    backend.agent.step(5);
+    const cut = (await backend.agentSessions())[0]!.cut;
+    await vi.waitFor(() => expect(c.view!.cut).toBe(cut));
+    await vi.waitFor(() => expect(c.status?.atTarget).toBe(true));
+    const pause = vi.spyOn(backend, "replayFollowPause");
+    const step = vi.spyOn(backend, "replayFollowStep");
+    const seek = vi.spyOn(backend, "replayFollowSeek");
+    await c.watchTogglePlay();
+    expect(pause).toHaveBeenLastCalledWith(true);
+    await vi.waitFor(() => expect(c.status?.paused).toBe(true));
+    // Paused at the newest: play is off until the agent goes on.
+    await c.watchTogglePlay();
+    expect(pause).toHaveBeenCalledTimes(1);
+    await c.watchStep(false);
+    expect(step).toHaveBeenLastCalledWith(false);
+    await vi.waitFor(() => expect(c.view!.cut).toBe(cut - H));
+    expect(c.status).toMatchObject({ paused: true, behind: 1, atTarget: false });
+    // Forward at the newest is off.
+    await c.watchStep(true);
+    await vi.waitFor(() => expect(c.view!.cut).toBe(cut));
+    await c.watchStep(true);
+    expect(step).toHaveBeenCalledTimes(2);
+    await c.watchSeek(cut - 3 * H);
+    expect(seek).toHaveBeenLastCalledWith(cut - 3 * H);
+    await vi.waitFor(() => expect(c.view!.cut).toBe(cut - 3 * H));
+    // The agent goes on while paused: the lag grows, the shown bar stays.
+    backend.agent.step(4);
+    await vi.waitFor(() => expect(c.behind).toBe(7));
+    expect(c.view!.cut).toBe(cut - 3 * H);
+    expect(c.pastStrip).toEqual({ time: cut - 3 * H, behind: 7, review: false });
+    await c.watchToNewest();
+    await vi.waitFor(() => expect(c.status).toMatchObject({ paused: false, atTarget: true }));
+    // The strip stays (its words change), so nothing moves as bars come.
+    expect(c.pastStrip).toEqual({ time: cut + 4 * H, behind: 0, review: false });
+    expect(c.followSpeed).toBeNull();
+  });
+
+  it("goes live at once and then plays on at the speed picked", async () => {
+    const { backend, c } = await watchingAt(5);
+    backend.agent.step(3);
+    await vi.waitFor(() => expect(c.status?.atTarget).toBe(true));
+    await c.watchTogglePlay();
+    backend.agent.step(6);
+    await vi.waitFor(() => expect(c.behind).toBeGreaterThan(0));
+    const speed = vi.spyOn(backend, "replayFollowSpeed");
+    await c.watchToNewest();
+    expect(speed).toHaveBeenNthCalledWith(1, null);
+    // The picker keeps the chosen speed; the engine gets it back once the view is at the newest.
+    expect(c.followSpeed).toBe(5);
+    await vi.waitFor(() => expect(speed).toHaveBeenLastCalledWith(5));
+    expect(c.status).toMatchObject({ paused: false, atTarget: true });
+  });
+
+  it("a speed picked, or a pause, before Go live reaches the newest bar is not overwritten", async () => {
+    const { backend, c } = await watchingAt(5);
+    backend.agent.step(3);
+    await vi.waitFor(() => expect(c.status?.atTarget).toBe(true));
+    await c.watchTogglePlay();
+    backend.agent.step(6);
+    await vi.waitFor(() => expect(c.behind).toBeGreaterThan(0));
+    const speed = vi.spyOn(backend, "replayFollowSpeed");
+    // Hold the status at "not there yet" so the restore stays pending.
+    const status = vi.spyOn(backend, "replayFollowStatus");
+    status.mockImplementation(async () => ({ behind: 3, paused: false, reviewing: false, atStart: false, atTarget: false }));
+    await c.watchToNewest();
+    const newest = async () => (await backend.agentSessions())[0]!.cut;
+    await vi.waitFor(async () => expect(c.view!.cut).toBe(await newest()));
+    await c.setFollowSpeed(2);
+    status.mockRestore();
+    // The next news reads the real status: at the newest now, where a pending restore would go out.
+    backend.agent.step(1);
+    await vi.waitFor(() => expect(c.status?.atTarget).toBe(true));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(speed.mock.calls).toEqual([[null], [2]]);
+    expect(c.followSpeed).toBe(2);
+
+    // A pause in that window sends the picked pace back at once, and nothing later overwrites it.
+    await c.watchTogglePlay();
+    backend.agent.step(4);
+    await vi.waitFor(() => expect(c.behind).toBeGreaterThan(0));
+    speed.mockClear();
+    const held = vi.spyOn(backend, "replayFollowStatus");
+    held.mockImplementation(async () => ({ behind: 3, paused: false, reviewing: false, atStart: false, atTarget: false }));
+    await c.watchToNewest();
+    await vi.waitFor(async () => expect(c.view!.cut).toBe(await newest()));
+    await c.watchStep(false);
+    held.mockRestore();
+    backend.agent.step(1);
+    await vi.waitFor(() => expect(c.status?.paused).toBe(true));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(speed.mock.calls).toEqual([[null], [2]]);
+  });
+
+  it("a held key drops steps while one is on the way, and stops quietly at the start", async () => {
+    const { backend, c } = await watchingAt();
+    backend.agent.step(3);
+    await vi.waitFor(() => expect(c.status?.atTarget).toBe(true));
+    await c.disconnect();
+    await vi.waitFor(() => expect(c.review).not.toBeNull());
+    const start = c.view!.cut - 3 * H;
+    await c.watchSeek(start + 3 * H);
+    const step = vi.spyOn(backend, "replayFollowStep");
+    // A burst without waiting: only the first goes.
+    await Promise.all([c.watchStep(false), c.watchStep(false), c.watchStep(false)]);
+    expect(step).toHaveBeenCalledTimes(1);
+    // Held: twenty repeats, three bars from the start of what was shown.
+    for (let i = 0; i < 20; i++) await c.watchStep(false);
+    expect(c.error).toBeNull();
+    expect(c.status?.atStart).toBe(true);
+    expect(c.view!.cut).toBeLessThanOrEqual(start);
+  });
+
+  it("toggles play on each press, reading the state when it runs", async () => {
+    const { backend, c } = await watchingAt();
+    backend.agent.step(3);
+    await vi.waitFor(() => expect(c.status?.atTarget).toBe(true));
+    await c.watchStep(false);
+    await vi.waitFor(() => expect(c.status?.paused).toBe(true));
+    const pause = vi.spyOn(backend, "replayFollowPause");
+    await Promise.all([c.watchTogglePlay(), c.watchTogglePlay()]);
+    expect(pause.mock.calls).toEqual([[false], [true]]);
+    expect(c.status?.paused).toBe(true);
+  });
+
+  it("seeks to a note's moment: the marks and trades are those of that cut", async () => {
+    const { backend, c } = await watchingAt();
+    backend.agent.step(2);
+    backend.agent.note("here");
+    backend.agent.step(2);
+    backend.agent.draw({ shape: "level", p: 10_000 }, "later");
+    await vi.waitFor(() => expect(c.marks?.drawings).toHaveLength(1));
+    const note = c.marks!.notes[0]!;
+    await c.seekToNote(note.time);
+    await vi.waitFor(() => expect(c.view!.cut).toBe(note.time));
+    await vi.waitFor(() => expect(c.marks?.drawings).toHaveLength(0));
+    expect(c.focusedNote).toBe(note.time);
+    expect(c.noteLine?.text).toBe("here");
+  });
+
+  it("reviews an opened file from its start and closes the review back to the whole file", async () => {
+    const backend = createMockBackend({ candles: 2000 });
+    const page = await backend.getCandles({ source: "mock", symbol: "BTCUSDT" }, "1h");
+    await backend.replayStart({ source: "mock", symbol: "BTCUSDT" }, "1h", page.time.at(-20)!);
+    await backend.replayStep(4);
+    await backend.replaySave();
+    const text = backend.replayFile()!;
+    await backend.replayExit();
+    const c = new ReplayController(backend, () => undefined);
+    backend.onAgentSession((e) => c.agentEvent(e));
+    await c.open(new TextEncoder().encode(text));
+    const end = c.view!.cut;
+    expect(c.view!.atEnd).toBe(true);
+    await c.reviewFromStart();
+    expect(c.review).toEqual({ symbol: "BTCUSDT", base: "1h", agent: false, unsaved: false });
+    expect(c.status).toMatchObject({ paused: true, reviewing: true, atStart: true, behind: 4 });
+    expect(c.view!.cut).toBe(end - 4 * H);
+    expect(c.pastStrip).toEqual({ time: end - 4 * H, behind: 4, review: true });
+    expect(c.newestIsLive).toBe(false);
+    // Back at the start: step back is off.
+    const step = vi.spyOn(backend, "replayFollowStep");
+    await c.watchStep(false);
+    expect(step).not.toHaveBeenCalled();
+    await c.closeReview();
+    expect(c.review).toBeNull();
+    expect(c.view!.cut).toBe(end);
+    expect(c.readOnly).toBe(false);
+    // A file has nothing unsaved: leaving its review asks nothing.
+    await c.reviewFromStart();
+    await c.requestExit();
+    expect(c.confirming).toBeNull();
+    expect(c.phase).toBe("off");
+  });
+
+  it("a review takes no news of an agent, and leaving it asks nothing", async () => {
+    const { backend, c } = await watchingAt();
+    await c.disconnect();
+    backend.agent.stale();
+    backend.agent.end();
+    expect(c.agentStatus).toBeNull();
+    await c.requestExit();
+    expect(c.confirming).toBeNull();
+    expect(c.phase).toBe("off");
+  });
+
+  it("leaving a review of your own session asks while its trades are not saved", async () => {
+    const { c } = await started(2000, 3);
+    await c.buy();
+    await c.step();
+    await c.step();
+    expect(c.reviewable).toBe(true);
+    await c.reviewFromStart();
+    expect(c.review?.unsaved).toBe(true);
+    await c.requestExit();
+    expect(c.confirming).toBe("exit");
+    c.cancelConfirm();
+    await c.save();
+    await c.requestExit();
+    expect(c.confirming).toBeNull();
+    expect(c.phase).toBe("off");
+  });
+
+  it("has keys of its own: Space, ← and →, End", () => {
+    expect(watchKeyAction(key("Space"))).toBe("play");
+    expect(watchKeyAction(key("ArrowLeft"))).toBe("back");
+    expect(watchKeyAction(key("ArrowRight"))).toBe("forward");
+    expect(watchKeyAction(key("End"))).toBe("end");
+    expect(watchKeyAction(key("KeyB", { shiftKey: true }))).toBeNull();
+    expect(watchKeyAction(key("ArrowRight", { metaKey: true }))).toBeNull();
+    expect(watchKeyAction(key("Space", { target: { tagName: "BUTTON" } }))).toBeNull();
   });
 });

@@ -8,6 +8,7 @@ import {
   type IndicatorInstance,
   type IndicatorMeta,
   type InstrumentId,
+  type MarkIndicator,
   type ParamValue,
   type TimeframeCode,
 } from "../backend/types";
@@ -26,6 +27,15 @@ export interface ComputeTarget {
 type Result = { computed: ComputedIndicator; error: null } | { computed: null; error: string };
 
 const keyOf = (c: ComputeTarget) => `${c.id.source}/${c.id.symbol}/${c.tf}`;
+
+/** A mark's plain parameter as an instance holds it, by the module's spec (an integer and a float both arrive as numbers). */
+export function markParam(meta: IndicatorMeta | undefined, name: string, v: number | boolean | string): ParamValue {
+  if (typeof v === "boolean") return { boolean: v };
+  if (typeof v === "string") return { choice: v };
+  const kind = meta?.params.find((p) => p.id === name)?.kind;
+  if (kind && typeof kind === "object" && "float" in kind) return { float: v };
+  return Number.isInteger(v) ? { int: v } : { float: v };
+}
 
 /** Every param of `meta` with the saved value when it is still valid, else the default. */
 export function resolvedParams(meta: IndicatorMeta, saved: [string, ParamValue][]): [string, ParamValue][] {
@@ -58,6 +68,14 @@ export class IndicatorState {
   serviceError: string | null = null;
   /** Why the last `load` failed; null once one succeeded. */
   loadError: string | null = null;
+  /**
+   * The indicators an open replay's marks switched on (the agent's): drawn after the user's,
+   * read-only, never saved, computed with `replayMarkIndicators`; the instance is the mark id.
+   */
+  agentInstances: IndicatorInstance[] = [];
+  private agentResults = new Map<string, Result>();
+  /** Token of the latest agent compute. */
+  private agentToken = 0;
   /** The list the engine has: the last one loaded or saved. A failed save goes back to it. */
   private saved: IndicatorInstance[] = [];
   /** Number of the latest save; only its failure rolls back (a newer save carries the change too). */
@@ -129,6 +147,37 @@ export class IndicatorState {
     this.serviceError = list.error;
   }
 
+  /** The user's instances, then the agent's. */
+  allInstances(): IndicatorInstance[] {
+    return this.agentInstances.length === 0 ? this.instances : [...this.instances, ...this.agentInstances];
+  }
+
+  isAgent(instance: string): boolean {
+    return this.agentInstances.some((i) => i.instance === instance);
+  }
+
+  /**
+   * The replay's active mark indicators (none outside a replay). A different list replaces the
+   * old one and is computed for the current chart; the same list changes nothing.
+   */
+  setAgent(list: readonly MarkIndicator[]): void {
+    const next = list.map(
+      (m): IndicatorInstance => ({
+        instance: m.id,
+        moduleId: m.module,
+        params: m.params.map(([name, v]) => [name, markParam(this.info(m.module)?.meta, name, v)]),
+        colors: {},
+        hidden: false,
+      }),
+    );
+    if (JSON.stringify(next) === JSON.stringify(this.agentInstances)) return;
+    this.agentInstances = next;
+    this.agentToken++;
+    this.agentResults = new Map([...this.agentResults].filter(([id]) => next.some((i) => i.instance === id)));
+    this.changed();
+    if (this.target && next.length > 0) void this.runAgent(this.target);
+  }
+
   info(moduleId: string): IndicatorInfo | undefined {
     return this.infos.find((i) => i.meta.id === moduleId);
   }
@@ -192,6 +241,7 @@ export class IndicatorState {
       this.due = false;
       this.again = false;
       void this.run(chart);
+      if (this.agentInstances.length > 0) void this.runAgent(chart);
       return;
     }
     if (this.due) return;
@@ -201,6 +251,7 @@ export class IndicatorState {
       this.due = false;
       if (this.running !== null) this.again = true;
       else if (this.target) void this.run(this.target);
+      if (this.target && this.agentInstances.length > 0) void this.runAgent(this.target);
     }, RECOMPUTE_DEBOUNCE_MS);
   }
 
@@ -212,8 +263,10 @@ export class IndicatorState {
     this.key = null;
     this.due = false;
     this.again = false;
-    if (this.results.size > 0) {
+    this.agentToken++;
+    if (this.results.size > 0 || this.agentResults.size > 0) {
       this.results = new Map();
+      this.agentResults = new Map();
       this.changed();
     }
   }
@@ -222,10 +275,10 @@ export class IndicatorState {
   layers(): IndicatorLayer[] {
     if (this.layersCache?.version === this.version) return this.layersCache.layers;
     const layers: IndicatorLayer[] = [];
-    for (const inst of this.instances) {
+    for (const inst of this.allInstances()) {
       const info = this.info(inst.moduleId);
       if (inst.hidden || !info) continue;
-      const r = this.results.get(inst.instance);
+      const r = this.result(inst.instance);
       layers.push({
         instance: inst.instance,
         meta: info.meta,
@@ -241,7 +294,7 @@ export class IndicatorState {
 
   /** The latest result of `instance`, if any. */
   result(instance: string): Result | undefined {
-    return this.results.get(instance);
+    return this.results.get(instance) ?? this.agentResults.get(instance);
   }
 
   /**
@@ -299,6 +352,28 @@ export class IndicatorState {
       this.again = false;
       void this.run(this.target);
     }
+  }
+
+  /** Computes the agent's indicators for `target`; only the latest request is applied, and only for the current chart. */
+  private async runAgent(target: ComputeTarget): Promise<void> {
+    const token = ++this.agentToken;
+    const key = keyOf(target);
+    let next: Map<string, Result>;
+    try {
+      const res = await this.backend.replayMarkIndicators(target.tf, target.fromTime);
+      next = new Map(
+        res.map((r): [string, Result] => [
+          r.instance,
+          "ok" in r.result ? { computed: r.result.ok, error: null } : { computed: null, error: r.result.err },
+        ]),
+      );
+    } catch (e) {
+      const error = toProblem(e).message;
+      next = new Map(this.agentInstances.map((i): [string, Result] => [i.instance, { computed: null, error }]));
+    }
+    if (token !== this.agentToken || key !== this.key) return;
+    this.agentResults = next;
+    this.changed();
   }
 
   private changed(): void {

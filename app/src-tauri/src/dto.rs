@@ -2,6 +2,7 @@
 //! so a 200 000-candle history is six flat arrays, not 200 000 objects.
 
 use sandchart_core::alert::{Alert, AlertKind, Direction};
+use sandchart_core::marks::{self, MarksView, Shape};
 use sandchart_core::replay::{Stats, Trade};
 use sandchart_core::{
     Candle, Drawing, DrawingBody, Instrument, InstrumentId, JS_SAFE_MAX, Outcome, PositionBody,
@@ -9,8 +10,9 @@ use sandchart_core::{
 };
 use sandchart_data::{DayChange, ProviderError};
 use sandchart_engine::{
-    ChartPage, Computed, ConnectionState, EngineError, FailedIndicator, IndicatorInfo,
-    IndicatorList, Inspection, Instance, InstanceResult, LiveEvent, ReplayState,
+    AgentSessionRow, ChartPage, Computed, ConnectionState, EngineError, FailedIndicator,
+    FollowEvent, FollowStatus, IndicatorInfo, IndicatorList, Inspection, Instance, InstanceResult,
+    LiveEvent, ReplayState,
 };
 use sandchart_indicators::{
     Marker, Meta, ParamKind, ParamSpec, ParamValue, SeriesData, SeriesOut, SeriesSpec,
@@ -22,6 +24,8 @@ use std::collections::HashMap;
 pub enum DtoError {
     #[error("a price or volume is too large for the UI (beyond 2^53 - 1 ticks)")]
     UnsafeTicks,
+    #[error("the indicator parameter {0} is too large for the UI (beyond 2^53 - 1)")]
+    UnsafeParam(String),
 }
 
 /// What kind of trouble a command hit; the UI picks its banner text by it.
@@ -653,6 +657,9 @@ pub struct ReplayStateDto {
     pub trades_from: u32,
     pub trades: Vec<Trade>,
     pub stats: Stats,
+    /// [`ReplayState::marks_version`] as a decimal string (a u64 does not fit a JS number):
+    /// the UI reads the marks with `replay_marks` only when it changed.
+    pub marks_version: String,
 }
 
 pub fn to_replay_state_dto(s: ReplayState) -> Result<ReplayStateDto, DtoError> {
@@ -694,7 +701,152 @@ pub fn to_replay_state_dto(s: ReplayState) -> Result<ReplayStateDto, DtoError> {
         trades_from: s.trades_from,
         trades: s.trades,
         stats: s.stats,
+        marks_version: s.marks_version.to_string(),
     })
+}
+
+/// What a session's marks leave on the chart at its cut ([`MarksView`]), as the core writes it:
+/// drawings `{id, shape, label, since}` (a shape tagged by `shape`, anchors `{t, p}`), notes
+/// `{time, text}` and indicators `{id, module, params, since}` (params as `[name, value]`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct MarksViewDto(MarksView);
+
+/// The view with every time and tick checked for the UI.
+pub fn to_marks_view_dto(v: MarksView) -> Result<MarksViewDto, DtoError> {
+    for d in &v.drawings {
+        safe(d.since)?;
+        match d.shape {
+            Shape::Level { p } => {
+                safe(p)?;
+            }
+            Shape::Trend { a, b, .. } | Shape::Zone { a, b, .. } => {
+                for x in [a.t, a.p, b.t, b.p] {
+                    safe(x)?;
+                }
+            }
+        }
+    }
+    for n in &v.notes {
+        safe(n.time)?;
+    }
+    for i in &v.indicators {
+        safe(i.since)?;
+        for (name, p) in &i.params {
+            if let marks::ParamValue::Int(n) = p {
+                safe(*n).map_err(|_| DtoError::UnsafeParam(name.clone()))?;
+            }
+        }
+    }
+    Ok(MarksViewDto(v))
+}
+
+/// The marks view with the version it is at ([`ReplayState::marks_version`] as a decimal
+/// string), read together, so the UI holds the version of the view it shows.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MarksDto {
+    pub version: String,
+    pub view: MarksViewDto,
+}
+
+pub fn to_marks_dto(version: u64, view: MarksView) -> Result<MarksDto, DtoError> {
+    Ok(MarksDto {
+        version: version.to_string(),
+        view: to_marks_view_dto(view)?,
+    })
+}
+
+/// An agent's replay session the app can follow (ADR 0009), without its commands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSessionDto {
+    pub id: String,
+    pub source: String,
+    pub symbol: String,
+    /// The step resolution.
+    pub base: &'static str,
+    /// The agent's cut.
+    pub cut: i64,
+    /// False once the agent ended it.
+    pub active: bool,
+    /// When the agent last wrote it, ms since the epoch.
+    pub updated_at: i64,
+}
+
+impl TryFrom<AgentSessionRow> for AgentSessionDto {
+    type Error = DtoError;
+
+    fn try_from(r: AgentSessionRow) -> Result<Self, DtoError> {
+        Ok(Self {
+            id: r.id,
+            source: r.instrument.source,
+            symbol: r.instrument.symbol,
+            base: r.base.code(),
+            cut: safe(r.cut)?,
+            active: r.active,
+            updated_at: safe(r.updated_at)?,
+        })
+    }
+}
+
+/// The agent sessions as the UI lists them: the active ones first, each part in the engine's
+/// order (newest first).
+pub fn to_agent_session_dtos(rows: Vec<AgentSessionRow>) -> Result<Vec<AgentSessionDto>, DtoError> {
+    let mut out = rows
+        .into_iter()
+        .map(AgentSessionDto::try_from)
+        .collect::<Result<Vec<_>, _>>()?;
+    // A stable sort keeps the order within each part.
+    out.sort_by_key(|s| !s.active);
+    Ok(out)
+}
+
+/// Where the shown cut of a followed or reviewed session stands ([`FollowStatus`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FollowStatusDto {
+    /// Base bars between the shown cut and the target's cut; 0 when the view is there.
+    pub behind: u32,
+    pub paused: bool,
+    /// A review (no agent behind it): the target is the session's own full state.
+    pub reviewing: bool,
+    /// The shown cut is the session's start.
+    pub at_start: bool,
+    /// The shown cut is the target's.
+    pub at_target: bool,
+}
+
+impl From<FollowStatus> for FollowStatusDto {
+    fn from(s: FollowStatus) -> Self {
+        Self {
+            behind: s.behind,
+            paused: s.paused,
+            reviewing: s.reviewing,
+            at_start: s.at_start,
+            at_target: s.at_target,
+        }
+    }
+}
+
+/// The payload of the `agent-session` event: what the follow loop said about the followed session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum AgentSessionEventDto {
+    Changed,
+    Ended,
+    Stale,
+    Failed { message: String },
+}
+
+impl From<FollowEvent> for AgentSessionEventDto {
+    fn from(e: FollowEvent) -> Self {
+        match e {
+            FollowEvent::Changed => Self::Changed,
+            FollowEvent::Ended => Self::Ended,
+            FollowEvent::Stale => Self::Stale,
+            FollowEvent::Failed(message) => Self::Failed { message },
+        }
+    }
 }
 
 // Updates.
@@ -1153,6 +1305,8 @@ mod tests {
             trades_from: 0,
             trades: simulation.trades,
             stats: simulation.stats,
+            marks: Default::default(),
+            marks_version: u64::MAX,
         };
         let json = serde_json::to_value(to_replay_state_dto(state).unwrap()).unwrap();
         assert_eq!(
@@ -1182,8 +1336,199 @@ mod tests {
                     "count": 0, "wins": 0, "losses": 0, "winRate": 0.0, "totalR": 0.0,
                     "averageR": 0.0, "profitFactor": null,
                     "maxDrawdownR": 0.0, "longestLosingStreak": 0
-                }
+                },
+                "marksVersion": "18446744073709551615"
             })
+        );
+    }
+
+    fn marks_view() -> MarksView {
+        use sandchart_core::Anchor;
+        use sandchart_core::marks::{Mark, MarkBody, ParamValue, view};
+        let at = |t| Anchor { t, p: 120 };
+        let marks = vec![
+            Mark {
+                time: 3_600_000,
+                body: MarkBody::Draw {
+                    id: "d1".into(),
+                    shape: Shape::Level { p: 95 },
+                    label: Some("support".into()),
+                },
+            },
+            Mark {
+                time: 7_200_000,
+                body: MarkBody::Draw {
+                    id: "d2".into(),
+                    shape: Shape::Zone {
+                        a: at(0),
+                        b: Anchor {
+                            t: 3_600_000,
+                            p: 130,
+                        },
+                        extend_right: true,
+                    },
+                    label: None,
+                },
+            },
+            Mark {
+                time: 7_200_000,
+                body: MarkBody::Note {
+                    text: "long at the support".into(),
+                },
+            },
+            Mark {
+                time: 7_200_000,
+                body: MarkBody::IndicatorOn {
+                    id: "i1".into(),
+                    module: "builtin.bollinger".into(),
+                    params: vec![
+                        ("period".into(), ParamValue::Int(20)),
+                        ("k".into(), ParamValue::Float(2.0)),
+                    ],
+                },
+            },
+        ];
+        view(&marks, 7_200_000)
+    }
+
+    #[test]
+    fn marks_view_json_matches_the_ui_types() {
+        let json = serde_json::to_value(to_marks_view_dto(marks_view()).unwrap()).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "drawings": [
+                    { "id": "d1", "shape": { "shape": "level", "p": 95 }, "label": "support", "since": 3_600_000 },
+                    {
+                        "id": "d2",
+                        "shape": {
+                            "shape": "zone", "a": { "t": 0, "p": 120 }, "b": { "t": 3_600_000, "p": 130 },
+                            "extendRight": true
+                        },
+                        "label": null, "since": 7_200_000
+                    }
+                ],
+                "notes": [{ "time": 7_200_000, "text": "long at the support" }],
+                "indicators": [{
+                    "id": "i1", "module": "builtin.bollinger",
+                    "params": [["period", 20], ["k", 2.0]], "since": 7_200_000
+                }]
+            })
+        );
+    }
+
+    #[test]
+    fn marks_with_unsafe_ticks_are_refused() {
+        let mut v = marks_view();
+        v.drawings[0].shape = Shape::Level { p: JS_SAFE_MAX + 1 };
+        assert_eq!(to_marks_view_dto(v).unwrap_err(), DtoError::UnsafeTicks);
+        let mut v = marks_view();
+        v.notes[0].time = -JS_SAFE_MAX - 1;
+        assert_eq!(to_marks_view_dto(v).unwrap_err(), DtoError::UnsafeTicks);
+        let mut v = marks_view();
+        v.indicators[0].params[0].1 = marks::ParamValue::Int(JS_SAFE_MAX + 1);
+        let err = to_marks_view_dto(v).unwrap_err();
+        assert_eq!(err, DtoError::UnsafeParam("period".into()));
+        assert_eq!(
+            err.to_string(),
+            "the indicator parameter period is too large for the UI (beyond 2^53 - 1)"
+        );
+    }
+
+    #[test]
+    fn marks_go_with_their_version_as_a_string() {
+        let json = serde_json::to_value(to_marks_dto(u64::MAX, marks_view()).unwrap()).unwrap();
+        assert_eq!(json["version"], "18446744073709551615");
+        assert_eq!(json["view"]["notes"][0]["text"], "long at the support");
+    }
+
+    fn agent_row(id: &str, active: bool, updated_at: i64) -> AgentSessionRow {
+        AgentSessionRow {
+            id: id.into(),
+            instrument: InstrumentId {
+                source: "binance".into(),
+                symbol: "BTCUSDT".into(),
+            },
+            price_scale: 2,
+            base: sandchart_core::Timeframe::H1,
+            start: 1_700_000_000_000,
+            cut: 1_700_003_600_000,
+            caught_up_at: None,
+            anonymize: false,
+            allow_short: false,
+            commands: vec![],
+            marks: vec![],
+            candle_hash: "00".into(),
+            active,
+            updated_at,
+        }
+    }
+
+    #[test]
+    fn agent_sessions_list_the_active_ones_first_in_the_engine_order() {
+        let rows = vec![
+            agent_row("ended", false, 40),
+            agent_row("new", true, 30),
+            agent_row("old-ended", false, 20),
+            agent_row("old", true, 10),
+        ];
+        let dtos = to_agent_session_dtos(rows).unwrap();
+        let ids: Vec<&str> = dtos.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, ["new", "old", "ended", "old-ended"]);
+        assert_eq!(
+            serde_json::to_value(&dtos[0]).unwrap(),
+            serde_json::json!({
+                "id": "new", "source": "binance", "symbol": "BTCUSDT", "base": "1h",
+                "cut": 1_700_003_600_000i64, "active": true, "updatedAt": 30
+            })
+        );
+    }
+
+    #[test]
+    fn agent_session_with_unsafe_times_is_refused() {
+        let mut row = agent_row("a", true, 1);
+        row.cut = JS_SAFE_MAX + 1;
+        assert_eq!(
+            AgentSessionDto::try_from(row).unwrap_err(),
+            DtoError::UnsafeTicks
+        );
+    }
+
+    #[test]
+    fn follow_status_json_matches_the_ui_type() {
+        let st = FollowStatus {
+            behind: 26,
+            paused: true,
+            reviewing: false,
+            at_start: false,
+            at_target: false,
+        };
+        assert_eq!(
+            serde_json::to_value(FollowStatusDto::from(st)).unwrap(),
+            serde_json::json!({
+                "behind": 26, "paused": true, "reviewing": false, "atStart": false, "atTarget": false
+            })
+        );
+    }
+
+    #[test]
+    fn follow_events_match_the_ui_types() {
+        let json = |e: FollowEvent| serde_json::to_value(AgentSessionEventDto::from(e)).unwrap();
+        assert_eq!(
+            json(FollowEvent::Changed),
+            serde_json::json!({ "kind": "changed" })
+        );
+        assert_eq!(
+            json(FollowEvent::Ended),
+            serde_json::json!({ "kind": "ended" })
+        );
+        assert_eq!(
+            json(FollowEvent::Stale),
+            serde_json::json!({ "kind": "stale" })
+        );
+        assert_eq!(
+            json(FollowEvent::Failed("candles differ".into())),
+            serde_json::json!({ "kind": "failed", "message": "candles differ" })
         );
     }
 

@@ -1,0 +1,102 @@
+{
+  "about": "Session marks, written by hand from decisions 1 to 5 of the agent marks plan. Read by crates/core/tests/marks.rs. The base is 1h; candle rows are [openTime, open, high, low, close, volume] and a candle closes one hour after it opens. A mark's time is a cut (the close time of a candle); an anchor's t is the open time of a candle that closes at or before the mark's time. `session` is a list of marks; each view applies the marks with time <= its cut. An invalid case checks `next` after the first `after` marks of the session and expects the whole message.",
+  "base": "1h",
+  "candles": [
+    [3600000, 100, 101, 99, 100, 7],
+    [7200000, 100, 102, 98, 100, 7],
+    [10800000, 100, 105, 95, 100, 7],
+    [14400000, 100, 121, 99, 118, 7],
+    [18000000, 118, 119, 110, 115, 7],
+    [21600000, 115, 116, 112, 113, 7]
+  ],
+  "start": 10800000,
+  "cut": 25200000,
+  "session": [
+    {"kind": "draw", "time": 10800000, "id": "d1", "shape": {"shape": "level", "p": 95}, "label": "support"},
+    {"kind": "note", "time": 10800000, "text": "waiting for a pullback to the level"},
+    {"kind": "indicator_on", "time": 14400000, "id": "i1", "module": "builtin.ema", "params": [["period", 20], ["k", 2.0], ["source", "close"], ["fill", true]]},
+    {"kind": "draw", "time": 14400000, "id": "d2", "shape": {"shape": "trend", "a": {"t": 10800000, "p": 99}, "b": {"t": 3600000, "p": 105}, "extendRight": true}},
+    {"kind": "erase", "time": 18000000, "id": "d1"},
+    {"kind": "draw", "time": 18000000, "id": "d3", "shape": {"shape": "zone", "a": {"t": 7200000, "p": 110}, "b": {"t": 14400000, "p": 100}, "extendRight": false}, "label": "range"},
+    {"kind": "indicator_off", "time": 21600000, "id": "i1"},
+    {"kind": "note", "time": 21600000, "text": "done"}
+  ],
+  "views": [
+    {"cut": 7200000, "expect": {"drawings": [], "notes": [], "indicators": []}},
+    {
+      "cut": 10800000,
+      "expect": {
+        "drawings": [{"id": "d1", "shape": {"shape": "level", "p": 95}, "label": "support", "since": 10800000}],
+        "notes": [{"time": 10800000, "text": "waiting for a pullback to the level"}],
+        "indicators": []
+      }
+    },
+    {
+      "cut": 14400000,
+      "expect": {
+        "drawings": [
+          {"id": "d1", "shape": {"shape": "level", "p": 95}, "label": "support", "since": 10800000},
+          {"id": "d2", "shape": {"shape": "trend", "a": {"t": 10800000, "p": 99}, "b": {"t": 3600000, "p": 105}, "extendRight": true}, "label": null, "since": 14400000}
+        ],
+        "notes": [{"time": 10800000, "text": "waiting for a pullback to the level"}],
+        "indicators": [{"id": "i1", "module": "builtin.ema", "params": [["period", 20], ["k", 2.0], ["source", "close"], ["fill", true]], "since": 14400000}]
+      }
+    },
+    {
+      "cut": 18000000,
+      "expect": {
+        "drawings": [
+          {"id": "d2", "shape": {"shape": "trend", "a": {"t": 10800000, "p": 99}, "b": {"t": 3600000, "p": 105}, "extendRight": true}, "label": null, "since": 14400000},
+          {"id": "d3", "shape": {"shape": "zone", "a": {"t": 7200000, "p": 110}, "b": {"t": 14400000, "p": 100}, "extendRight": false}, "label": "range", "since": 18000000}
+        ],
+        "notes": [{"time": 10800000, "text": "waiting for a pullback to the level"}],
+        "indicators": [{"id": "i1", "module": "builtin.ema", "params": [["period", 20], ["k", 2.0], ["source", "close"], ["fill", true]], "since": 14400000}]
+      }
+    },
+    {
+      "cut": 21600000,
+      "expect": {
+        "drawings": [
+          {"id": "d2", "shape": {"shape": "trend", "a": {"t": 10800000, "p": 99}, "b": {"t": 3600000, "p": 105}, "extendRight": true}, "label": null, "since": 14400000},
+          {"id": "d3", "shape": {"shape": "zone", "a": {"t": 7200000, "p": 110}, "b": {"t": 14400000, "p": 100}, "extendRight": false}, "label": "range", "since": 18000000}
+        ],
+        "notes": [{"time": 10800000, "text": "waiting for a pullback to the level"}, {"time": 21600000, "text": "done"}],
+        "indicators": []
+      }
+    },
+    {
+      "cut": 25200000,
+      "expect": {
+        "drawings": [
+          {"id": "d2", "shape": {"shape": "trend", "a": {"t": 10800000, "p": 99}, "b": {"t": 3600000, "p": 105}, "extendRight": true}, "label": null, "since": 14400000},
+          {"id": "d3", "shape": {"shape": "zone", "a": {"t": 7200000, "p": 110}, "b": {"t": 14400000, "p": 100}, "extendRight": false}, "label": "range", "since": 18000000}
+        ],
+        "notes": [{"time": 10800000, "text": "waiting for a pullback to the level"}, {"time": 21600000, "text": "done"}],
+        "indicators": []
+      }
+    }
+  ],
+  "invalid": [
+    {"name": "unknown drawing", "after": 8, "next": {"kind": "erase", "time": 21600000, "id": "d9"}, "error": "no drawing d9 to erase"},
+    {"name": "erased drawing", "after": 8, "next": {"kind": "erase", "time": 21600000, "id": "d1"}, "error": "no drawing d1 to erase"},
+    {"name": "unknown indicator", "after": 8, "next": {"kind": "indicator_off", "time": 21600000, "id": "i7"}, "error": "no indicator i7 to switch off"},
+    {"name": "switched-off indicator", "after": 8, "next": {"kind": "indicator_off", "time": 21600000, "id": "i1"}, "error": "no indicator i1 to switch off"},
+    {"name": "drawing id reuse", "after": 8, "next": {"kind": "draw", "time": 21600000, "id": "d1", "shape": {"shape": "level", "p": 100}}, "error": "a new drawing gets the id d4, not d1"},
+    {"name": "indicator id reuse", "after": 8, "next": {"kind": "indicator_on", "time": 21600000, "id": "i1", "module": "builtin.sma", "params": []}, "error": "a new indicator gets the id i2, not i1"},
+    {"name": "empty note", "after": 0, "next": {"kind": "note", "time": 10800000, "text": ""}, "error": "a note needs 1 to 500 bytes of text, not 0"},
+    {"name": "anchor a after the mark", "after": 0, "next": {"kind": "draw", "time": 10800000, "id": "d1", "shape": {"shape": "trend", "a": {"t": 10800000, "p": 100}, "b": {"t": 3600000, "p": 101}, "extendRight": false}}, "error": "point a: the candle at 10800000 closes at 14400000, after the mark's time 10800000"},
+    {"name": "anchor b after the mark", "after": 0, "next": {"kind": "draw", "time": 10800000, "id": "d1", "shape": {"shape": "zone", "a": {"t": 3600000, "p": 100}, "b": {"t": 21600000, "p": 101}, "extendRight": false}}, "error": "point b: the candle at 21600000 closes at 25200000, after the mark's time 10800000"},
+    {"name": "anchor between open times", "after": 0, "next": {"kind": "draw", "time": 18000000, "id": "d1", "shape": {"shape": "trend", "a": {"t": 3600000, "p": 100}, "b": {"t": 5400000, "p": 101}, "extendRight": false}}, "error": "point b: 5400000 is not the open time of a candle"},
+    {"name": "anchor before the first candle", "after": 0, "next": {"kind": "draw", "time": 18000000, "id": "d1", "shape": {"shape": "zone", "a": {"t": 0, "p": 100}, "b": {"t": 3600000, "p": 101}, "extendRight": false}}, "error": "point a: 0 is not the open time of a candle"},
+    {"name": "level above 2^53 - 1", "after": 0, "next": {"kind": "draw", "time": 10800000, "id": "d1", "shape": {"shape": "level", "p": 9007199254740992}}, "error": "price 9007199254740992 is outside ±(2^53 - 1)"},
+    {"name": "level below -(2^53 - 1)", "after": 0, "next": {"kind": "draw", "time": 10800000, "id": "d1", "shape": {"shape": "level", "p": -9007199254740992}}, "error": "price -9007199254740992 is outside ±(2^53 - 1)"},
+    {"name": "anchor price above 2^53 - 1", "after": 0, "next": {"kind": "draw", "time": 10800000, "id": "d1", "shape": {"shape": "trend", "a": {"t": 3600000, "p": 9007199254740992}, "b": {"t": 7200000, "p": 100}, "extendRight": false}}, "error": "point a price 9007199254740992 is outside ±(2^53 - 1)"},
+    {"name": "mark before the previous one", "after": 8, "next": {"kind": "note", "time": 18000000, "text": "late"}, "error": "the mark's time 18000000 comes before time 21600000 of the previous mark"},
+    {"name": "vertical trend", "after": 0, "next": {"kind": "draw", "time": 10800000, "id": "d1", "shape": {"shape": "trend", "a": {"t": 3600000, "p": 100}, "b": {"t": 3600000, "p": 110}, "extendRight": false}}, "error": "a trend line needs two points at different times"},
+    {"name": "empty zone", "after": 0, "next": {"kind": "draw", "time": 10800000, "id": "d1", "shape": {"shape": "zone", "a": {"t": 3600000, "p": 100}, "b": {"t": 7200000, "p": 100}, "extendRight": false}}, "error": "a zone needs two different prices"},
+    {"name": "empty module id", "after": 0, "next": {"kind": "indicator_on", "time": 10800000, "id": "i1", "module": "", "params": []}, "error": "an indicator module id needs 1 to 64 bytes, not 0"},
+    {"name": "empty parameter name", "after": 0, "next": {"kind": "indicator_on", "time": 10800000, "id": "i1", "module": "builtin.sma", "params": [["", 3]]}, "error": "a parameter name needs 1 to 32 bytes, not 0"},
+    {"name": "integer parameter above 2^53 - 1", "after": 0, "next": {"kind": "indicator_on", "time": 10800000, "id": "i1", "module": "builtin.sma", "params": [["period", 9007199254740992]]}, "error": "parameter \"period\" 9007199254740992 is outside ±(2^53 - 1)"},
+    {"name": "integer parameter below -(2^53 - 1)", "after": 0, "next": {"kind": "indicator_on", "time": 10800000, "id": "i1", "module": "builtin.sma", "params": [["period", -9007199254740992]]}, "error": "parameter \"period\" -9007199254740992 is outside ±(2^53 - 1)"}
+  ]
+}

@@ -315,7 +315,79 @@ export interface ReplayState {
   tradesFrom: number;
   trades: ReplayTrade[];
   stats: ReplayStats;
+  /** A hash of the session's marks at the cut (a decimal string: a u64): read `replayMarks` only when it changed. */
+  marksVersion: string;
 }
+
+// Session marks (dto.rs, sandchart_core::marks; the agent marks plan). What a session's marks leave
+// on the chart at its cut; prices are ticks, times ms.
+/** A drawing's shape: a level, a trend line or a zone between two anchors (open times of revealed base bars). */
+export type MarkShape =
+  | { shape: "level"; p: number }
+  | { shape: "trend"; a: Anchor; b: Anchor; extendRight: boolean }
+  | { shape: "zone"; a: Anchor; b: Anchor; extendRight: boolean };
+/** An active drawing; `since` is the cut it was made at. */
+export interface MarkDrawing {
+  id: string;
+  shape: MarkShape;
+  label: string | null;
+  since: number;
+}
+/** A note, made at the cut `time` (the close of its bar). */
+export interface MarkNote {
+  time: number;
+  text: string;
+}
+/** An active indicator; `params` as `[name, value]`, a value plain (an integer and a float both read as numbers). */
+export interface MarkIndicator {
+  id: string;
+  module: string;
+  params: [string, number | boolean | string][];
+  since: number;
+}
+export interface MarksView {
+  drawings: MarkDrawing[];
+  notes: MarkNote[];
+  indicators: MarkIndicator[];
+}
+
+// Agent sessions (dto.rs; ADR 0009). An AI agent replays through the MCP server; the app follows its
+// session read-only, paced by the engine, which sends `agent-session` events.
+/** An agent's replay session as the engine lists it (the active ones first). */
+export interface AgentSession {
+  id: string;
+  source: string;
+  symbol: string;
+  /** The step resolution. */
+  base: TimeframeCode;
+  /** The agent's cut. */
+  cut: number;
+  /** False once the agent ended it. */
+  active: boolean;
+  /** When the agent last wrote it, ms since the epoch. */
+  updatedAt: number;
+}
+/**
+ * What the follow loop says about the followed session: `changed` (read the state again), `ended`
+ * (the agent finished), `stale` (no update for a minute), `failed` (the newest row cannot be shown;
+ * the last good state stays).
+ */
+export interface AgentSessionEvent {
+  kind: "changed" | "ended" | "stale" | "failed";
+  message?: string;
+}
+/** Where the shown cut of a followed or reviewed session stands (the engine's `FollowStatus`). */
+export interface FollowStatus {
+  /** Base bars from the shown cut to the target's (the agent's newest, or a review's end). */
+  behind: number;
+  paused: boolean;
+  /** A review: no agent behind it; the target is the session's own full state. */
+  reviewing: boolean;
+  atStart: boolean;
+  atTarget: boolean;
+}
+/** The engine's `failed` message when the app's cached candles are not the agent's (replay.rs `follow_failed`). */
+export const AGENT_CANDLES_DIFFER = "cannot show the agent's session: its candles differ from this cache";
 
 // Alerts (dto.rs, sandchart_core::alert). Prices are ticks at `priceScale`; times are ms.
 /** A fixed price, or an `hline` / `trend` drawing of the same pair. */
@@ -431,6 +503,40 @@ export interface Backend {
   /** Checks a `.replay` file and opens it as the session; resolves to the state with every revealed bar. */
   replayOpen(bytes: Uint8Array): Promise<ReplayState>;
   replayExit(): Promise<void>;
+  /** What the session's marks leave on the chart at its cut, with the `marksVersion` it is at; `tf` is the chart's timeframe. */
+  replayMarks(tf: TimeframeCode): Promise<{ version: string; view: MarksView }>;
+  /** The indicators the session's marks switched on, over its revealed bars of `tf` from `fromTime` on; the instance is the mark id. */
+  replayMarkIndicators(tf: TimeframeCode, fromTime: number): Promise<IndicatorResult[]>;
+  /** The agents' replay sessions, the active ones first. */
+  agentSessions(): Promise<AgentSession[]>;
+  /**
+   * Follows agent session `id` read-only (replacing any open replay): it shows the agent's cut, then
+   * moves at 5 bars per second toward newer ones. Resolves to the state of its base with every
+   * revealed bar. Steps, commands and re-bases are refused while following.
+   */
+  replayFollow(id: string): Promise<ReplayState>;
+  /**
+   * Leaves a follow or a review: from watching an agent, the session stays in review at the agent's
+   * last cut, paused; from a review, the full session comes back.
+   */
+  replayUnfollow(): Promise<void>;
+  /** Where the shown cut of a followed or reviewed session stands; null when nothing is followed or reviewed. */
+  replayFollowStatus(): Promise<FollowStatus | null>;
+  /** Pauses or resumes the shown cut of a followed or reviewed session. */
+  replayFollowPause(paused: boolean): Promise<void>;
+  /** Shows the followed or reviewed session at `cut` (a base close time from its start to its target) and pauses it. */
+  replayFollowSeek(cut: number): Promise<void>;
+  /** Moves the shown cut one base bar forward or back and pauses it. */
+  replayFollowStep(forward: boolean): Promise<void>;
+  /**
+   * Reviews a session that can no longer move (an opened file at its last bar, a caught-up session,
+   * an agent's left by Disconnect) from its start, paused; resolves to the state of its base.
+   */
+  replayReview(): Promise<ReplayState>;
+  /** Bars per second the followed session moves at (1, 2, 5 or 10); null jumps to the agent's cut (Live). */
+  replayFollowSpeed(barsPerSecond: number | null): Promise<void>;
+  /** Called with each follow event. Returns the function that stops listening. */
+  onAgentSession(cb: (e: AgentSessionEvent) => void): () => void;
   /** Every alert, oldest first, at its pair's current price scale. */
   getAlerts(): Promise<Alert[]>;
   /**

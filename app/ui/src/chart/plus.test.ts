@@ -24,6 +24,7 @@ describe("the price menu", () => {
   });
 
   it("offers buy, sell and a horizontal line in a replay, no alert", () => {
+    expect(priceMenuEntries({ finished: false, hasOpen: false, readOnly: true })).toEqual([{ id: "hline" }]);
     expect(priceMenuEntries({ finished: false, hasOpen: false })).toEqual([{ id: "buy" }, { id: "sell" }, { id: "hline" }]);
   });
 

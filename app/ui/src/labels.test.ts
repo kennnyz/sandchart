@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { ProblemCode } from "./backend/types";
 import { setLanguage } from "./i18n";
-import { bannerText } from "./labels";
+import { AGENT_CANDLES_DIFFER } from "./backend/types";
+import { agentStatusText, bannerText } from "./labels";
 
 const CODES: ProblemCode[] = ["network", "rate_limited", "blocked", "unsafe_ticks", "other"];
 
@@ -25,6 +26,22 @@ describe("bannerText", () => {
       expect(new Set(texts).size, lang).toBe(CODES.length);
       for (const s of texts) expect(s, lang).not.toMatch(/banner\./);
     }
+    setLanguage("en");
+  });
+});
+
+describe("agentStatusText", () => {
+  it("translates the known refusal and puts any other engine message after a translated prefix", () => {
+    setLanguage("en");
+    expect(agentStatusText({ kind: "failed", message: AGENT_CANDLES_DIFFER })).toBe(
+      "Cannot show the agent's session: this app's candles differ from the agent's. Disconnect and watch again.",
+    );
+    expect(agentStatusText({ kind: "failed", message: "disk I/O error" })).toBe("Cannot show the agent's session: disk I/O error");
+    expect(agentStatusText({ kind: "failed", message: "" })).toBe("Cannot show the agent's session");
+    expect(agentStatusText({ kind: "ended" })).toBe("The agent finished the session");
+    setLanguage("ru");
+    expect(agentStatusText({ kind: "failed", message: AGENT_CANDLES_DIFFER })).toMatch(/^Не удаётся показать сессию агента: свечи/);
+    expect(agentStatusText({ kind: "stale" })).toBe("От агента нет обновлений уже минуту");
     setLanguage("en");
   });
 });

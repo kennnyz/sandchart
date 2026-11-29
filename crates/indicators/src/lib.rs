@@ -23,8 +23,8 @@ use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -46,6 +46,9 @@ pub const MAX_MODULE_BYTES: usize = 20 * 1024 * 1024;
 
 /// How often the epoch ticks; `Limits::deadline_ticks` counts these.
 const EPOCH_TICK: Duration = Duration::from_millis(100);
+/// Stack of the thread a module compiles on: compiling all built-ins in a debug build was
+/// measured to need less than 256 KiB.
+const COMPILE_STACK: usize = 8 * 1024 * 1024;
 
 /// Limits of one call into a module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -351,10 +354,7 @@ impl Runtime {
     /// Takes the compiled module from the cache, or compiles it and stores it
     /// there. Cache failures never fail a load; they only cost a compile.
     fn compile(&self, bytes: &[u8]) -> Result<Component, LoadError> {
-        let compile = || {
-            Component::new(&self.engine, bytes)
-                .map_err(|e| LoadError::NotAComponent(format!("{e:#}")))
-        };
+        let compile = || compile_on_own_stack(&self.engine, bytes);
         let Some(dir) = &self.cache_dir else {
             return compile();
         };
@@ -378,6 +378,52 @@ impl Runtime {
             store_cached(dir, &path, &serialized);
         }
         Ok(component)
+    }
+}
+
+/// Compiles `bytes` on a thread of its own with a [`COMPILE_STACK`] stack, one function after
+/// another (wasmtime is built without parallel compilation), so the stack a compile needs never
+/// depends on the thread that asked for it or on other compiles running at the same time.
+fn compile_on_own_stack(engine: &Engine, bytes: &[u8]) -> Result<Component, LoadError> {
+    let _slot = CompileSlot::take();
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .name("indicator-compile".into())
+            .stack_size(COMPILE_STACK)
+            .spawn_scoped(s, || {
+                Component::new(engine, bytes)
+                    .map_err(|e| LoadError::NotAComponent(format!("{e:#}")))
+            })
+            .map_err(|e| LoadError::Engine(format!("cannot start the compile thread: {e}")))?
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+/// One of the compiles that may run at the same time in this process, one per CPU, so many
+/// runtimes loading at once (tests, or a second process's engine) never oversubscribe the CPU.
+struct CompileSlot;
+
+static COMPILES: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+impl CompileSlot {
+    fn take() -> CompileSlot {
+        let most = std::thread::available_parallelism().map_or(1, usize::from);
+        let (running, freed) = &COMPILES;
+        let mut n = running.lock().unwrap_or_else(PoisonError::into_inner);
+        while *n >= most {
+            n = freed.wait(n).unwrap_or_else(PoisonError::into_inner);
+        }
+        *n += 1;
+        CompileSlot
+    }
+}
+
+impl Drop for CompileSlot {
+    fn drop(&mut self) {
+        let (running, freed) = &COMPILES;
+        *running.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        freed.notify_one();
     }
 }
 

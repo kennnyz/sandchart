@@ -2,11 +2,12 @@
 //! which the UI mock's TEST-ONLY copy is checked against too.
 
 use sandchart_core::aggregate::aggregate;
+use sandchart_core::marks::{Mark, MarkBody, Shape};
 use sandchart_core::replay::{
     Command, MAX_CANDLES, MAX_COMMANDS, MAX_FILE_BYTES, ReplayFile, Simulation, Stats, Trade,
     candle_hash, revealed, simulate,
 };
-use sandchart_core::{Candle, Instrument, InstrumentId, Side, Timeframe};
+use sandchart_core::{Anchor, Candle, Instrument, InstrumentId, Side, Timeframe};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -49,10 +50,44 @@ struct View {
 }
 
 #[derive(Deserialize)]
+struct MarksCase {
+    name: String,
+    /// Fields of the version 3 file to replace; `null` removes the field.
+    change: serde_json::Map<String, serde_json::Value>,
+    marks: Option<usize>,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct V3 {
+    file: serde_json::Value,
+    text: Vec<String>,
+    expect: Simulation,
+}
+
+#[derive(Deserialize)]
+struct V1WithMarks {
+    name: String,
+    case: String,
+    error: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Marks {
+    v2_case: String,
+    v2_text: Vec<String>,
+    v3: V3,
+    cases: Vec<MarksCase>,
+    v1_with_marks: V1WithMarks,
+}
+
+#[derive(Deserialize)]
 struct Fixture {
     cases: Vec<Case>,
     files: Vec<FileCase>,
     views: Vec<View>,
+    marks: Marks,
 }
 
 fn fixture() -> Fixture {
@@ -242,6 +277,7 @@ fn session(n: usize) -> ReplayFile {
         start: T0 + 3 * H,
         cut: T0 + n as i64 * H,
         caught_up_at: None,
+        marks: Vec::new(),
         commands: vec![
             Command::Open {
                 time: T0 + 3 * H,
@@ -411,6 +447,111 @@ fn rescaled_moves_prices_volumes_and_levels_but_no_time() {
     assert_eq!(file.rescaled(19, 5), None);
 }
 
+#[test]
+fn rescaled_moves_the_prices_of_marks_but_no_time() {
+    let mut file = session(4);
+    let a = Anchor { t: T0, p: 10_005 };
+    let b = Anchor {
+        t: T0 + H,
+        p: 9_994,
+    };
+    let note = Mark {
+        time: T0 + 4 * H,
+        body: MarkBody::Note { text: "x".into() },
+    };
+    file.marks = vec![
+        Mark {
+            time: T0 + 3 * H,
+            body: MarkBody::Draw {
+                id: "d1".into(),
+                shape: Shape::Level { p: 10_015 },
+                label: None,
+            },
+        },
+        Mark {
+            time: T0 + 4 * H,
+            body: MarkBody::Draw {
+                id: "d2".into(),
+                shape: Shape::Zone {
+                    a,
+                    b,
+                    extend_right: true,
+                },
+                label: Some("z".into()),
+            },
+        },
+        note.clone(),
+    ];
+    let down = file.rescaled(1, 5).unwrap();
+    // Half away from zero: 1001.5 -> 1002, 1000.5 -> 1001, 999.4 -> 999.
+    let shapes: Vec<Shape> = down
+        .marks
+        .iter()
+        .filter_map(|m| match &m.body {
+            MarkBody::Draw { shape, .. } => Some(*shape),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        shapes,
+        [
+            Shape::Level { p: 1_002 },
+            Shape::Zone {
+                a: Anchor { t: T0, p: 1_001 },
+                b: Anchor { t: T0 + H, p: 999 },
+                extend_right: true,
+            },
+        ]
+    );
+    assert_eq!(
+        down.marks.iter().map(|m| m.time).collect::<Vec<_>>(),
+        [T0 + 3 * H, T0 + 4 * H, T0 + 4 * H]
+    );
+    assert_eq!(down.marks[2], note);
+    assert_eq!(file.rescaled(2, 5).unwrap(), file);
+}
+
+/// A zone that a coarser price scale would flatten onto one tick is kept one tick tall: the
+/// later edge (b) moves a tick away from a, in their order, staying positive; a file whose
+/// exchange changed its tick size stays openable.
+#[test]
+fn rescaled_keeps_a_collapsing_zone_one_tick_tall() {
+    let zone = |pa: i64, pb: i64| Mark {
+        time: T0 + 3 * H,
+        body: MarkBody::Draw {
+            id: "d1".into(),
+            shape: Shape::Zone {
+                a: Anchor { t: T0, p: pa },
+                b: Anchor { t: T0 + H, p: pb },
+                extend_right: false,
+            },
+            label: None,
+        },
+    };
+    let edges = |f: &ReplayFile| match &f.marks[0].body {
+        MarkBody::Draw {
+            shape: Shape::Zone { a, b, .. },
+            ..
+        } => (a.p, b.p),
+        other => panic!("{other:?}"),
+    };
+    let mut file = session(4);
+    // 1000.1 and 1000.2 at one decimal are both 1000 (hand-rounded).
+    file.marks = vec![zone(10_001, 10_002)];
+    assert_eq!(edges(&file.rescaled(1, 5).unwrap()), (1_000, 1_001));
+    file.marks = vec![zone(10_002, 10_001)];
+    assert_eq!(edges(&file.rescaled(1, 5).unwrap()), (1_000, 999));
+    // At zero decimals 0.02 and 0.01 are both 0: the edges start at one tick, and as b
+    // cannot go below it, a moves up instead.
+    file.marks = vec![zone(2, 1)];
+    assert_eq!(edges(&file.rescaled(0, 5).unwrap()), (2, 1));
+    file.marks = vec![zone(1, 2)];
+    assert_eq!(edges(&file.rescaled(0, 5).unwrap()), (1, 2));
+    // Edges that stay apart are as rounded.
+    file.marks = vec![zone(10_000, 10_100)];
+    assert_eq!(edges(&file.rescaled(1, 5).unwrap()), (1_000, 1_010));
+}
+
 /// A version 1 file opens in times on its timeframe and saves as version 2 with the same
 /// trades; the version 2 text opens to the same session.
 #[test]
@@ -489,4 +630,191 @@ fn version_1_indices_are_checked_with_the_version_1_rules() {
         "command 1: bar 3 is outside the replay (1..=2)"
     );
     assert_eq!(err(v1(1, 2, 2)), "command 1: no open trade to close");
+}
+
+/// Lines of a fixture text, each ending in a newline.
+fn text(lines: &[String]) -> String {
+    lines.iter().map(|l| format!("{l}\n")).collect()
+}
+
+/// The fixture's version 3 file with the fields of `name`'s case replaced.
+fn changed_v3(m: &Marks, name: &str) -> serde_json::Value {
+    let c = m.cases.iter().find(|c| c.name == name).unwrap();
+    let mut file = m.v3.file.clone();
+    let obj = file.as_object_mut().unwrap();
+    for (k, v) in &c.change {
+        if v.is_null() {
+            obj.remove(k);
+        } else {
+            obj.insert(k.clone(), v.clone());
+        }
+    }
+    file
+}
+
+fn read(v: &serde_json::Value) -> Result<(ReplayFile, Simulation), String> {
+    ReplayFile::from_json(&serde_json::to_vec(v).unwrap())
+}
+
+#[test]
+fn a_version_3_file_round_trips_with_its_sha256() {
+    let m = fixture().marks;
+    let (file, sim) = read(&m.v3.file).unwrap();
+    assert_sim(&sim, &m.v3.expect, "version 3");
+    assert_eq!(file.marks.len(), 6);
+    assert_eq!(candle_hash(&file.candles), m.v3.file["sha256"]);
+    let written = file.to_json();
+    assert_eq!(written, text(&m.v3.text));
+    let (back, _) = ReplayFile::from_json(written.as_bytes()).unwrap();
+    assert_eq!(back, file);
+}
+
+#[test]
+fn a_session_without_marks_writes_version_2_bytes() {
+    let f = fixture();
+    let case = f.files.iter().find(|c| c.name == f.marks.v2_case).unwrap();
+    let (file, _) = read(&case.file).unwrap();
+    assert!(file.marks.is_empty());
+    assert_eq!(file.to_json(), text(&f.marks.v2_text));
+    // A version 3 file whose marks are all gone saves as version 2, byte for byte.
+    let (mut v3, _) = read(&f.marks.v3.file).unwrap();
+    v3.marks.clear();
+    assert_eq!(v3.to_json(), text(&f.marks.v2_text));
+}
+
+#[test]
+fn version_3_files_match_the_fixture() {
+    let m = fixture().marks;
+    assert!(m.cases.len() >= 15);
+    for c in &m.cases {
+        let got = read(&changed_v3(&m, &c.name));
+        match (c.marks, &c.error) {
+            (Some(n), None) => {
+                let (file, sim) = got.unwrap();
+                assert_eq!(file.marks.len(), n, "{}", c.name);
+                assert_sim(&sim, &m.v3.expect, &c.name);
+            }
+            // serde adds where in the text it failed; the fixture holds the message before it.
+            (None, Some(msg)) => {
+                let err = got.unwrap_err();
+                assert!(err.starts_with(msg.as_str()), "{}: {err}", c.name);
+            }
+            _ => panic!("{}: needs exactly one of marks and error", c.name),
+        }
+    }
+}
+
+#[test]
+fn version_2_with_marks_is_refused() {
+    let f = fixture();
+    let m = &f.marks;
+    for name in [
+        "a version 2 file with marks is refused",
+        "a version 2 file with an empty marks list is refused",
+    ] {
+        let c = m.cases.iter().find(|c| c.name == name).unwrap();
+        let err = read(&changed_v3(m, name)).unwrap_err();
+        assert_eq!(Some(err), c.error.clone(), "{name}");
+    }
+    let v1 = &m.v1_with_marks;
+    let mut file = f
+        .files
+        .iter()
+        .find(|c| c.name == v1.case)
+        .unwrap()
+        .file
+        .clone();
+    file["marks"] = serde_json::json!([]);
+    assert_eq!(read(&file).unwrap_err(), v1.error, "{}", v1.name);
+}
+
+#[test]
+fn version_3_mark_after_cut_is_refused() {
+    let m = fixture().marks;
+    let name = "a version 3 mark after the cut is refused";
+    let c = m.cases.iter().find(|c| c.name == name).unwrap();
+    assert_eq!(Some(read(&changed_v3(&m, name)).unwrap_err()), c.error);
+}
+
+#[test]
+fn marks_do_not_change_simulation() {
+    let m = fixture().marks;
+    let (with, sim_with) = read(&m.v3.file).unwrap();
+    let mut bare = m.v3.file.clone();
+    bare.as_object_mut().unwrap().remove("marks");
+    bare["version"] = serde_json::json!(2);
+    let (without, sim_without) = read(&bare).unwrap();
+    assert_eq!(sim_with, sim_without);
+    assert_eq!(with.simulate().unwrap(), without.simulate().unwrap());
+    assert_eq!(
+        (with.commands, with.candles),
+        (without.commands, without.candles)
+    );
+}
+
+#[test]
+fn notes_and_labels_with_quotes_escapes_newlines_and_astral_characters_round_trip() {
+    let m = fixture().marks;
+    let (mut file, _) = read(&m.v3.file).unwrap();
+    let odd = "a \"quote\", a \\ backslash,\na newline and \u{1F600}";
+    let label = "\"\\\n\u{1F600}";
+    for mark in &mut file.marks {
+        match &mut mark.body {
+            MarkBody::Note { text } => *text = odd.into(),
+            MarkBody::Draw { label: l, .. } => *l = Some(label.into()),
+            _ => {}
+        }
+    }
+    let written = file.to_json();
+    let (back, _) = ReplayFile::from_json(written.as_bytes()).unwrap();
+    assert_eq!(back, file);
+    assert!(
+        back.marks
+            .iter()
+            .any(|m| m.body == MarkBody::Note { text: odd.into() })
+    );
+}
+
+#[test]
+fn a_file_with_2001_marks_is_refused() {
+    let m = fixture().marks;
+    let mut file = m.v3.file.clone();
+    let start = file["start"].clone();
+    let note = serde_json::json!({"kind": "note", "time": start, "text": "x"});
+    file["marks"] = serde_json::Value::Array(vec![note.clone(); 2_000]);
+    assert_eq!(read(&file).unwrap().0.marks.len(), 2_000);
+    file["marks"] = serde_json::Value::Array(vec![note; 2_001]);
+    let err = read(&file).unwrap_err();
+    assert!(
+        err.starts_with("not a replay file: at most 2000 marks"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_file_with_marks_twice_is_refused() {
+    let m = fixture().marks;
+    let text = serde_json::to_string(&m.v3.file).unwrap();
+    let twice = text.replacen("\"marks\":", "\"marks\":[],\"marks\":", 1);
+    assert_ne!(twice, text);
+    let err = ReplayFile::from_json(twice.as_bytes()).unwrap_err();
+    assert!(
+        err.starts_with("not a replay file: duplicate field `marks`"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_version_1_file_with_null_marks_is_refused() {
+    let f = fixture();
+    let v1 = &f.marks.v1_with_marks;
+    let mut file = f
+        .files
+        .iter()
+        .find(|c| c.name == v1.case)
+        .unwrap()
+        .file
+        .clone();
+    file["marks"] = serde_json::Value::Null;
+    assert_eq!(read(&file).unwrap_err(), v1.error);
 }

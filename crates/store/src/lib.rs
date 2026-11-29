@@ -3,7 +3,10 @@
 //!
 //! All prices and volumes are stored as `INTEGER` ticks; floats never touch the database.
 
+mod agent;
 mod migrations;
+
+pub use agent::AgentSessionRow;
 
 use std::path::Path;
 use std::time::Duration;

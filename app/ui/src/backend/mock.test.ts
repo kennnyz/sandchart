@@ -151,6 +151,21 @@ describe("mock backend", () => {
       expect(values(bb, "upper")[0]).toBeGreaterThan(values(bb, "lower")[0]!);
     });
 
+    it("draws setups as up markers at bars inside the cut", async () => {
+      const b = createMockBackend({ candles: 600, indicators: ["setups"] });
+      const page = await b.getCandles(id, "1h");
+      const [r] = await b.computeIndicators(id, "1h", page.time[100]!);
+      const d = ok(r!).series[0]!.data;
+      if (!("markers" in d)) throw new Error("not markers");
+      expect(d.markers.length).toBeGreaterThan(0);
+      for (const m of d.markers) {
+        expect(m.shape).toBe("up");
+        expect(["PB", "SW", "PB+SW"]).toContain(m.text);
+        expect(m.index).toBeGreaterThanOrEqual(0);
+        expect(m.index).toBeLessThan(page.time.length - 100);
+      }
+    });
+
     it("lists a broken module and a service error with indicatorProblems, and removes it", async () => {
       const b = createMockBackend({ candles: 300, indicatorProblems: true });
       const list = await b.listIndicators();
@@ -495,5 +510,86 @@ describe("mock alerts", () => {
     await expect(
       b.setAlert({ id: "more", instrument: id, priceScale: 2, kind: { kind: "price", price: 1 }, direction: "cross" }),
     ).rejects.toMatchObject({ message: expect.stringContaining("at most 100 alerts can be active") });
+  });
+
+  describe("follow, as the engine's", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    async function followed(speed: number | null) {
+      const b = createMockBackend({ candles: 2000 });
+      const events: string[] = [];
+      b.onAgentSession((e) => events.push(e.kind));
+      const id = b.agent.begin({ back: 300 });
+      await b.replayFollow(id);
+      await b.replayFollowSpeed(speed);
+      return { b, events };
+    }
+
+    it("a failed row while behind shows the last good cut at once, then no more moves", async () => {
+      vi.useFakeTimers();
+      const { b, events } = await followed(1);
+      b.agent.step(10);
+      await vi.waitFor(() => expect(events).toContain("changed"));
+      expect((await b.replayFollowStatus())!.behind).toBeGreaterThan(0);
+      events.length = 0;
+      b.agent.corrupt();
+      expect(events).toEqual(["changed", "failed"]);
+      expect((await b.replayFollowStatus())!.behind).toBe(0);
+      // More than a beat at 1 bar a second: nothing moves any more.
+      await vi.advanceTimersByTimeAsync(1_200);
+      expect(events).toEqual(["changed", "failed"]);
+    });
+
+    it("at Live a stale held while behind is sent when the jump catches up", async () => {
+      const { b, events } = await followed(1);
+      b.agent.step(10);
+      await vi.waitFor(() => expect(events).toContain("changed"));
+      b.agent.stale();
+      expect(events).not.toContain("stale");
+      await b.replayFollowSpeed(null);
+      expect((await b.replayFollowStatus())!.behind).toBe(0);
+      expect(events.at(-1)).toBe("stale");
+    });
+  });
+});
+
+describe("mock agent marks (TEST-ONLY mirror of the engine)", () => {
+  it("shows the marks up to the cut, versions them, and keeps them in a version 3 file", async () => {
+    const b = createMockBackend({ candles: 2000 });
+    const id = b.agent.begin({ back: 50 });
+    const d1 = b.agent.draw({ shape: "level", p: 9_000 }, "support");
+    const i1 = b.agent.indicatorOn("builtin.bollinger");
+    b.agent.step(2);
+    b.agent.note("long at the support");
+    expect([d1, i1]).toEqual(["d1", "i1"]);
+    await b.replayFollow(id);
+    await b.replayFollowSpeed(null);
+    const read = await b.replayMarks("1h");
+    expect(read.version).toBe((await b.replayState("1h", 0, 0)).marksVersion);
+    const v = read.view;
+    expect(v.drawings).toMatchObject([{ id: "d1", shape: { shape: "level", p: 9_000 }, label: "support" }]);
+    expect(v.notes.map((n) => n.text)).toEqual(["long at the support"]);
+    expect(v.indicators.map((i) => [i.id, i.module])).toEqual([["i1", "builtin.bollinger"]]);
+    const ind = await b.replayMarkIndicators("1h", 0);
+    expect(ind.map((r) => [r.instance, "ok" in r.result])).toEqual([["i1", true]]);
+
+    // A step without marks keeps the version; a mark changes it.
+    const v1 = (await b.replayState("1h", 0, 0)).marksVersion;
+    b.agent.step(1);
+    expect((await b.replayState("1h", 0, 0)).marksVersion).toBe(v1);
+    b.agent.erase(d1);
+    expect((await b.replayState("1h", 0, 0)).marksVersion).not.toBe(v1);
+    expect((await b.replayMarks("1h")).view.drawings).toEqual([]);
+    expect(() => b.agent.erase(d1)).toThrow("no active drawing d1");
+
+    await b.replaySave();
+    const text = b.replayFile()!;
+    expect(text).toContain('"version": 3');
+    expect(text).toContain('"marks": [');
+    await b.replayExit();
+    await b.replayOpen(new TextEncoder().encode(text));
+    expect((await b.replayMarks("1h")).view.notes.map((n) => n.text)).toEqual(["long at the support"]);
   });
 });

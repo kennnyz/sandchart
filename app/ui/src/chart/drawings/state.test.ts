@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Anchor, Drawing } from "../../backend/types";
 import { PriceScale } from "../scale";
+import { countingArray } from "./testReads";
 import { Coords } from "./geometry";
 import type { ToolId } from "./registry";
 import { DrawingState, HISTORY_LIMIT, type DrawingChange } from "./state";
@@ -480,21 +481,28 @@ describe("a drawing the engine stored differently", () => {
   });
 });
 
+
 describe("DrawingState with many drawings", () => {
   it("keeps selection checks constant-time with 2000 selected", () => {
     const { s } = setup();
-    const list = Array.from({ length: 2000 }, (_, i) => stored(`d${i}`, i, i));
+    const n = 2000;
+    const list = Array.from({ length: n }, (_, i) => stored(`d${i}`, i, i));
     s.reset(list);
-    const t0 = performance.now();
     s.setSelection(list.map((d) => d.id));
+    // Every read of the drawings or the selection is counted, in any kind of loop.
+    const count = { reads: 0 };
+    s.drawings = countingArray(s.drawings, count);
+    const st = s as unknown as { picked: readonly string[] };
+    st.picked = countingArray(st.picked, count);
+    let hits = 0;
     // A hit test asks every drawing whether it is selected, on every pointer move.
-    let n = 0;
-    for (let move = 0; move < 50; move++) for (const d of list) if (s.isSelected(d.id)) n++;
-    expect(s.selectedDrawings()).toHaveLength(2000);
+    for (let move = 0; move < 50; move++) for (const d of list) if (s.isSelected(d.id)) hits++;
     for (const d of list) s.byId(d.id);
-    const ms = performance.now() - t0;
-    expect(n).toBe(100_000);
-    // Linear scans take hundreds of ms here; a set and a map take a few.
-    expect(ms).toBeLessThan(40);
+    expect(hits).toBe(50 * n);
+    // A set and a map read nothing per check; a scan of the selection per check would read
+    // 50 * n * n / 2 elements (100 million).
+    expect(count.reads).toBe(0);
+    expect(s.selectedDrawings()).toHaveLength(n);
+    expect(count.reads).toBeLessThanOrEqual(2 * n);
   });
 });

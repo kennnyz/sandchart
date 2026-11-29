@@ -8,7 +8,7 @@ type Rect = Extract<DrawingBody, { kind: "rect" }>;
 /** Fill opacity of a zone, relative to its line. */
 export const RECT_FILL_ALPHA = 0.15;
 
-interface RectGeom {
+export interface RectGeom {
   ax: number;
   ay: number;
   bx: number;

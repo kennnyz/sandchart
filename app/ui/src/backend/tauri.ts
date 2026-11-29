@@ -1,6 +1,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
+  AgentSessionEvent,
   Alert,
   Backend,
   ComputedIndicator,
@@ -122,6 +123,24 @@ export const tauriBackend: Backend = {
   // A typed array goes as the raw request body: up to 32 MiB without a JSON array of numbers.
   replayOpen: (bytes) => invoke("replay_open", bytes),
   replayExit: () => invoke("replay_exit"),
+  replayMarks: (tf) => invoke("replay_marks", { tf }),
+  async replayMarkIndicators(tf, fromTime) {
+    const wire = await invoke<WireResult[]>("replay_mark_indicators", { tf, fromTime });
+    return wire.map(fromWire);
+  },
+  agentSessions: () => invoke("agent_sessions"),
+  replayFollow: (id) => invoke("replay_follow", { id }),
+  replayUnfollow: () => invoke("replay_unfollow"),
+  replayFollowStatus: () => invoke("replay_follow_status"),
+  replayFollowPause: (paused) => invoke("replay_follow_pause", { paused }),
+  replayFollowSeek: (cut) => invoke("replay_follow_seek", { cut }),
+  replayFollowStep: (forward) => invoke("replay_follow_step", { forward }),
+  replayReview: () => invoke("replay_review"),
+  replayFollowSpeed: (barsPerSecond) => invoke("replay_follow_speed", { barsPerSecond }),
+  onAgentSession(cb) {
+    const unlisten = listen<AgentSessionEvent>("agent-session", (e) => cb(e.payload));
+    return () => void unlisten.then((stop) => stop());
+  },
   getAlerts: () => invoke("get_alerts"),
   setAlert: (alert) => invoke("set_alert", { alert }),
   rearmAlert: (id) => invoke("rearm_alert", { id }),
