@@ -944,3 +944,25 @@ test("a saved file reviews from its start with its note holds and ends at its la
   await expect(page.getByTestId("replay-step")).toBeVisible();
   expect(await Promise.all(ids.map((id) => stat(page, id).textContent()))).toEqual(panel);
 });
+
+test("the marker tooltip stays inside the chart with many long notes on one bar", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 640 });
+  await openChart(page);
+  await watch(page);
+  const long = "A long piece of reasoning. ".repeat(23);
+  for (let i = 0; i < 4; i++) await agent(page, "note", `${i + 1}. ${long}`);
+  await expect(page.getByTestId("replay-note")).toBeVisible();
+  await frames(page);
+  const box = (await page.getByTestId("chart").boundingBox())!;
+  const mk = (await dbg(page)).noteMarkers.at(-1)!;
+  await page.mouse.move(box.x + mk.x, box.y + mk.y);
+  const tip = page.getByTestId("marks-tip");
+  await expect(tip).toBeVisible();
+  await expect(tip.getByTestId("marks-tip-more")).toContainText("more in Notes");
+  await expect(async () => {
+    const t = (await tip.boundingBox())!;
+    expect(t.y).toBeGreaterThanOrEqual(box.y);
+    expect(t.y + t.height).toBeLessThanOrEqual(box.y + box.height);
+    expect(t.height).toBeLessThanOrEqual(0.6 * box.height + 1);
+  }).toPass({ timeout: 3_000 });
+});
