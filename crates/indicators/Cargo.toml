@@ -16,7 +16,9 @@ sha2 = "0.10"
 thiserror.workspace = true
 # Only for the AsyncWrite trait that wasmtime-wasi's StdoutStream requires.
 tokio = { version = "1", default-features = false }
-wasmtime = { version = "51", default-features = false, features = ["addr2line", "component-model", "cranelift", "demangle", "parallel-compilation", "runtime", "std"] }
+# No "parallel-compilation": wasmtime would compile on rayon's shared 2 MiB worker stacks, which
+# a debug build under load overflowed (an abort); a module compiles on its own thread instead.
+wasmtime = { version = "51", default-features = false, features = ["addr2line", "component-model", "cranelift", "demangle", "runtime", "std"] }
 wasmtime-wasi = { version = "51", default-features = false, features = ["p2"] }
 
 [dev-dependencies]

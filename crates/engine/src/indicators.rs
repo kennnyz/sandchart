@@ -322,10 +322,21 @@ fn load_all(
     housekeeping: bool,
 ) {
     let mut keep = Vec::new();
-    for (id, bytes) in builtins() {
+    // Each module compiles on one thread, so the built-ins load side by side.
+    let loads: Vec<_> = std::thread::scope(|s| {
+        let loading: Vec<_> = builtins()
+            .iter()
+            .map(|(_, bytes)| s.spawn(move || runtime.load(bytes)))
+            .collect();
+        loading
+            .into_iter()
+            .map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+            .collect()
+    });
+    for ((id, bytes), loaded) in builtins().iter().zip(loads) {
         let hash = module_hash(bytes);
         keep.push(hash);
-        match runtime.load(bytes) {
+        match loaded {
             Ok(module) => {
                 guard(modules).insert(
                     (*id).to_owned(),
