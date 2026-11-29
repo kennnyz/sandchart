@@ -419,8 +419,40 @@ for (const lang of ["en", "ru"] as const) {
     await page.getByTestId("replay-file").setInputFiles({ name: "agent.replay", mimeType: "application/json", buffer: Buffer.from(text) });
     await expect(page.getByTestId("replay-step")).toBeVisible();
     await fits(page);
+    // No room for its name here: the review button is its icon.
+    await expect(page.getByTestId("replay-review").locator(".replay-review-label")).toBeHidden();
     await page.getByTestId("replay-review").click();
     await expect(page.getByTestId("review-close")).toBeVisible();
+    await fits(page);
+  });
+
+  test(`a wide window names Review from start in full (${lang})`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 800 });
+    await page.addInitScript((l) => localStorage.setItem("sandchart.lang", l), lang);
+    await openChart(page);
+    await agent(page, "begin");
+    await pick(page);
+    await page.getByTestId("replay-watch").click();
+    await expect(page.getByTestId("replay-agent")).toBeVisible();
+    await agent(page, "step", 2);
+    await page.getByTestId("replay-save").click();
+    await expect.poll(() => savedFile(page)).not.toBeNull();
+    const text = (await savedFile(page))!;
+    await page.getByTestId("replay-disconnect").click();
+    await page.getByTestId("replay-exit").click();
+    await pick(page);
+    await page.getByTestId("replay-file").setInputFiles({ name: "agent.replay", mimeType: "application/json", buffer: Buffer.from(text) });
+    await expect(page.getByTestId("replay-step")).toBeVisible();
+    const label = page.getByTestId("replay-review").locator(".replay-review-label");
+    // Beside the watchlist the manual bar's own labels take the room: its icon only.
+    await expect(label).toBeHidden();
+    await fits(page);
+    await page.getByTestId("watchlist-hide").click();
+    await expect(label).toBeVisible();
+    await expect(label).toHaveText(lang === "en" ? "Review from start" : /\S/);
+    // Whole, not cut: the button is as wide as its icon and name.
+    const clip = await page.getByTestId("replay-review").evaluate((b) => ({ scroll: b.scrollWidth, client: b.clientWidth }));
+    expect(clip.scroll).toBeLessThanOrEqual(clip.client);
     await fits(page);
   });
 }
@@ -800,7 +832,8 @@ async function fits(page: Page): Promise<void> {
 
 async function fitsNow(page: Page): Promise<void> {
   const bar = (await page.getByTestId("replay-bar").boundingBox())!;
-  const side = (await page.locator(".side").boundingBox())!;
+  // No side column once the watchlist is hidden.
+  const side = (await page.locator(".side").count()) ? await page.locator(".side").boundingBox() : null;
   const boxes = await page.getByTestId("replay-bar").locator("button, .replay-time, .replay-agent, .replay-behind").evaluateAll((els) =>
     els.map((e) => {
       const r = e.getBoundingClientRect();
@@ -812,11 +845,11 @@ async function fitsNow(page: Page): Promise<void> {
     expect(b.width, b.id).toBeGreaterThan(0);
     expect(b.left, b.id).toBeGreaterThanOrEqual(bar.x);
     expect(b.right, b.id).toBeLessThanOrEqual(bar.x + bar.width);
-    expect(b.right, b.id).toBeLessThanOrEqual(side.x);
+    if (side) expect(b.right, b.id).toBeLessThanOrEqual(side.x);
   }
   // The note line under the chart stays in the chart's column too.
-  const note = await page.getByTestId("replay-note").boundingBox();
-  if (note) expect(note.x + note.width).toBeLessThanOrEqual(side.x);
+  const note = (await page.getByTestId("replay-note").count()) ? await page.getByTestId("replay-note").boundingBox() : null;
+  if (note && side) expect(note.x + note.width).toBeLessThanOrEqual(side.x);
 }
 
 test("pause holds the shown bar while the agent goes on, and the lag grows", async ({ page }) => {

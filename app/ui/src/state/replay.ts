@@ -543,6 +543,8 @@ export class ReplayController {
     if (!this.watching) return Promise.resolve();
     return this.run(async () => {
       if (!this.watching) return;
+      // A pick replaces the pace "Go live" would have restored.
+      this.restoreSpeed = undefined;
       await this.backend.replayFollowSpeed(speed);
       // Shown once in force.
       if (this.watching) this.set({ followSpeed: speed });
@@ -639,6 +641,7 @@ export class ReplayController {
       const st = await this.backend.replayFollowStatus();
       if (!this.watching || !st) return;
       if (st.atTarget && (st.paused || !this.newestIsLive)) return;
+      await this.settleSpeed();
       await this.backend.replayFollowPause(!st.paused);
     });
   }
@@ -654,6 +657,7 @@ export class ReplayController {
       try {
         const st = await this.backend.replayFollowStatus();
         if (!this.watching || !st || (forward ? st.atTarget : st.atStart)) return;
+        await this.settleSpeed();
         try {
           await this.backend.replayFollowStep(forward);
         } catch (e) {
@@ -670,7 +674,21 @@ export class ReplayController {
   watchSeek(cut: number): Promise<void> {
     if (!this.watching) return Promise.resolve();
     // Resolves once the redraw its event queued has run: the chart then shows that moment.
-    return this.run(() => this.backend.replayFollowSeek(cut)).then(() => this.queue);
+    return this.run(async () => {
+      await this.settleSpeed();
+      await this.backend.replayFollowSeek(cut);
+    }).then(() => this.queue);
+  }
+
+  /**
+   * A pause, step or seek before "Go live" reached the newest bar: the chosen pace goes back to
+   * the engine now, so play later runs at the speed the picker shows.
+   */
+  private async settleSpeed(): Promise<void> {
+    const back = this.restoreSpeed;
+    if (back === undefined) return;
+    this.restoreSpeed = undefined;
+    if (back !== null) await this.backend.replayFollowSpeed(back);
   }
 
   /**

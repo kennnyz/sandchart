@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMockBackend } from "../backend/mock";
 import type { CandleColumns, LiveEvent, ReplayCommand, ReplayState, TimeframeCode } from "../backend/types";
 import { TIMEFRAME_CODES } from "../backend/types";
@@ -1475,6 +1475,11 @@ describe("the results panel with an agent's notes", () => {
 });
 
 describe("reviewing a session", () => {
+  // Real time here: an earlier describe can leave fake timers on.
+  beforeEach(() => {
+    vi.useRealTimers();
+  });
+
   async function watchingAt(speed: FollowSpeed = null) {
     const backend = createMockBackend({ candles: 2000 });
     const c = new ReplayController(backend, () => undefined);
@@ -1539,6 +1544,46 @@ describe("reviewing a session", () => {
     expect(c.followSpeed).toBe(5);
     await vi.waitFor(() => expect(speed).toHaveBeenLastCalledWith(5));
     expect(c.status).toMatchObject({ paused: false, atTarget: true });
+  });
+
+  it("a speed picked, or a pause, before Go live reaches the newest bar is not overwritten", async () => {
+    const { backend, c } = await watchingAt(5);
+    backend.agent.step(3);
+    await vi.waitFor(() => expect(c.status?.atTarget).toBe(true));
+    await c.watchTogglePlay();
+    backend.agent.step(6);
+    await vi.waitFor(() => expect(c.behind).toBeGreaterThan(0));
+    const speed = vi.spyOn(backend, "replayFollowSpeed");
+    // Hold the status at "not there yet" so the restore stays pending.
+    const status = vi.spyOn(backend, "replayFollowStatus");
+    status.mockImplementation(async () => ({ behind: 3, paused: false, reviewing: false, atStart: false, atTarget: false }));
+    await c.watchToNewest();
+    const newest = async () => (await backend.agentSessions())[0]!.cut;
+    await vi.waitFor(async () => expect(c.view!.cut).toBe(await newest()));
+    await c.setFollowSpeed(2);
+    status.mockRestore();
+    // The next news reads the real status: at the newest now, where a pending restore would go out.
+    backend.agent.step(1);
+    await vi.waitFor(() => expect(c.status?.atTarget).toBe(true));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(speed.mock.calls).toEqual([[null], [2]]);
+    expect(c.followSpeed).toBe(2);
+
+    // A pause in that window sends the picked pace back at once, and nothing later overwrites it.
+    await c.watchTogglePlay();
+    backend.agent.step(4);
+    await vi.waitFor(() => expect(c.behind).toBeGreaterThan(0));
+    speed.mockClear();
+    const held = vi.spyOn(backend, "replayFollowStatus");
+    held.mockImplementation(async () => ({ behind: 3, paused: false, reviewing: false, atStart: false, atTarget: false }));
+    await c.watchToNewest();
+    await vi.waitFor(async () => expect(c.view!.cut).toBe(await newest()));
+    await c.watchStep(false);
+    held.mockRestore();
+    backend.agent.step(1);
+    await vi.waitFor(() => expect(c.status?.paused).toBe(true));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(speed.mock.calls).toEqual([[null], [2]]);
   });
 
   it("a held key drops steps while one is on the way, and stops quietly at the start", async () => {

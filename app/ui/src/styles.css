@@ -1434,6 +1434,12 @@ button:disabled {
     width: auto;
     min-width: 128px;
   }
+  /* Named: as wide as its icon and name, not the icon's square. */
+  .replay-bar .replay-status .replay-review {
+    width: auto;
+    padding: 0 6px;
+    white-space: nowrap;
+  }
 }
 /* Off by its own press (aria-disabled), still focusable: looks like a disabled button. */
 .replay-bar button[aria-disabled="true"] {
