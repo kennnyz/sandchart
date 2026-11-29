@@ -21,7 +21,7 @@
 
 ## Features
 
-- Candlestick chart with volume: pan and zoom with mouse or trackpad (including pinch), crosshair with an OHLC legend, auto scale and logarithmic scale. The price axis grows to fit long prices such as `120 587.50` or `0.00001234`.
+- Candlestick chart with volume: pan and zoom with mouse or trackpad (including pinch), crosshair with an OHLC legend, auto scale and logarithmic scale. Dragging the chart up or down turns auto scale off; a double-click on the price axis turns it back on. The price axis grows to fit long prices such as `120 587.50` or `0.00001234`.
 - Timeframes from 1 minute to 1 month, each fetched natively from Binance and cached.
 - Live updates of the forming candle over WebSocket. After a dropped connection or a sleeping laptop, the missed candles are fetched again, so the chart has no gaps.
 - Polite to the exchange: retries back off (1, 2, 4… up to 30 s) and honour Binance's `Retry-After`.

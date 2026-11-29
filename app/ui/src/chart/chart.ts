@@ -104,14 +104,15 @@ export interface AlertMenuAt {
 }
 
 /**
- * A press being dragged. `pick`: where a press began while a replay start is picked; it
- * picks the bar on release unless the pointer moved `PICK_SLOP` px or more (a pan).
+ * A press being dragged. `startY`: where it began. `pick`: where a press began while a replay
+ * start is picked; it picks the bar on release unless the pointer moved `PICK_SLOP` px or more (a pan).
  */
 type Drag = {
   kind: "pan" | "price" | "drawing" | "replay" | "alert";
   pointerId: number;
   lastX: number;
   lastY: number;
+  startY: number;
   pick?: { x: number; y: number } | null;
   /** Where a pan began: a release there (within PICK_SLOP) on a note marker picks that note. */
   from?: { x: number; y: number };
@@ -119,6 +120,9 @@ type Drag = {
 
 /** A press that moves this far (CSS px) before release pans instead of picking a replay start. */
 export const PICK_SLOP = 4;
+
+/** A pan turns autoscale off once the press has moved this far (CSS px) up or down. */
+export const PAN_FREEZE_SLOP = 6;
 
 /**
  * Candlestick chart on two stacked Canvas 2D layers: main pane, price axis on the right,
@@ -973,6 +977,8 @@ export class Chart {
       debug.panes = this.ind.panes.length;
       debug.lastBarTime = s.count > 0 ? s.time[s.count - 1]! : null;
       debug.indicatorLastTimes = this.ind.layers.flatMap((l) => (l.computed ? [l.computed.lastTime] : []));
+      debug.autoScale = this.autoScale;
+      debug.priceRange = [scale.min, scale.max];
     }
   }
 
@@ -1044,7 +1050,7 @@ export class Chart {
       // when it did not move (onPointerUp).
       this.mouse = p;
       this.updateCrosshair();
-      this.drag = { kind: "pan", pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY, pick: p };
+      this.drag = { kind: "pan", pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY, startY: e.clientY, pick: p };
       this.canvas.setPointerCapture(e.pointerId);
       return;
     }
@@ -1067,7 +1073,7 @@ export class Chart {
       if (this.alertMoveCb) this.alertLevels.startDrag(alert);
     }
     const kind = level ? "replay" : onDrawing ? "drawing" : alert && this.alertMoveCb ? "alert" : onPriceAxis ? "price" : "pan";
-    this.drag = { kind, pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY, from: p };
+    this.drag = { kind, pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY, startY: e.clientY, from: p };
     this.canvas.setPointerCapture(e.pointerId);
     if (kind === "pan") this.canvas.style.cursor = "grabbing";
     else this.updateCursor(p);
@@ -1134,8 +1140,14 @@ export class Chart {
       d.lastX = e.clientX;
       d.lastY = e.clientY;
       if (d.kind === "pan") {
-        this.view = panBy(this.view, dx);
         if (!this.autoScale) this.shiftPrice(dy, priceH);
+        else if (Math.abs(e.clientY - d.startY) >= PAN_FREEZE_SLOP && this.series.count > 0) {
+          // A vertical pan under autoscale fixes the range on screen, then moves it by the whole
+          // vertical distance of the press, so the price under the pointer follows it.
+          this.freezeScale(priceH);
+          this.shiftPrice(e.clientY - d.startY, priceH);
+        }
+        this.view = panBy(this.view, dx);
       } else {
         this.stretchPrice(dy, priceH);
       }
@@ -1310,7 +1322,7 @@ export class Chart {
     this.manualRange = this.fromScaleSpace([mid - half, mid + half]);
   }
 
-  /** Vertical drag on the plot while autoscale is off moves the price range. */
+  /** Vertical drag on the plot moves the price range (autoscale is off by then). */
   private shiftPrice(dy: number, priceH: number): void {
     if (dy === 0 || priceH <= 0) return;
     const [lo, hi] = this.toScaleSpace(this.manualRange);

@@ -48,6 +48,10 @@ export interface ChartDebug {
   outcomes: Record<string, string>;
   /** Open time of the chart's last bar at the last base frame, null without bars. */
   lastBarTime: number | null;
+  /** Autoscale was on at the last base frame. */
+  autoScale: boolean;
+  /** Lowest and highest price of the price plot at the last base frame. */
+  priceRange: [number, number];
   /** `lastTime` of every indicator layer with a result at the last base frame, in layer order. */
   indicatorLastTimes: number[];
   /** Stop and take handles of the open replay trade at the last base frame, in CSS px of the chart. */
@@ -115,6 +119,8 @@ export function enableChartDebug(): void {
     outcomes: {},
     lastBarTime: null,
     indicatorLastTimes: [],
+    autoScale: true,
+    priceRange: [0, 0],
     replayHandles: null,
     replayClosed: 0,
     alertLevels: [],
