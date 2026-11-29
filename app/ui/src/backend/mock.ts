@@ -668,8 +668,33 @@ interface MockSession {
   caughtUpAt: number | null;
   /** Follows the agent session with this id: read-only, moved by the mock's follow loop. */
   follows?: string;
+  /** A review: the session's own full state is the target the shown cut moves within (TEST-ONLY mirror of `Source::Review`). */
+  review?: MockReview;
+  /** An agent's session left by Disconnect: never stepped or traded. */
+  agentOwned?: boolean;
   /** The session's marks, in order (a followed one: the agent's up to the shown cut). */
   marks: MockMark[];
+}
+
+/** TEST-ONLY: what a reviewed session moves within: its own full state when the review began. */
+interface MockReview {
+  current: number;
+  commands: ReplayCommand[];
+  marks: MockMark[];
+  caughtUpAt: number | null;
+  /** From an agent's session (Disconnect): leaving the review keeps it the agent's. */
+  agent: boolean;
+}
+
+/** TEST-ONLY: the target a watched session moves toward, an agent's row or a review's full state. */
+interface MockTarget {
+  current: number;
+  commands: ReplayCommand[];
+  marks: MockMark[];
+  caughtUpAt: number | null;
+  /** An agent still at work: the session can still grow. */
+  active: boolean;
+  bad: boolean;
 }
 
 /** TEST-ONLY: an agent's session as its row holds it. */
@@ -714,6 +739,8 @@ export function createMockBackend(opts: MockOptions): MockBackend {
   let followTimer: ReturnType<typeof setTimeout> | null = null;
   /** `stale` waits until the shown cut has caught up, as in the engine. */
   let staleWhenCaughtUp = false;
+  /** The watched session's shown cut is paused (a pause, a seek or a step). */
+  let followPaused = false;
   const synced = new Set<() => void>();
   let ready = !opts.instrumentsAfterMs;
   if (!ready) {
@@ -1003,7 +1030,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
       current: Math.max(0, all.length - 1),
       cut,
       // A started session that reached its newest candle has caught up; a followed one ends where the agent's does.
-      atEnd: s.follows ? followedAtEnd(s) : s.current + 1 >= s.total,
+      atEnd: s.follows || s.review ? watchedAtEnd(s) : s.current + 1 >= s.total,
       caughtUp: caughtUpLive(s),
       caughtUpAt: s.caughtUpAt,
       partial: tf !== s.base && last !== undefined && mockCloseTime(tf, last.time) > cut,
@@ -1064,12 +1091,34 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     else catchUp(s);
   }
 
-  function followedAtEnd(s: MockSession): boolean {
-    const a = agents.get(s.follows!);
-    return a !== undefined && s.current === a.current && !a.active;
+  function watchedAtEnd(s: MockSession): boolean {
+    const t = targetOf(s);
+    return t !== null && s.current === t.current && (!t.active || t.caughtUpAt !== null);
+  }
+
+  /** What a watched session moves toward: the followed agent's row, or a review's full state. */
+  function targetOf(s: MockSession | null): MockTarget | null {
+    if (s?.follows) {
+      const a = agents.get(s.follows);
+      return a ? { current: a.current, commands: a.commands, marks: a.marks, caughtUpAt: null, active: a.active, bad: a.bad } : null;
+    }
+    if (s?.review) return { ...s.review, active: false, bad: false };
+    return null;
   }
 
   const followingError = () => problem("this replay follows an agent's session; disconnect to use it yourself");
+  const reviewingError = () => problem("this replay is being reviewed; leave the review to use it yourself");
+  const agentOwnedError = () => problem("this replay is an agent's session; start a replay of your own to trade");
+  /** As `Session::watched` in the engine: a session the owner may not step, trade or re-base. */
+  function checkOwn(s: MockSession): void {
+    if (s.follows) throw followingError();
+    if (s.review) throw reviewingError();
+    if (s.agentOwned) throw agentOwnedError();
+  }
+  /** The base close time of candle `k`. */
+  const closeAt = (s: MockSession, k: number) => mockCloseTime(s.base, reveal(s, true)[k]!.time);
+  /** Index of the candle that closes at the session's start. */
+  const startIndex = (s: MockSession) => reveal(s, true).findIndex((c) => mockCloseTime(s.base, c.time) === s.start);
   const followFailed = () => problem(AGENT_CANDLES_DIFFER);
   const agentCut = (a: MockAgent) => mockCloseTime(a.base, a.make(a.current).time);
   const emitAgent = (e: AgentSessionEvent) => {
@@ -1078,25 +1127,29 @@ export function createMockBackend(opts: MockOptions): MockBackend {
   /** The open session while it follows agent `a`. */
   const follower = (a: MockAgent) => (session?.follows === a.id ? session : null);
 
-  /** Shows the followed session at its candle `k` (at most the agent's), with the agent's commands up to there. */
-  function showAt(s: MockSession, a: MockAgent, k: number): boolean {
+  /** Shows the watched session at its candle `k` (at most the target's), with the target's commands and marks up to there. */
+  function showAt(s: MockSession, a: MockTarget, k: number): boolean {
     const at = Math.min(k, a.current);
     const moved = at !== s.current;
     s.current = at;
     const cut = cutOf(s);
     const commands = a.commands.filter((c) => c.time <= cut);
     const marks = a.marks.filter((m) => m.time <= cut);
-    const changed = moved || commands.length !== s.commands.length || marks.length !== s.marks.length;
+    const caughtUpAt = at === a.current ? a.caughtUpAt : null;
+    const changed = moved || commands.length !== s.commands.length || marks.length !== s.marks.length || caughtUpAt !== s.caughtUpAt;
     s.commands = commands;
     s.marks = marks;
+    s.caughtUpAt = caughtUpAt;
     return changed;
   }
 
   /** Moves the followed session toward the agent's cut: at once when Live, else one candle per beat. */
   function pace(): void {
     const s = session;
-    const a = s?.follows ? agents.get(s.follows) : undefined;
+    const a = targetOf(s);
     if (!s || !a || a.bad || followTimer !== null) return;
+    // Paused: the shown cut stays, whatever the target does.
+    if (followPaused) return;
     if (s.current >= a.current || followSpeed === null) {
       if (showAt(s, a, a.current)) emitAgent({ kind: "changed" });
       sendHeldStale();
@@ -1163,10 +1216,13 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     },
     step(n) {
       const a = lastAgentOrThrow();
+      const was = a.current;
       a.current = Math.min(a.current + n, a.total - 1);
       a.bad = false;
       staleWhenCaughtUp = false;
       agentChanged(a);
+      // As the engine: a row that changes the status (the lag) is one event, also while paused.
+      if (follower(a) && followPaused && a.current !== was) emitAgent({ kind: "changed" });
     },
     open(side, stop, take) {
       agentCommand({ kind: "open", time: agentCut(lastAgentOrThrow()), side, stop, take });
@@ -1187,7 +1243,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
       if (!follower(a) || !session) return;
       // As the engine: the last good cut at once, so no paced move clears the banner.
       stopPacing();
-      if (showAt(session, a, a.current)) emitAgent({ kind: "changed" });
+      if (showAt(session, targetOf(session)!, a.current)) emitAgent({ kind: "changed" });
       emitAgent({ kind: "failed", message: followFailed().message });
     },
     stale() {
@@ -1375,8 +1431,9 @@ export function createMockBackend(opts: MockOptions): MockBackend {
         marks: [...a.marks],
       };
       session = s;
-      // As the engine's follow_started: 5 bars a second.
+      // As the engine's follow_started: 5 bars a second, not paused.
       followSpeed = 5;
+      followPaused = false;
       const st = replayStateOf(s, a.base, 0, 0);
       if (!a.active) emitAgent({ kind: "ended" });
       return st;
@@ -1385,18 +1442,111 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     async replayUnfollow() {
       await delay();
       const s = session;
-      if (!s?.follows) return;
+      if (!s) return;
       stopPacing();
-      const a = agents.get(s.follows);
-      const moved = a !== undefined && !a.bad && showAt(s, a, a.current);
-      s.follows = undefined;
-      if (moved) emitAgent({ kind: "changed" });
+      if (s.follows) {
+        // As the engine: the agent's session stays, in review, paused at its last good cut; the
+        // candles after that cut were never confirmed and go.
+        const a = agents.get(s.follows)!;
+        const at = a.bad ? s.current : a.current;
+        const t = { ...targetOf(s)!, current: at };
+        showAt(s, t, at);
+        s.review = { current: at, commands: [...s.commands], marks: [...s.marks], caughtUpAt: s.caughtUpAt, agent: true };
+        reveal(s);
+        s.total = at + 1;
+        s.candles = s.candles.slice(0, at + 1);
+        s.make = null;
+        s.follows = undefined;
+        followPaused = true;
+        emitAgent({ kind: "changed" });
+        return;
+      }
+      if (s.review) {
+        // From a review: the full session as it was.
+        const r = s.review;
+        showAt(s, { ...r, active: false, bad: false }, r.current);
+        s.review = undefined;
+        if (r.agent) s.agentOwned = true;
+        emitAgent({ kind: "changed" });
+      }
     },
 
     async replayFollowStatus() {
       await delay();
-      const a = session?.follows ? agents.get(session.follows) : undefined;
-      return a ? { behind: Math.max(0, a.current - session!.current) } : null;
+      const s = session;
+      const t = targetOf(s);
+      if (!s || !t) return null;
+      return {
+        behind: Math.max(0, t.current - s.current),
+        paused: followPaused,
+        reviewing: s.review !== undefined,
+        atStart: cutOf(s) === s.start,
+        atTarget: s.current === t.current,
+      };
+    },
+
+    async replayFollowPause(paused) {
+      await delay();
+      if (!targetOf(session)) throw problem("this replay is not being watched");
+      // As the engine: a pause that changes nothing sends nothing.
+      if (paused === followPaused) return;
+      followPaused = paused;
+      stopPacing();
+      emitAgent({ kind: "changed" });
+      pace();
+    },
+
+    async replayFollowSeek(cut) {
+      await delay();
+      const s = session;
+      const t = targetOf(s);
+      if (!s || !t) throw problem("this replay is not being watched");
+      const targetCut = closeAt(s, t.current);
+      if (cut > targetCut) throw problem(`the shown cut goes up to ${targetCut}, where the session stands now; ${cut} is after it`);
+      if (cut < s.start) throw problem(`the shown cut cannot go before the session's start ${s.start}; ${cut} is before it`);
+      const k = reveal(s, true).findIndex((c) => mockCloseTime(s.base, c.time) === cut);
+      if (k < 0) throw problem(`${cut} is not the close time of a ${s.base} bar of the session`);
+      if (k === s.current && followPaused) return;
+      stopPacing();
+      followPaused = true;
+      showAt(s, t, k);
+      emitAgent({ kind: "changed" });
+    },
+
+    async replayFollowStep(forward) {
+      await delay();
+      const s = session;
+      const t = targetOf(s);
+      if (!s || !t) throw problem("this replay is not being watched");
+      if (forward && s.current >= t.current) {
+        throw problem(
+          s.review
+            ? "the shown cut is at the session's last bar; nothing comes after it"
+            : "the shown cut is at the last bar there is; nothing comes after it yet",
+        );
+      }
+      if (!forward && s.current <= startIndex(s)) throw problem("the shown cut is at the session's start; nothing comes before it");
+      stopPacing();
+      followPaused = true;
+      showAt(s, t, s.current + (forward ? 1 : -1));
+      emitAgent({ kind: "changed" });
+    },
+
+    async replayReview() {
+      await delay();
+      const s = openSession();
+      if (s.follows) throw followingError();
+      if (s.review) throw reviewingError();
+      const finished = s.caughtUpAt !== null || s.agentOwned || s.current + 1 >= s.total;
+      if (!finished) throw problem("a replay you can still step cannot be reviewed; step it to its end first");
+      stopPacing();
+      reveal(s);
+      s.review = { current: s.current, commands: [...s.commands], marks: [...s.marks], caughtUpAt: s.caughtUpAt, agent: s.agentOwned === true };
+      s.agentOwned = undefined;
+      followSpeed = 5;
+      followPaused = true;
+      showAt(s, targetOf(s)!, startIndex(s));
+      return replayStateOf(s, s.base, 0, 0);
     },
 
     async replayFollowSpeed(barsPerSecond) {
@@ -1446,7 +1596,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     async replayStep(n) {
       await delay();
       const s = openSession();
-      if (s.follows) throw followingError();
+      checkOwn(s);
       if (s.caughtUpAt !== null) throw caughtUp("steps");
       s.current = Math.min(s.current + n, s.total - 1);
       catchUp(s);
@@ -1456,7 +1606,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     async replaySetBase(base) {
       await delay();
       const s = openSession();
-      if (s.follows) throw followingError();
+      checkOwn(s);
       if (base !== s.base) rebase(s, base);
       return replayStateOf(s, base, 0, 0);
     },
@@ -1464,7 +1614,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     async replayCommand(command) {
       await delay();
       const s = openSession();
-      if (s.follows) throw followingError();
+      checkOwn(s);
       if (s.caughtUpAt !== null) throw caughtUp("commands");
       const cut = cutOf(s);
       if (command.time !== cut) throw problem(`a command is given at the cut ${cut}, not at ${command.time}`);

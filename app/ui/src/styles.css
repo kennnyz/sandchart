@@ -438,6 +438,43 @@ select:focus-visible {
   overflow-wrap: anywhere;
   pointer-events: none;
 }
+.marks-tip {
+  overflow: hidden;
+}
+/* Notes that do not fit: a fade over the last line before "… N more in Notes". */
+.marks-tip.cut::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 26px;
+  height: 24px;
+  background: linear-gradient(transparent, var(--panel));
+  pointer-events: none;
+}
+.marks-tip-more {
+  margin-top: 6px;
+  color: var(--muted);
+}
+/* The view is in the past: where, how far the newest is, and the way back. */
+.replay-past {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 26px;
+  padding: 0 14px;
+  border-top: 1px solid var(--line);
+  background: var(--fg-5);
+  font-size: 12px;
+  color: var(--fg);
+}
+.replay-past-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .marks-tip-note + .marks-tip-note {
   margin-top: 6px;
 }
@@ -476,7 +513,8 @@ select:focus-visible {
 }
 /* The notes list: every row as tall as its whole text, the list up to 40% of the window. */
 .replay-trades.replay-notes {
-  height: auto;
+  /* A fixed height once shown, so the chart does not shrink note by note. */
+  height: 30vh;
   min-height: 120px;
   max-height: 40vh;
 }
@@ -1483,6 +1521,14 @@ button:disabled {
   width: 128px;
   display: flex;
   min-width: 0;
+}
+.replay-status {
+  align-items: center;
+}
+.replay-status .replay-review {
+  flex: none;
+  width: 24px;
+  height: 24px;
 }
 .replay-status .replay-end {
   overflow: hidden;

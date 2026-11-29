@@ -35,12 +35,14 @@ const BELOW_LOW = 10;
 /** How near the pointer must be to a line, a zone's border or a marker to hover it (CSS px). */
 const HOVER = 5;
 
-/** The tool body that paints a mark's shape: a level is a ray from the bar it was drawn at, a zone a rect. */
-export function markBody(d: MarkDrawing): Extract<DrawingBody, { kind: "trend" | "rect" }> {
+/**
+ * The tool body that paints a mark's shape: a level is a ray from `from` (the open time of the bar
+ * it was drawn at, the one closing at `since`), a zone a rect.
+ */
+export function markBody(d: MarkDrawing, from = d.since - 1): Extract<DrawingBody, { kind: "trend" | "rect" }> {
   const s = d.shape;
   if (s.shape === "level") {
-    // From the bar the level was drawn at (the one closing at `since`), on to the right.
-    return { kind: "trend", a: { t: d.since - 1, p: s.p }, b: { t: d.since, p: s.p }, extendLeft: false, extendRight: true };
+    return { kind: "trend", a: { t: from, p: s.p }, b: { t: from + 1, p: s.p }, extendLeft: false, extendRight: true };
   }
   if (s.shape === "trend") return { kind: "trend", a: s.a, b: s.b, extendLeft: false, extendRight: s.extendRight };
   return { kind: "rect", a: s.a, b: s.b, extendRight: s.extendRight };
@@ -50,7 +52,8 @@ export function markBody(d: MarkDrawing): Extract<DrawingBody, { kind: "trend" |
 export type MarkGeom = { kind: "line"; g: TrendGeom } | { kind: "zone"; g: RectGeom };
 
 export function markGeom(d: MarkDrawing, c: Coords): MarkGeom {
-  const body = markBody(d);
+  // A level starts at the chart bar that holds the moment before its cut: the bar the agent saw.
+  const body = markBody(d, c.timeAt(Math.floor(c.index(d.since - 1) + 1e-9)));
   return body.kind === "trend" ? { kind: "line", g: trendTool.layout(body, c) } : { kind: "zone", g: rectTool.layout(body, c) };
 }
 
@@ -148,10 +151,17 @@ function diamond(ctx: CanvasRenderingContext2D, x: number, y: number, r: number,
   ctx.stroke();
 }
 
+/** A dark outline in both themes: the dark one's background, the light one's text colour. */
+function outline(th: ChartTheme): string {
+  const m = /^#([0-9a-f]{6})$/i.exec(th.bg);
+  const light = m ? parseInt(m[1]!.slice(0, 2), 16) + parseInt(m[1]!.slice(2, 4), 16) + parseInt(m[1]!.slice(4, 6), 16) > 3 * 128 : false;
+  return light ? th.fg : th.bg;
+}
+
 /** What the pointer is over: the notes of one bar, or one of the agent's drawings (display only). */
 export type MarksHover =
   | { kind: "notes"; x: number; y: number; notes: MarkNote[] }
-  | { kind: "drawing"; x: number; y: number; label: string | null };
+  | { kind: "drawing"; id: string; x: number; y: number; label: string | null };
 
 /** Whether (x, y) is on a zone's border band (its edges, ± HOVER px), not deep inside it. */
 function onBorder(g: RectGeom, x: number, y: number): boolean {
@@ -267,7 +277,7 @@ export class MarksLayer {
         ctx.strokeStyle = color;
         ctx.stroke();
       }
-      diamond(ctx, x, y, focused ? DIAMOND_FOCUS : DIAMOND, color, th.bg);
+      diamond(ctx, x, y, focused ? DIAMOND_FOCUS : DIAMOND, color, outline(th));
       this.markers.push({ x, y, notes });
       debug?.noteMarkers.push({ x, y, focused });
     }
@@ -319,12 +329,12 @@ export class MarksLayer {
     }
     for (const p of this.pills) {
       const b = p.box;
-      if (x >= b.left && x <= b.right && y >= b.top && y <= b.bottom) return { kind: "drawing", x, y, label: p.d.label };
+      if (x >= b.left && x <= b.right && y >= b.top && y <= b.bottom) return { kind: "drawing", id: p.d.id, x, y, label: p.d.label };
     }
     for (let i = this.drawn.length - 1; i >= 0; i--) {
       const { d, m } = this.drawn[i]!;
       const on = m.kind === "line" ? trendTool.hitTest(m.g, x, y, HOVER) : onBorder(m.g, x, y);
-      if (on) return { kind: "drawing", x, y, label: d.label };
+      if (on) return { kind: "drawing", id: d.id, x, y, label: d.label };
     }
     return null;
   }

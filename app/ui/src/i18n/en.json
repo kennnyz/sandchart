@@ -325,5 +325,22 @@
   "drawingStyle.alert": "Alert",
   "drawingStyle.alertCreate": "Set",
   "drawingStyle.alertRemove": "Remove",
-  "drawingStyle.alertFired": "Fired"
+  "drawingStyle.alertFired": "Fired",
+  "review.label": "Review · {symbol} {base}",
+  "review.label.title": "A review: the session plays again from its start; nothing is traded",
+  "review.back": "Step back",
+  "review.forward": "Step forward",
+  "review.paused": "paused",
+  "review.paused.title": "Paused: the shown bar stays until you play or step",
+  "review.live.title": "Go to the agent's newest bar and follow it live",
+  "review.toEnd": "To the end",
+  "review.toEnd.title": "Go to the session's last bar",
+  "review.close": "Close review",
+  "review.close.title": "Leave the review: the whole session comes back as it was",
+  "review.fromStart": "Review from start",
+  "review.fromStart.title": "Review from start: play this session again from its first bar, with its notes and drawings",
+  "review.strip.agent": "Showing {time} — the agent is {n} bars ahead",
+  "review.strip.end": "Showing {time} — {n} bars before the end",
+  "review.lowerTf": "This review steps {base} bars; lower timeframes are not available while reviewing",
+  "agent.notes.more": "… {n} more in Notes"
 }

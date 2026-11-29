@@ -20,3 +20,16 @@ describe("the notes list", () => {
     expect(followNotes(false, false)).toEqual({ scrollToEnd: false, unseen: false });
   });
 });
+
+describe("the marks tooltip", () => {
+  it("goes below its point, above it when it would cross the bottom, never off the top", async () => {
+    const { tipTop, notesThatFit } = await import("./ChartView");
+    expect(tipTop(100, 200, 900)).toBe(112);
+    expect(tipTop(800, 200, 900)).toBe(588);
+    expect(tipTop(100, 800, 600)).toBe(4);
+    // Notes that fit with a "more" line left, out of 4 of 150 px in 400 px.
+    expect(notesThatFit([150, 150, 150, 150], 400, 22)).toBe(2);
+    expect(notesThatFit([100, 100], 400, 22)).toBe(2);
+    expect(notesThatFit([500], 400, 22)).toBe(0);
+  });
+});

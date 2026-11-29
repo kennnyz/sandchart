@@ -376,6 +376,16 @@ export interface AgentSessionEvent {
   kind: "changed" | "ended" | "stale" | "failed";
   message?: string;
 }
+/** Where the shown cut of a followed or reviewed session stands (the engine's `FollowStatus`). */
+export interface FollowStatus {
+  /** Base bars from the shown cut to the target's (the agent's newest, or a review's end). */
+  behind: number;
+  paused: boolean;
+  /** A review: no agent behind it; the target is the session's own full state. */
+  reviewing: boolean;
+  atStart: boolean;
+  atTarget: boolean;
+}
 /** The engine's `failed` message when the app's cached candles are not the agent's (replay.rs `follow_failed`). */
 export const AGENT_CANDLES_DIFFER = "cannot show the agent's session: its candles differ from this cache";
 
@@ -505,10 +515,24 @@ export interface Backend {
    * revealed bar. Steps, commands and re-bases are refused while following.
    */
   replayFollow(id: string): Promise<ReplayState>;
-  /** Stops following; the session stays open as an ordinary finished replay. */
+  /**
+   * Leaves a follow or a review: from watching an agent, the session stays in review at the agent's
+   * last cut, paused; from a review, the full session comes back.
+   */
   replayUnfollow(): Promise<void>;
-  /** How many base bars the followed session's view is behind the agent's cut; null when nothing is followed. */
-  replayFollowStatus(): Promise<{ behind: number } | null>;
+  /** Where the shown cut of a followed or reviewed session stands; null when nothing is followed or reviewed. */
+  replayFollowStatus(): Promise<FollowStatus | null>;
+  /** Pauses or resumes the shown cut of a followed or reviewed session. */
+  replayFollowPause(paused: boolean): Promise<void>;
+  /** Shows the followed or reviewed session at `cut` (a base close time from its start to its target) and pauses it. */
+  replayFollowSeek(cut: number): Promise<void>;
+  /** Moves the shown cut one base bar forward or back and pauses it. */
+  replayFollowStep(forward: boolean): Promise<void>;
+  /**
+   * Reviews a session that can no longer move (an opened file at its last bar, a caught-up session,
+   * an agent's left by Disconnect) from its start, paused; resolves to the state of its base.
+   */
+  replayReview(): Promise<ReplayState>;
   /** Bars per second the followed session moves at (1, 2, 5 or 10); null jumps to the agent's cut (Live). */
   replayFollowSpeed(barsPerSecond: number | null): Promise<void>;
   /** Called with each follow event. Returns the function that stops listening. */

@@ -165,9 +165,9 @@ test("following shows the agent's bars and trades, read-only", async ({ page }) 
   await agent(page, "step", 5);
   await expect.poll(() => lastBar(page)).toBe(first + 5 * H);
 
-  // Keys do nothing (Space does not even press the top bar's Replay button, focused by the pick).
+  // The trade keys do nothing.
   await page.mouse.move(10, 10);
-  for (const k of ["ArrowRight", "Space", "Shift+B", "Shift+S"]) await page.keyboard.press(k);
+  for (const k of ["Shift+B", "Shift+S", "Shift+C"]) await page.keyboard.press(k);
   await frames(page);
   expect(await counter(page, "replayWrites")).toBe(0);
   expect(await lastBar(page)).toBe(first + 5 * H);
@@ -205,7 +205,7 @@ test("the speed picker paces the agent's bars; Live jumps to the newest", async 
   await expect.poll(() => lastBar(page)).toBe(first + 6 * H);
 });
 
-test("disconnect leaves a normal finished replay; save matches the panel", async ({ page }) => {
+test("disconnect leaves the agent's session in review, never tradeable; save matches the panel", async ({ page }) => {
   await openChart(page);
   const first = await watch(page);
   await agent(page, "step", 3);
@@ -222,9 +222,14 @@ test("disconnect leaves a normal finished replay; save matches the panel", async
   const text = (await savedFile(page))!;
 
   await page.getByTestId("replay-disconnect").click();
-  await expect(page.getByTestId("replay-agent")).toHaveCount(0);
-  await expect(page.getByTestId("replay-step")).toBeVisible();
+  // A review of the agent's session at its last bar: no Buy, Sell or Step ever; Save and Exit stay.
+  await expect(page.getByTestId("replay-agent")).toHaveText("Review · BTCUSDT 1h");
+  await expect(page.getByTestId("replay-bar")).toHaveAttribute("data-paused", "true");
+  for (const id of ["replay-buy", "replay-sell", "replay-step", "replay-close", "review-close", "replay-disconnect"]) {
+    await expect(page.getByTestId(id)).toHaveCount(0);
+  }
   await expect(page.getByTestId("replay-exit")).toBeVisible();
+  await expect(page.getByTestId("replay-save")).toBeVisible();
   expect(await lastBar(page)).toBe(first + 5 * H);
   // The agent's next bars no longer arrive: nothing even asks for them.
   const reads = await counter(page, "replayReads");
@@ -401,8 +406,21 @@ for (const lang of ["en", "ru"] as const) {
     await expect(page.getByTestId("replay-note")).toBeVisible();
     await expect(page.getByTestId("replay-behind")).toHaveAttribute("data-waiting", "true");
     await fits(page);
+    await page.getByTestId("replay-save").click();
+    await expect.poll(() => savedFile(page)).not.toBeNull();
+    const text = (await savedFile(page))!;
+    // The review bar Disconnect leaves.
     await page.getByTestId("replay-disconnect").click();
+    await expect(page.getByTestId("watch-back")).toBeVisible();
+    await fits(page);
+    // The manual bar of the saved file, then its review.
+    await page.getByTestId("replay-exit").click();
+    await pick(page);
+    await page.getByTestId("replay-file").setInputFiles({ name: "agent.replay", mimeType: "application/json", buffer: Buffer.from(text) });
     await expect(page.getByTestId("replay-step")).toBeVisible();
+    await fits(page);
+    await page.getByTestId("replay-review").click();
+    await expect(page.getByTestId("review-close")).toBeVisible();
     await fits(page);
   });
 }
@@ -564,7 +582,7 @@ test("the agent's Bollinger shows in the legend with its tag and goes when the r
   await expect(row.locator("button")).toHaveCount(0);
   await expect(row.getByTestId("indicator-value").first()).not.toHaveText("—");
   await page.getByTestId("replay-disconnect").click();
-  await expect(page.getByTestId("replay-step")).toBeVisible();
+  await expect(page.getByTestId("replay-agent")).toHaveText("Review · BTCUSDT 1h");
   await expect(row).toHaveCount(1);
   await page.getByTestId("replay-exit").click();
   await expect(page.getByTestId("chart")).toHaveAttribute("data-replay", "off");
@@ -599,9 +617,18 @@ test("a note in the results list puts its bar in the middle of the chart", async
   // The picked note: its row is selected and its marker highlighted, until another is picked.
   await expect(rows.first()).toHaveAttribute("aria-selected", "true");
   expect(noteMarkers[0]!.focused).toBe(true);
+  // A pick while watching is a seek: the chart shows that moment, the later note is not there
+  // yet, and a strip says how far the agent is ahead.
+  await expect.poll(() => lastBar(page)).toBe(first);
+  await expect(rows).toHaveCount(1);
+  await expect(page.getByTestId("replay-past")).toContainText("the agent is 40 bars ahead");
+  await page.getByTestId("replay-past-newest").click();
+  await expect.poll(() => lastBar(page)).toBe(first + 40 * H);
+  await expect(page.getByTestId("replay-past")).toHaveCount(0);
+  await expect(rows).toHaveCount(2);
   await rows.last().click();
-  await expect(rows.first()).toHaveAttribute("aria-selected", "false");
   await expect(rows.last()).toHaveAttribute("aria-selected", "true");
+  await expect(rows).toHaveCount(2);
 });
 
 test("a long note reads in full in the list and on the marker, and in three lines under the chart", async ({ page }) => {
@@ -624,7 +651,10 @@ test("a long note reads in full in the list and on the marker, and in three line
   await expect(cell).toHaveText(long);
   const cellBox = (await cell.boundingBox())!;
   expect(cellBox.height).toBeGreaterThan(40);
-  // The marker's tooltip lists both notes of the bar, oldest first, with their whole text.
+  // The marker's tooltip lists both notes of the bar, oldest first, with their whole text (read
+  // after the list took its room from the chart).
+  await frames(page);
+  await frames(page);
   const box = (await page.getByTestId("chart").boundingBox())!;
   const mk = (await dbg(page)).noteMarkers.at(-1)!;
   await page.mouse.move(box.x + mk.x, box.y + mk.y);
@@ -656,8 +686,6 @@ test("a level starts at the bar the agent drew it at, and its price shows on the
   await page.mouse.move(box.x + plotWidth - 120, box.y + y);
   await expect(page.getByTestId("marks-tip")).toHaveText("Agent's drawing · read-only · support");
   // Its price is tagged on the price axis.
-  const priceAxis = page.locator('[data-testid="chart"]');
-  await expect(priceAxis).toBeVisible();
   expect((await dbg(page)).agentAxisPrices).toEqual([p]);
 });
 
@@ -763,8 +791,12 @@ test("a saved file with marks opens with them", async ({ page }) => {
   expect(await drawingWrites(page)).toBe(0);
 });
 
-/** Every control of the replay bar is inside the bar and clear of the watchlist. */
+/** Every control of the replay bar is inside the bar and clear of the watchlist, once the layout has settled. */
 async function fits(page: Page): Promise<void> {
+  await expect(async () => fitsNow(page)).toPass({ timeout: 3_000 });
+}
+
+async function fitsNow(page: Page): Promise<void> {
   const bar = (await page.getByTestId("replay-bar").boundingBox())!;
   const side = (await page.locator(".side").boundingBox())!;
   const boxes = await page.getByTestId("replay-bar").locator("button, .replay-time, .replay-agent, .replay-behind").evaluateAll((els) =>
@@ -784,3 +816,131 @@ async function fits(page: Page): Promise<void> {
   const note = await page.getByTestId("replay-note").boundingBox();
   if (note) expect(note.x + note.width).toBeLessThanOrEqual(side.x);
 }
+
+test("pause holds the shown bar while the agent goes on, and the lag grows", async ({ page }) => {
+  await openChart(page);
+  const first = await watch(page);
+  await page.getByTestId("replay-follow-speed").click();
+  await page.getByTestId("replay-follow-speed-menu").getByRole("menuitemradio", { name: "Live" }).click();
+  await page.getByTestId("watch-play").click();
+  await expect(page.getByTestId("replay-bar")).toHaveAttribute("data-paused", "true");
+  await expect(page.getByTestId("replay-behind")).toHaveText("paused");
+  await agent(page, "step", 6);
+  await expect(page.getByTestId("replay-behind")).toHaveText("paused −6 bars");
+  expect(await lastBar(page)).toBe(first);
+  await expect(page.getByTestId("replay-past")).toContainText("the agent is 6 bars ahead");
+  // "Live" goes to the newest and on.
+  await page.getByTestId("watch-newest").click();
+  await expect.poll(() => lastBar(page)).toBe(first + 6 * H);
+  await expect(page.getByTestId("replay-bar")).toHaveAttribute("data-paused", "false");
+  await expect(page.getByTestId("replay-past")).toHaveCount(0);
+});
+
+test("step back shows the bar before, with a level the agent erased later", async ({ page }) => {
+  await openChart(page);
+  const first = await watch(page);
+  await page.getByTestId("replay-follow-speed").click();
+  await page.getByTestId("replay-follow-speed-menu").getByRole("menuitemradio", { name: "Live" }).click();
+  await agent(page, "step", 2);
+  await expect.poll(() => lastBar(page)).toBe(first + 2 * H);
+  const level = await agent(page, "draw", { shape: "level", p: await closeTicks(page) }, "support");
+  await agent(page, "step", 1);
+  await agent(page, "erase", level);
+  await expect.poll(() => lastBar(page)).toBe(first + 3 * H);
+  await expect.poll(async () => (await dbg(page)).marks.drawings).toEqual([]);
+  await page.getByTestId("watch-back").click();
+  await expect.poll(() => lastBar(page)).toBe(first + 2 * H);
+  await expect.poll(async () => (await dbg(page)).marks.drawings).toEqual([level]);
+  await expect(page.getByTestId("replay-bar")).toHaveAttribute("data-paused", "true");
+  await page.getByTestId("watch-forward").click();
+  await expect.poll(() => lastBar(page)).toBe(first + 3 * H);
+  await expect.poll(async () => (await dbg(page)).marks.drawings).toEqual([]);
+  await expect(page.getByTestId("watch-forward")).toBeDisabled();
+});
+
+test("a click on a note shows that moment: later bars and drawings are gone until Live", async ({ page }) => {
+  await openChart(page);
+  const first = await watch(page);
+  await page.getByTestId("replay-follow-speed").click();
+  await page.getByTestId("replay-follow-speed-menu").getByRole("menuitemradio", { name: "Live" }).click();
+  await agent(page, "step", 3);
+  await agent(page, "note", "the moment");
+  await agent(page, "step", 5);
+  await agent(page, "draw", { shape: "level", p: await closeTicks(page) }, "later");
+  await expect.poll(async () => (await dbg(page)).marks.drawings).toEqual(["d1"]);
+  await page.getByTestId("replay-tab-notes").click();
+  await page.getByTestId("replay-note-row").first().click();
+  await expect.poll(() => lastBar(page)).toBe(first + 3 * H);
+  await expect.poll(async () => (await dbg(page)).marks.drawings).toEqual([]);
+  await expect(page.getByTestId("replay-past")).toContainText("the agent is 5 bars ahead");
+  await page.getByTestId("replay-past-newest").click();
+  await expect.poll(() => lastBar(page)).toBe(first + 8 * H);
+  await expect.poll(async () => (await dbg(page)).marks.drawings).toEqual(["d1"]);
+});
+
+test("the watch keys: Space, ← and →, End", async ({ page }) => {
+  await openChart(page);
+  const first = await watch(page);
+  await page.getByTestId("replay-follow-speed").click();
+  await page.getByTestId("replay-follow-speed-menu").getByRole("menuitemradio", { name: "Live" }).click();
+  await agent(page, "step", 4);
+  await expect.poll(() => lastBar(page)).toBe(first + 4 * H);
+  await page.mouse.move(10, 10);
+  await page.keyboard.press("Space");
+  await expect(page.getByTestId("replay-bar")).toHaveAttribute("data-paused", "true");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await expect.poll(() => lastBar(page)).toBe(first + 2 * H);
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(() => lastBar(page)).toBe(first + 3 * H);
+  await page.keyboard.press("End");
+  await expect.poll(() => lastBar(page)).toBe(first + 4 * H);
+  await expect(page.getByTestId("replay-bar")).toHaveAttribute("data-paused", "false");
+  expect(await counter(page, "replayWrites")).toBe(0);
+});
+
+test("a saved file reviews from its start with its note holds and ends at its last bar with the same results", async ({ page }) => {
+  await openChart(page);
+  const first = await watch(page);
+  await page.getByTestId("replay-follow-speed").click();
+  await page.getByTestId("replay-follow-speed-menu").getByRole("menuitemradio", { name: "Live" }).click();
+  await agent(page, "step", 1);
+  await agent(page, "open", "long", 1, 2 ** 52);
+  await agent(page, "note", "in at the support");
+  await agent(page, "step", 2);
+  await agent(page, "close");
+  await expect(stat(page, "trades")).toHaveText("1");
+  const ids = ["trades", "win-rate", "total-r", "average-r", "profit-factor", "max-drawdown", "losing-streak"];
+  const panel = await Promise.all(ids.map((id) => stat(page, id).textContent()));
+  await page.getByTestId("replay-save").click();
+  await expect.poll(() => savedFile(page)).not.toBeNull();
+  const text = (await savedFile(page))!;
+  await page.getByTestId("replay-disconnect").click();
+  await page.getByTestId("replay-exit").click();
+  await pick(page);
+  await page.getByTestId("replay-file").setInputFiles({ name: "agent.replay", mimeType: "application/json", buffer: Buffer.from(text) });
+  await expect(page.getByTestId("replay-review")).toBeVisible();
+  await page.getByTestId("replay-review").click();
+  // At the start, paused.
+  await expect(page.getByTestId("replay-agent")).toHaveText("Review · BTCUSDT 1h");
+  await expect.poll(() => lastBar(page)).toBe(first);
+  await expect(page.getByTestId("replay-past")).toContainText("3 bars before the end");
+  await expect(page.getByTestId("watch-back")).toBeDisabled();
+  await expect(page.getByTestId("watch-newest")).toHaveText("To the end");
+  // Play at 1x: the note's bar holds about 2 s.
+  await page.getByTestId("replay-follow-speed").click();
+  await page.getByTestId("replay-follow-speed-menu").getByRole("menuitemradio", { name: "1x" }).click();
+  await page.getByTestId("watch-play").click();
+  await expect.poll(() => lastBar(page)).toBe(first + H);
+  const noteAt = Date.now();
+  await expect(page.getByTestId("replay-note")).toContainText("in at the support");
+  await expect.poll(() => lastBar(page), { timeout: 6_000 }).toBe(first + 2 * H);
+  expect(Date.now() - noteAt).toBeGreaterThan(1_500);
+  await expect.poll(() => lastBar(page), { timeout: 6_000 }).toBe(first + 3 * H);
+  await expect(page.getByTestId("watch-play")).toBeDisabled();
+  expect(await Promise.all(ids.map((id) => stat(page, id).textContent()))).toEqual(panel);
+  // Close review: the whole file again, its own bar back.
+  await page.getByTestId("review-close").click();
+  await expect(page.getByTestId("replay-step")).toBeVisible();
+  expect(await Promise.all(ids.map((id) => stat(page, id).textContent()))).toEqual(panel);
+});

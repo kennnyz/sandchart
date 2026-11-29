@@ -513,6 +513,10 @@ describe("mock alerts", () => {
   });
 
   describe("follow, as the engine's", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
     async function followed(speed: number | null) {
       const b = createMockBackend({ candles: 2000 });
       const events: string[] = [];
@@ -536,7 +540,6 @@ describe("mock alerts", () => {
       // More than a beat at 1 bar a second: nothing moves any more.
       await vi.advanceTimersByTimeAsync(1_200);
       expect(events).toEqual(["changed", "failed"]);
-      vi.useRealTimers();
     });
 
     it("at Live a stale held while behind is sent when the jump catches up", async () => {

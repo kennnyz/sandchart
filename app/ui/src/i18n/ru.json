@@ -325,5 +325,22 @@
   "drawingStyle.alert": "Алерт",
   "drawingStyle.alertCreate": "Поставить",
   "drawingStyle.alertRemove": "Убрать",
-  "drawingStyle.alertFired": "Сработал"
+  "drawingStyle.alertFired": "Сработал",
+  "review.label": "Просмотр · {symbol} {base}",
+  "review.label.title": "Просмотр: сессия проигрывается заново с начала; сделки не совершаются",
+  "review.back": "Шаг назад",
+  "review.forward": "Шаг вперёд",
+  "review.paused": "пауза",
+  "review.paused.title": "Пауза: показанный бар остаётся, пока вы не продолжите или не шагнёте",
+  "review.live.title": "К последнему бару агента и дальше вживую",
+  "review.toEnd": "В конец",
+  "review.toEnd.title": "К последнему бару сессии",
+  "review.close": "Закрыть просмотр",
+  "review.close.title": "Выйти из просмотра: вся сессия вернётся как была",
+  "review.fromStart": "Смотреть с начала",
+  "review.fromStart.title": "Смотреть с начала: проиграть эту сессию заново с первого бара, с заметками и рисунками",
+  "review.strip.agent": "Показан {time} — агент на {n} бар. впереди",
+  "review.strip.end": "Показан {time} — {n} бар. до конца",
+  "review.lowerTf": "Просмотр шагает барами {base}; меньшие таймфреймы недоступны во время просмотра",
+  "agent.notes.more": "… ещё {n} в заметках"
 }

@@ -5,6 +5,7 @@ import {
   type AgentSession,
   type AgentSessionEvent,
   type Backend,
+  type FollowStatus,
   type MarkNote,
   type MarksView,
   type CandleColumns,
@@ -31,7 +32,27 @@ export type FollowSpeed = (typeof FOLLOW_SPEEDS)[number] | null;
 /** The speed a follow starts at, the engine's: Live would show a step of many bars as one jump. */
 export const FOLLOW_DEFAULT_SPEED: FollowSpeed = 5;
 /** A message of the watch mode in the UI's words (it never reached the engine). */
-export type FollowNotice = { kind: "lowerTf"; base: TimeframeCode };
+export type FollowNotice = { kind: "lowerTf"; base: TimeframeCode; review: boolean };
+
+export type WatchKeyAction = "play" | "back" | "forward" | "end";
+
+/**
+ * Keys of the watch bar (watching an agent or reviewing a session): Space plays or pauses, ← and →
+ * step the shown bar, End goes to the newest. None fires while typing or with ⌘/Ctrl/Alt/Shift;
+ * Space on a focused button is left to the button. Nothing here reaches a trade or a step of the
+ * session.
+ */
+export function watchKeyAction(e: ReplayKey): WatchKeyAction | null {
+  if (typing(e.target) || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return null;
+  if (e.code === "Space" && !e.repeat) {
+    const tag = (e.target as { tagName?: string } | null)?.tagName ?? "";
+    return BUTTON_LIKE.has(tag) ? null : "play";
+  }
+  if (e.code === "ArrowLeft") return "back";
+  if (e.code === "ArrowRight") return "forward";
+  if (e.code === "End") return "end";
+  return null;
+}
 /** What the follow loop said last about the watched session; `changed` clears `stale` and `failed`. */
 export type AgentStatus = { kind: "ended" } | { kind: "stale" } | { kind: "failed"; message: string };
 /** A new trade risks this share of the close... */
@@ -76,6 +97,10 @@ type ReplayBackend = Pick<
   | "replayUnfollow"
   | "replayFollowSpeed"
   | "replayFollowStatus"
+  | "replayFollowPause"
+  | "replayFollowSeek"
+  | "replayFollowStep"
+  | "replayReview"
   | "replayMarks"
 >;
 
@@ -254,8 +279,13 @@ export class ReplayController {
   followSpeed: FollowSpeed = null;
   /** What the follow loop said last; null while all is well. */
   agentStatus: AgentStatus | null = null;
-  /** Base bars the shown point is behind the agent's (from the engine); 0 at Live or caught up. */
-  behind = 0;
+  /**
+   * A review of a session that can no longer move (a file, a finished replay, or an agent's left by
+   * Disconnect: `agent`), with the pair and base of its label. The engine moves it like a follow.
+   */
+  review: { symbol: string; base: TimeframeCode; agent: boolean } | null = null;
+  /** Where the shown cut stands, from the engine, while watching or reviewing; null otherwise. */
+  status: FollowStatus | null = null;
   /** What the session's marks leave on the chart at the shown cut (drawings, notes, indicators); null before the first read. */
   marks: MarksView | null = null;
   /** Which list the results panel shows. */
@@ -313,9 +343,35 @@ export class ReplayController {
     return this.view?.caughtUpAt != null;
   }
 
-  /** The replay follows an agent's session: the engine moves it; no steps, Play or trades here. */
+  /** Watching an agent or reviewing: the watch bar, the engine moves the shown cut. */
+  get watching(): boolean {
+    return this.following !== null || this.review !== null;
+  }
+
+  /** The replay is watched or reviewed: no steps of the session, no Play, no trades here. */
   get readOnly(): boolean {
-    return this.following !== null;
+    return this.watching;
+  }
+
+  /** Base bars the shown point is behind the newest (the agent's, or a review's end); 0 there. */
+  get behind(): number {
+    return this.status?.behind ?? 0;
+  }
+
+  /** "Live" (an agent still at work) or "To the end" (a review, an ended agent): what the newest is. */
+  get newestIsLive(): boolean {
+    return this.following !== null && this.agentStatus?.kind !== "ended";
+  }
+
+  /**
+   * Shown when the view is in the past on purpose (paused, sought, stepped, or a review): the shown
+   * bar's time and how far the newest is. Null at the newest and while a follow plays toward it.
+   */
+  get pastStrip(): { time: number; behind: number; review: boolean } | null {
+    const st = this.status;
+    const v = this.view;
+    if (!st || !v || st.behind === 0 || !(st.paused || st.reviewing)) return null;
+    return { time: v.cut, behind: st.behind, review: !this.newestIsLive };
   }
 
   /** Connects the chart view; the returned function disconnects it. */
@@ -410,7 +466,7 @@ export class ReplayController {
         this.followSpeed = FOLLOW_DEFAULT_SPEED;
         this.agentStatus = null;
         this.notice = null;
-        this.behind = 0;
+        this.status = null;
         this.show(st);
         this.switchTo?.(st.instrument.id, st.tf);
         // An event sent before `following` was set was dropped: catch up with the session now.
@@ -427,7 +483,9 @@ export class ReplayController {
    * `failed` only says so, and the chart stays at the last good state.
    */
   agentEvent(e: AgentSessionEvent): void {
-    if (!this.following || this.phase !== "on") return;
+    if (!this.watching || this.phase !== "on") return;
+    // A review has no agent: only its moves (a play, a pause, a seek, a step) matter.
+    if (this.review && e.kind !== "changed") return;
     // The agent's news replaces any message shown before it: one banner at a time.
     if (this.notice !== null || this.error !== null) {
       this.notice = null;
@@ -461,44 +519,126 @@ export class ReplayController {
 
   /** Reads the bars and trades since the ones shown, then how far behind the agent they are. */
   private async syncFollowed(): Promise<void> {
-    if (!this.following) return;
+    if (!this.watching) return;
     await this.sync();
     const status = await this.backend.replayFollowStatus();
-    if (this.following && !this.stale()) {
-      this.behind = status?.behind ?? 0;
+    if (this.watching && !this.stale()) {
+      this.status = status;
       this.changed();
     }
   }
 
   /** Sends the follow speed (bars per second, null for Live); the engine paces the session. */
   setFollowSpeed(speed: FollowSpeed): Promise<void> {
-    if (!this.following) return Promise.resolve();
+    if (!this.watching) return Promise.resolve();
     return this.run(async () => {
-      if (!this.following) return;
+      if (!this.watching) return;
       await this.backend.replayFollowSpeed(speed);
       // Shown once in force.
-      if (this.following) this.set({ followSpeed: speed });
+      if (this.watching) this.set({ followSpeed: speed });
     });
   }
 
-  /** Stops following: the session stays on screen as an ordinary finished replay, to save or exit. */
+  /**
+   * Stops watching the agent: the session stays on screen, in review, paused at the agent's last
+   * cut (the engine's); it is the agent's, so it is never stepped or traded here.
+   */
   disconnect(): Promise<void> {
-    if (!this.following) return Promise.resolve();
+    const f = this.following;
+    if (!f) return Promise.resolve();
     return this.run(async () => {
       if (!this.following) return;
       await this.backend.replayUnfollow();
       this.following = null;
+      this.review = { symbol: f.symbol, base: f.base, agent: true };
       this.agentStatus = null;
       this.notice = null;
-      this.behind = 0;
-      const v = this.view;
-      if (this.phase !== "on" || !v) return;
-      const st = await this.backend.replayState(v.tf, 0, 0);
-      if (this.phase === "on" && !this.stale()) {
-        this.cursor = 0;
-        this.show(st);
-      }
+      await this.redrawAll();
     });
+  }
+
+  /**
+   * "Review from start" on a session that can no longer move (an opened file, a finished replay):
+   * the engine shows it from its start, paused, and the watch bar takes over.
+   */
+  reviewFromStart(): Promise<void> {
+    const v = this.view;
+    if (this.phase !== "on" || !v || this.watching || !(v.atEnd || this.finished)) return Promise.resolve();
+    return this.run(async () => {
+      if (this.phase !== "on" || this.watching) return;
+      const st = await this.backend.replayReview();
+      if (this.phase !== "on" || this.stale()) return;
+      this.review = { symbol: st.instrument.id.symbol, base: st.base, agent: false };
+      this.followSpeed = FOLLOW_DEFAULT_SPEED;
+      this.cursor = 0;
+      this.show(st);
+      this.switchTo?.(st.instrument.id, st.tf);
+      this.status = await this.backend.replayFollowStatus();
+      this.changed();
+    });
+  }
+
+  /** "Close review" (a file's or an own finished session's, never an agent's): the full session comes back. */
+  closeReview(): Promise<void> {
+    if (!this.review || this.review.agent) return Promise.resolve();
+    return this.run(async () => {
+      if (!this.review || this.review.agent) return;
+      await this.backend.replayUnfollow();
+      this.review = null;
+      this.status = null;
+      this.notice = null;
+      await this.redrawAll();
+    });
+  }
+
+  /** Reads the whole state again and shows it (a session whose bars may have gone back). */
+  private async redrawAll(): Promise<void> {
+    const v = this.view;
+    if (this.phase !== "on" || !v) return;
+    const st = await this.backend.replayState(v.tf, 0, 0);
+    if (this.phase !== "on" || this.stale()) return;
+    this.cursor = 0;
+    this.show(st);
+    this.status = this.watching ? await this.backend.replayFollowStatus() : null;
+    this.changed();
+  }
+
+  /** Play or pause the shown cut while watching or reviewing (the engine paces it); off when paused at the newest. */
+  watchTogglePlay(): Promise<void> {
+    const st = this.status;
+    if (!this.watching || !st) return Promise.resolve();
+    if (st.atTarget && (st.paused || !this.newestIsLive)) return Promise.resolve();
+    return this.run(() => this.backend.replayFollowPause(!st.paused));
+  }
+
+  /** One base bar back or forward (pauses); off at the start and at the newest. */
+  watchStep(forward: boolean): Promise<void> {
+    const st = this.status;
+    if (!this.watching || !st || (forward ? st.atTarget : st.atStart)) return Promise.resolve();
+    return this.run(() => this.backend.replayFollowStep(forward));
+  }
+
+  /** Shows the session at `cut` (a base close time, a note's) and pauses there. */
+  watchSeek(cut: number): Promise<void> {
+    if (!this.watching) return Promise.resolve();
+    // Resolves once the redraw its event queued has run: the chart then shows that moment.
+    return this.run(() => this.backend.replayFollowSeek(cut)).then(() => this.queue);
+  }
+
+  /** "Live" / "To the end": the newest bar at once, and on from there (speed Live, not paused). */
+  watchToNewest(): Promise<void> {
+    if (!this.watching) return Promise.resolve();
+    return this.run(async () => {
+      await this.backend.replayFollowSpeed(null);
+      this.followSpeed = null;
+      await this.backend.replayFollowPause(false);
+    });
+  }
+
+  /** A note picked in the list or on the chart: it is marked, and while watching the session is shown at its moment. */
+  seekToNote(time: number): Promise<void> {
+    this.focusNote(time);
+    return this.watchSeek(time);
   }
 
   cancelPick(): void {
@@ -610,9 +750,9 @@ export class ReplayController {
     if (this.phase !== "on") return Promise.resolve();
     const v = this.view;
     // A lower timeframe would re-base the agent's session: not asked of the engine at all.
-    if (this.following && v && tf !== v.base && buildsFrom(v.base, tf)) {
+    if (this.watching && v && tf !== v.base && buildsFrom(v.base, tf)) {
       this.error = null;
-      this.notice = { kind: "lowerTf", base: v.base };
+      this.notice = { kind: "lowerTf", base: v.base, review: this.following === null };
       this.revertTf = v.tf;
       this.switchTo?.(v.instrument.id, v.tf);
       this.changed();
@@ -744,10 +884,10 @@ export class ReplayController {
     this.marks = marks;
     // The version read with the view: the bars may have moved on since the state that asked.
     this.marksHeld = version;
-    if (marks.notes.length === 0) {
-      this.resultsTab = null;
-      this.focusedNote = null;
-    }
+    // The default list is decided once, at the session's first marks: Notes when it has notes and
+    // no trades yet, else Trades. After that only the user changes it.
+    if (this.resultsTab === null) this.resultsTab = marks.notes.length > 0 && !v.trades.length ? "notes" : "trades";
+    if (marks.notes.length === 0) this.focusedNote = null;
     this.changed();
   }
 
@@ -762,13 +902,13 @@ export class ReplayController {
    */
   get waiting(): boolean {
     const st = this.agentStatus?.kind;
-    return this.following !== null && this.behind === 0 && st !== "ended" && st !== "failed";
+    return this.following !== null && this.behind === 0 && !this.status?.paused && st !== "ended" && st !== "failed";
   }
 
   /** The list the results panel shows: the one picked, else Notes while there are notes and no trades yet. */
   get shownTab(): "trades" | "notes" {
     if (!this.marks?.notes.length) return "trades";
-    return this.resultsTab ?? (this.view?.trades.length ? "trades" : "notes");
+    return this.resultsTab ?? "trades";
   }
 
   setResultsTab(tab: "trades" | "notes"): void {
@@ -931,7 +1071,8 @@ export class ReplayController {
     this.resultsTab = null;
     this.focusedNote = null;
     this.notice = null;
-    this.behind = 0;
+    this.status = null;
+    this.review = null;
     this.revertTf = null;
     this.following = null;
     this.agentStatus = null;

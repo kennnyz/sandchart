@@ -157,7 +157,7 @@ describe("the agent's marks on the chart", () => {
     expect(chartDebug()!.noteMarkers).toHaveLength(1);
     expect(l.hoverAt(mk.x, mk.y)).toEqual({ kind: "notes", x: mk.x, y: mk.y, notes: [first, second] });
     // On the level's line and on the zone's border; not deep inside the zone, not on empty plot.
-    expect(l.hoverAt(700, c.y(5_000) + 2)).toEqual({ kind: "drawing", x: 700, y: c.y(5_000) + 2, label: "support" });
+    expect(l.hoverAt(700, c.y(5_000) + 2)).toEqual({ kind: "drawing", id: "d1", x: 700, y: c.y(5_000) + 2, label: "support" });
     expect(l.hoverAt(c.x(20 * STEP), c.y(3_000))).toMatchObject({ kind: "drawing", label: "demand" });
     expect(l.hoverAt(c.x(20 * STEP), c.y(2_500))).toBeNull();
     expect(l.hoverAt(700, 100)).toBeNull();
