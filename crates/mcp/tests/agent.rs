@@ -1442,10 +1442,14 @@ fn bar_of(cut: &Value) -> usize {
 /// the newest bar and tries the tools there too.
 async fn script(h: &Harness, anonymize: bool, catch_up: bool) -> Run {
     let dir = h.dir.path().to_str().unwrap().to_owned();
+    // An answer is JSON text, so a Windows path has its backslashes doubled in it.
+    let escaped = serde_json::to_string(&dir).unwrap();
+    let escaped = escaped[1..escaped.len() - 1].to_owned();
     let mut answers = Vec::new();
     let mut say = |r: (bool, String)| {
         let v = serde_json::from_str::<Value>(&r.1).unwrap_or(Value::Null);
-        answers.push(format!("{}:{}", r.0, r.1.replace(&dir, "<dir>")));
+        let text = r.1.replace(&escaped, "<dir>").replace(&dir, "<dir>");
+        answers.push(format!("{}:{}", r.0, text.replace("<dir>\\\\", "<dir>/")));
         v
     };
     let indicators = json!([
