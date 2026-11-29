@@ -176,7 +176,9 @@ The chart switches to the session's pair and timeframe and shows the replay as t
 | Date and time | Where the replay stands: the close of the last revealed bar, in UTC. |
 | −26 bars | At 1x to 10x, how many bars the shown point is behind the agent's newest one. Empty when it has caught up, and always at Live. |
 | Save | Saves the session as a `.replay` file. |
-| Disconnect | Stops following. The replay jumps to the agent's last cut that matched this cache (also when the shown point was behind it at a slower speed), and the usual replay bar comes back, so you can save it or end it with X. |
+| Step back, Play/Pause, Step forward | Move the shown bar yourself (see **Reviewing a session** below). |
+| Live | Goes to the agent's newest bar and follows it on from there. |
+| Disconnect | Stops following. The session stays on screen as a review, paused at the agent's last cut that matched this cache (see below); it is the agent's, so it never gets Buy, Sell or Step: save it or end it with X. |
 
 The bar has no Step, Play, Buy, Sell or Close trade, and their keys do nothing: while it follows, the replay takes no steps or commands. The results panel works as in a manual replay. In a narrow window the bar's buttons show only their icons; the names are in their tooltips.
 
@@ -205,6 +207,17 @@ Besides trades, an agent can draw, write notes and switch indicators on (see [Ma
 - **Waiting for the agent.** When the shown point is the agent's newest one and the session is still active, the bar says **waiting for the agent** where the lag (−26 bars) was: everything the agent did is shown, and the next bar comes when it steps.
 
 The results are the same simulation as a manual replay, with the agent's commands in order, so a `.replay` file saved from a watched session (or by the agent with `replay_save`) opens with the same trades and numbers, and with the same marks (the file is version 3 when there are any). In an anonymized session the agent sees index prices and bar numbers; you see the real chart.
+
+### Reviewing a session
+
+You can look back at any moment of a session while watching it, and play a finished one again from its start, like a recording. The app shows exactly what was there at that bar: the bars, the trades, the agent's drawings, notes and indicators as they stood then.
+
+- **Pause, step and play.** The watch bar has step back, play or pause, and step forward; a step or a jump pauses. While paused the agent goes on: the bar says **paused** with the lag (−6 bars), and a strip above the bar says **Showing <time> — the agent is 6 bars ahead**. **Live** on the bar or the strip goes to the agent's newest bar and on.
+- **Jump to a note.** A click on a note in the **Notes** list, or on a note's diamond on the chart, shows the session at that note's bar: later bars, trades and drawings are not there, the note's row and diamond are marked, and the strip says how far the newest bar is. The lists show what existed at that bar.
+- **Review from start.** An opened `.replay` file at its last bar, or a replay that reached its end, has a **Review from start** button (a clock with an arrow) at the right of the replay bar. It shows the session from its first bar, paused; play it at 1x to 10x (notes hold about 2 seconds, as when watching), step through it, or jump to its notes. **To the end** goes to its last bar; **Close review** brings the whole session back as it was opened.
+- **After Disconnect** the agent's session stays in review at its last bar, with the same controls; it has no Close review, since it is not yours to trade: save it or end it with X. Leaving a review (another pair, the Replay button) asks nothing.
+- **Keys** on the watch bar: Space plays or pauses, ← and → step one bar, End goes to the newest bar. No other replay key works there.
+- **Save** always writes the whole session, wherever the view is.
 
 ## Limits
 
