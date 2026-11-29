@@ -594,11 +594,12 @@ async fn shown_cut_moves_at_the_follow_speed_and_trades_appear_with_their_bar() 
     t.app.replay_follow("a").await.unwrap();
     t.app.replay_follow_speed(Some(5)).unwrap();
     let mut rx = t.app.follow_events();
-    let _run = t.follow_loop();
     // The agent goes 20 bars ahead and opens a trade at bar 10.
     t.step(10).await;
     t.open_trade().await;
     t.step(10).await;
+    // The loop starts once the agent is done, so it reads one row: one `Changed` per bar.
+    let _run = t.follow_loop();
 
     // The first bar shows when a check sees the row, then one every 200 ms.
     assert_eq!(rx.recv().await.unwrap(), FollowEvent::Changed);

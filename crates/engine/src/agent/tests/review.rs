@@ -97,6 +97,9 @@ async fn pause_stops_the_shown_cut_while_the_target_grows() {
         status(&t).behind == 9
     })
     .await;
+    // The new row's lag is news, though nothing moved.
+    assert!(drain(&mut rx).iter().all(|e| *e == FollowEvent::Changed));
+    assert_eq!(shown(&t, start), 1);
     let at = Instant::now();
     sleep_until(at + Duration::from_secs(5)).await;
     assert_eq!(shown(&t, start), 1);
@@ -210,8 +213,9 @@ async fn seek_back_shows_exactly_what_a_live_viewer_saw_at_that_cut() {
     let first = t.app.replay_follow("a").await.unwrap();
     // Another follow from the start, so the live viewer sees every bar.
     let mut seen = std::collections::BTreeMap::new();
+    let four = |t: &Setup| t.app.replay_state(Timeframe::H4, 0, 0).unwrap();
     t.app.replay_follow_seek(start).unwrap();
-    seen.insert(0, t.app_state());
+    seen.insert(0, (t.app_state(), four(&t)));
     t.app.replay_follow_speed(Some(10)).unwrap();
     t.app.replay_follow_pause(false).unwrap();
     let mut rx = t.app.follow_events();
@@ -219,18 +223,24 @@ async fn seek_back_shows_exactly_what_a_live_viewer_saw_at_that_cut() {
     while seen.len() < 12 {
         assert_eq!(next(&mut rx).await, FollowEvent::Changed);
         let st = t.app_state();
-        seen.insert((st.cut - start) / H, st);
+        seen.insert((st.cut - start) / H, (st, four(&t)));
     }
-    assert_eq!(seen[&11], first, "the last bar is the agent's state");
+    assert_eq!(seen[&11].0, first, "the last bar is the agent's state");
     t.assert_same();
 
     // Before the level, with it, inside the trade, before the SMA, after the erase, after
     // the close, at the start: each exactly as the live viewer saw it.
+    // At 4h too: a forming last bar and the aggregated view, also on a seek backwards.
     for bar in [6, 1, 3, 11, 8, 4, 0, 10, 5, 2, 9, 7] {
         t.app.replay_follow_seek(start + bar * H).unwrap();
-        assert_eq!(t.app_state(), seen[&bar], "bar {bar}");
+        assert_eq!(t.app_state(), seen[&bar].0, "bar {bar}");
+        assert_eq!(four(&t), seen[&bar].1, "bar {bar} at 4h");
     }
-    let at = |bar: i64| &seen[&bar];
+    assert!(
+        seen.values().any(|(_, h4)| h4.partial),
+        "some 4h bar was forming"
+    );
+    let at = |bar: i64| &seen[&bar].0;
     assert!(at(1).marks.drawings.is_empty() && at(3).marks.drawings.len() == 1);
     assert!(at(3).trades.is_empty() && at(5).trades[0].reason == ExitReason::Open);
     assert!(at(4).marks.indicators.is_empty() && at(5).marks.indicators.len() == 1);
@@ -599,6 +609,7 @@ async fn disconnect_leaves_a_review_that_cannot_be_stepped_or_traded() {
     t.app.replay_unfollow();
     assert_eq!(t.app.replay_follow_status(), None);
     refused(t.app.replay_step(1).await, AGENTS);
+    refused(t.app.replay_step_until(None, 1).await, AGENTS);
     refused(t.app.replay_command(Command::Close { time: cut }), AGENTS);
     refused(t.app.replay_mark(note("mine")).await, AGENTS);
     refused(t.app.replay_set_base(Timeframe::H4).await, AGENTS);
@@ -636,4 +647,73 @@ async fn export_while_seeked_back_equals_the_full_file() {
     assert_eq!(t.app.replay_export().unwrap(), full);
     t.app.replay_follow_step(true).unwrap();
     assert_eq!(t.app.replay_export().unwrap(), full);
+}
+
+#[tokio::test(start_paused = true)]
+async fn leaving_a_review_at_its_target_sends_one_change() {
+    let t = setup();
+    let start = agent_session(&t).await;
+    t.app
+        .replay_open(&t.agent.replay_export().unwrap())
+        .unwrap();
+    t.app.replay_review().unwrap();
+    let mut rx = t.app.follow_events();
+    t.app.replay_follow_seek(start + 8 * H).unwrap();
+    assert!(status(&t).at_target);
+    assert_eq!(drain(&mut rx), vec![FollowEvent::Changed]);
+    // Nothing comes after the end of a review, ever.
+    refused(
+        t.app.replay_follow_step(true),
+        "the shown cut is at the session's last bar; nothing comes after it",
+    );
+    t.app.replay_unfollow();
+    assert_eq!(t.app.replay_follow_status(), None);
+    assert_eq!(drain(&mut rx), vec![FollowEvent::Changed]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pause_or_seek_that_changes_nothing_sends_nothing() {
+    let t = setup();
+    let start = agent_session(&t).await;
+    t.app.replay_follow("a").await.unwrap();
+    let mut rx = t.app.follow_events();
+    t.app.replay_follow_pause(true).unwrap();
+    assert_eq!(drain(&mut rx), vec![FollowEvent::Changed]);
+    t.app.replay_follow_pause(true).unwrap();
+    assert!(drain(&mut rx).is_empty(), "already paused");
+    // Paused at the agent's cut, a seek there changes nothing; one elsewhere does.
+    t.app.replay_follow_seek(start + 8 * H).unwrap();
+    assert!(drain(&mut rx).is_empty(), "already there");
+    t.app.replay_follow_seek(start + 2 * H).unwrap();
+    assert_eq!(drain(&mut rx), vec![FollowEvent::Changed]);
+    t.app.replay_follow_seek(start + 2 * H).unwrap();
+    assert!(drain(&mut rx).is_empty());
+    // A seek while playing pauses: that is a change, at the same cut too.
+    t.app.replay_follow_pause(false).unwrap();
+    assert_eq!(drain(&mut rx), vec![FollowEvent::Changed]);
+    t.app.replay_follow_seek(start + 2 * H).unwrap();
+    assert_eq!(drain(&mut rx), vec![FollowEvent::Changed]);
+    assert!(status(&t).paused);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_paused_follow_hears_of_every_row_that_moves_the_target() {
+    let t = setup();
+    t.begin().await;
+    t.app.replay_follow("a").await.unwrap();
+    t.app.replay_follow_pause(true).unwrap();
+    let shown = t.app_state();
+    let mut rx = t.app.follow_events();
+    let _run = t.follow_loop();
+    for n in 1..=3 {
+        t.step(1).await;
+        assert_eq!(next(&mut rx).await, FollowEvent::Changed, "row {n}");
+        assert_eq!(status(&t).behind, n);
+        assert_eq!(t.app_state(), shown, "the shown state stays");
+    }
+    // A row that changes neither the state nor the status sends nothing.
+    t.publish().await;
+    let reads = t.reads();
+    until("the row was read", || t.reads() > reads + 1).await;
+    assert!(drain(&mut rx).is_empty());
 }

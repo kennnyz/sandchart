@@ -251,16 +251,18 @@ impl Engine {
                 return;
             };
             let polls = st.row.is_some();
+            // One `Changed` per turn, for a new row and a move together.
+            let mut news = false;
             if polls && now >= check_at {
                 check_at = now + FOLLOW_CHECK;
+                // A new row can change the status (the lag, the end) without a move.
+                let before = self.replay_follow_status();
                 match self.follow_check(sid, &mut seen, &mut failing).await {
                     Checked::Same => {}
                     Checked::Gone => return,
                     Checked::Taken(moved) => {
                         (changed_at, stale) = (now, false);
-                        if moved {
-                            hub.send(FollowEvent::Changed);
-                        }
+                        news |= moved || self.replay_follow_status() != before;
                     }
                     Checked::Failed(e) => {
                         (changed_at, stale) = (now, false);
@@ -301,9 +303,7 @@ impl Engine {
                 (false, _) => None,
                 (true, None) => {
                     hold = None;
-                    if self.follow_move(sid, true) {
-                        hub.send(FollowEvent::Changed);
-                    }
+                    news |= self.follow_move(sid, true);
                     None
                 }
                 (true, Some(n)) => {
@@ -315,7 +315,7 @@ impl Engine {
                     let due = hold.map_or(due, |(until, _)| until);
                     if now >= due {
                         if self.follow_move(sid, false) {
-                            hub.send(FollowEvent::Changed);
+                            news = true;
                             if self.follow_on_note(sid) {
                                 hold = Some((now + FOLLOW_NOTE_DWELL, n));
                             }
@@ -328,6 +328,9 @@ impl Engine {
                     }
                 }
             };
+            if news {
+                hub.send(FollowEvent::Changed);
+            }
             let next = match (tick, polls) {
                 (Some((at, _)), true) => Some(at.min(check_at)),
                 (Some((at, _)), false) => Some(at),

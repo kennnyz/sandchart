@@ -1259,3 +1259,40 @@ async fn a_step_until_stops_with_what_it_revealed_when_newer_candles_fail_to_loa
         (T0 + BARS * H, 2, Stopped::CaughtUp)
     );
 }
+
+#[tokio::test]
+async fn a_step_whose_session_was_replaced_during_its_load_is_dropped() {
+    // Bars up to 597 are cached; the exchange has 598 and 599 but is down at first.
+    let f = live_engine(T0 + BARS * H + 1);
+    let mut store = Store::open(&f.dir.path().join("sandchart.db")).unwrap();
+    store.delete_series(&id(), TF).unwrap();
+    store
+        .upsert_candles(&id(), TF, &(0..598).map(bar).collect::<Vec<_>>())
+        .unwrap();
+    f.provider.set(TF, (0..BARS).map(bar).collect());
+    f.provider.down.store(true, Ordering::Relaxed);
+    f.engine
+        .replay_start(&id(), TF, T0 + 596 * H)
+        .await
+        .unwrap();
+    // This step's load fails, so the next step loads first.
+    f.engine.replay_step(1).await.unwrap();
+    f.provider.down.store(false, Ordering::Relaxed);
+    // A file with bars after its cut, opened while the next step waits for the exchange.
+    let mut file = file_at(2, 5);
+    file.cut = T0 + 552 * H;
+    file.commands.clear();
+    let held = f.provider.hold.lock().await;
+    let (stepped, opened) = tokio::join!(f.engine.replay_step(1), async {
+        let st = f.engine.replay_open(file.to_json().as_bytes());
+        drop(held);
+        st
+    });
+    let opened = opened.unwrap();
+    assert_eq!(
+        replay_err(stepped),
+        "the replay changed while it stepped; step again"
+    );
+    assert_eq!(f.engine.replay_state(TF, 0, 0).unwrap(), opened);
+    assert_eq!(opened.cut, T0 + 552 * H);
+}

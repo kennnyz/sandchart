@@ -73,8 +73,9 @@ pub(crate) struct Session {
     /// The revealed candles aggregated to one timeframe above the base, at `version`: a step
     /// aggregates once for its state, the indicators and the position outcomes.
     view: Option<View>,
-    /// The agent's session this one shows, read-only (ADR 0009, decision 6). Its own cut is
-    /// the shown one, which moves toward the agent's; it holds the agent's commands up to it.
+    /// The target this session shows read-only: the agent's session it follows (ADR 0009,
+    /// decision 6) or, in a review, its own full state. Its own cut is the shown one, which
+    /// moves toward the target's; it holds the target's commands and marks up to it.
     follows: Option<Follow>,
     /// Drawings, notes and indicators made on the session, each at the cut it was made at
     /// ([`marks`]). A followed session holds the agent's marks up to its shown cut.
@@ -778,7 +779,8 @@ impl Session {
     /// Shows the watched session at `cut`, a base close time from the start to the target's
     /// cut, and pauses it. Never past the target, so no candle the hash did not confirm is
     /// shown.
-    fn seek(&mut self, cut: i64) -> Result<(), EngineError> {
+    /// Returns whether the pause or the shown cut changed.
+    fn seek(&mut self, cut: i64) -> Result<bool, EngineError> {
         let (start, base) = (self.start, self.base);
         let i = self
             .candles
@@ -805,20 +807,31 @@ impl Session {
                 base.code()
             )));
         }
+        if f.paused && cut == self.cut {
+            return Ok(false);
+        }
         f.paused = true;
         f.control += 1;
         self.show(cut);
-        Ok(())
+        Ok(true)
     }
 
     /// Shows the watched session one base bar later (`forward`) or earlier, and pauses it.
-    fn step_shown(&mut self, forward: bool) -> Result<(), EngineError> {
-        let target = self.follows.as_ref().ok_or_else(not_watched)?.cut;
+    fn step_shown(&mut self, forward: bool) -> Result<bool, EngineError> {
+        let f = self.follows.as_ref().ok_or_else(not_watched)?;
         let n = self.revealed_len();
         let cut = if forward {
-            if self.cut >= target {
+            if self.cut >= f.cut {
                 return Err(EngineError::Replay(
-                    "the shown cut is at the last bar there is; nothing comes after it yet".into(),
+                    match f.source {
+                        Source::Row { .. } => {
+                            "the shown cut is at the last bar there is; nothing comes after it yet"
+                        }
+                        Source::Review => {
+                            "the shown cut is at the session's last bar; nothing comes after it"
+                        }
+                    }
+                    .into(),
                 ));
             }
             self.next_cut()
@@ -1082,17 +1095,22 @@ impl Engine {
     /// candles cannot be loaded: the state reports why (`newer_error`) and the next step
     /// tries again.
     pub async fn replay_step(&self, n: u32) -> Result<i64, EngineError> {
-        self.with_session(|s| {
+        let sid = self.with_session(|s| {
             s.watched()?;
             match s.caught_up_at {
                 Some(_) => Err(caught_up_error("steps")),
-                None => Ok(()),
+                None => Ok(s.id),
             }
         })?;
         // A load that failed at the last step is tried again first, so this step can reveal;
         // failing again, it is not asked twice in one step.
         let failed = self.load_newer().await;
         let cut = self.with_session(|s| {
+            // Replaced, re-based or watched meanwhile: this step was for another session.
+            if s.id != sid {
+                return Err(changed_while_stepping());
+            }
+            s.watched()?;
             if s.caught_up_at.is_some() {
                 return Ok(s.cut); // that load found nothing newer: caught up
             }
@@ -1722,11 +1740,12 @@ impl Engine {
         })
     }
 
-    /// Checks a `.replay` file and opens it as the session, revealed up to its cut; candles
-    /// the file has after the cut can be stepped to. It never loads newer candles.
-    /// When the pair is stored, the session takes the stored instrument, and a file at
-    /// another tick or lot size is rescaled to it, so drawings and outcomes of the pair
-    /// stay at one scale; a file that no longer fits or simulates after rounding is refused.
+    /// Checks a `.replay` file and opens it as the session with its commands and marks,
+    /// revealed up to its cut; candles the file has after the cut can be stepped to. It never
+    /// loads newer candles. When the pair is stored, the session takes the stored instrument,
+    /// and a file at another tick or lot size is rescaled to it, so drawings and outcomes of
+    /// the pair stay at one scale; a file whose candles, commands or marks no longer fit after
+    /// rounding is refused. A file at its last bar can be reviewed ([`Engine::replay_review`]).
     pub fn replay_open(&self, bytes: &[u8]) -> Result<ReplayState, EngineError> {
         let (mut file, _) = ReplayFile::from_json(bytes).map_err(EngineError::Replay)?;
         if let Some(inst) = lock(&self.shared.store).instrument(&file.instrument.id)? {
@@ -1798,7 +1817,8 @@ impl Engine {
     }
 
     /// Opens row `id` as the app's session, read-only: candles from the cache, the row's
-    /// cut, commands and marks, the hash and the marks checked. Steps, commands and re-bases are refused while following.
+    /// cut, commands and marks, the hash and the marks checked. Steps, commands, marks and
+    /// re-bases are refused while following.
     ///
     /// The session is built like [`Engine::replay_start`] (context before the start, the
     /// closed cached candles from it on) and never loads from the provider. It shows the
@@ -1885,8 +1905,10 @@ impl Engine {
     pub fn replay_review(&self) -> Result<ReplayState, EngineError> {
         let state = self.with_session(|s| {
             // An agent's session left by Disconnect is for review only: it may.
-            if s.follows.is_some() {
-                s.watched()?;
+            match s.follows.as_ref().map(|f| &f.source) {
+                Some(Source::Row { .. }) => return Err(following_error()),
+                Some(Source::Review) => return Err(reviewing_error()),
+                None => {}
             }
             if !s.finished() {
                 return Err(EngineError::Replay(
@@ -1920,9 +1942,10 @@ impl Engine {
             Some(s) => match s.follows.as_mut() {
                 Some(f) if matches!(f.source, Source::Review) => {
                     let cut = f.cut;
-                    let moved = s.show(cut);
+                    s.show(cut);
                     s.follows = None;
-                    moved
+                    // The status went away even when the shown state did not change.
+                    true
                 }
                 Some(f) => {
                     (f.source, f.paused) = (Source::Review, true);
@@ -1947,7 +1970,7 @@ impl Engine {
         self.follow_stopped(moved);
     }
 
-    /// The id of the open session while it follows a row.
+    /// The id of the open session while it follows an agent's row or is reviewed.
     pub(crate) fn followed(&self) -> Option<u64> {
         self.shared
             .session()
@@ -2016,13 +2039,18 @@ impl Engine {
     /// stays where it is while the agent's rows are still read; resumed, it moves on at the
     /// follow speed. Sends `Changed`.
     pub fn replay_follow_pause(&self, paused: bool) -> Result<(), EngineError> {
-        self.with_session(|s| {
+        let changed = self.with_session(|s| {
             let f = s.follows.as_mut().ok_or_else(not_watched)?;
+            if f.paused == paused {
+                return Ok(false);
+            }
             f.paused = paused;
             f.control += 1;
-            Ok(())
+            Ok(true)
         })?;
-        self.follow_controlled();
+        if changed {
+            self.follow_controlled();
+        }
         Ok(())
     }
 
@@ -2030,8 +2058,9 @@ impl Engine {
     /// its target's cut (backwards too), exactly as it stood there, and pauses it. Sends
     /// `Changed`.
     pub fn replay_follow_seek(&self, cut: i64) -> Result<(), EngineError> {
-        self.with_session(|s| s.seek(cut))?;
-        self.follow_controlled();
+        if self.with_session(|s| s.seek(cut))? {
+            self.follow_controlled();
+        }
         Ok(())
     }
 
@@ -2039,8 +2068,9 @@ impl Engine {
     /// and pauses it; refused at the target's cut forward and at the start back. Sends
     /// `Changed`.
     pub fn replay_follow_step(&self, forward: bool) -> Result<(), EngineError> {
-        self.with_session(|s| s.step_shown(forward))?;
-        self.follow_controlled();
+        if self.with_session(|s| s.step_shown(forward))? {
+            self.follow_controlled();
+        }
         Ok(())
     }
 
