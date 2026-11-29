@@ -72,6 +72,14 @@ export function agoText(time: number, now: number): string {
   return f.format(Math.round(s / 86_400), "day");
 }
 
+/**
+ * A control that may go off by its own press (a pause at the newest, a step onto the start): it
+ * stays focusable and says it is off (`aria-disabled`), so focus never drops to the page.
+ */
+function off(isOff: boolean, act: () => void): { "aria-disabled": boolean; onClick: () => void } {
+  return { "aria-disabled": isOff, onClick: () => (isOff ? undefined : act()) };
+}
+
 const followSpeedLabel = (s: FollowSpeed) => (s === null ? t("agent.live") : `${s}x`);
 
 /**
@@ -93,6 +101,8 @@ export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // No replay key while a question, a dialog or a menu is open: the key is theirs.
+      if (r.confirming !== null || document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return;
       // The watch bar's own keys; nothing else of the replay's keys works then.
       if (r.phase === "on" && r.watching) {
         const w = watchKeyAction(e);
@@ -462,7 +472,7 @@ export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
     const symbol = following?.symbol ?? review!.symbol;
     const base = following?.base ?? review!.base;
     const live = r.newestIsLive;
-    const newestLabel = live ? t("agent.live") : t("review.toEnd");
+    const newestLabel = live ? t("agent.goLive") : t("review.toEnd");
     /** Playing: not paused, and not at the end of what can ever come. */
     const playing = !paused && !(atTarget && !live);
     const speedItems: MenuItem[] = [...FOLLOW_SPEEDS, null].map((s) => ({
@@ -493,6 +503,8 @@ export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
           <span className="replay-agent" data-testid="replay-agent" title={following ? t("agent.label.title") : t("review.label.title")}>
             {following ? <Eye size={14} /> : <History size={14} />}
             <span className="replay-label">{t(following ? "agent.label" : "review.label", { symbol, base: tfLabel(base) })}</span>
+            {/* In a narrow bar: the mode in one word (drawn by CSS, so the label's text stays one). */}
+            <span className="replay-short" data-short={t(following ? "agent.short" : "review.short")} />
           </span>
           <div className="divider" />
           <button
@@ -500,8 +512,7 @@ export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
             data-testid="watch-back"
             aria-label={t("review.back")}
             title={titled(t("review.back"), "←")}
-            disabled={atStart}
-            onClick={() => void r.watchStep(false)}
+            {...off(atStart, () => void r.watchStep(false))}
           >
             <StepBack size={16} />
           </button>
@@ -512,8 +523,7 @@ export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
             aria-pressed={playing}
             title={titled(playing ? t("replay.pause") : t("replay.play"), KEYS.play)}
             // At the newest there is nothing to play, unless an agent may still bring more.
-            disabled={atTarget && (paused || !live)}
-            onClick={() => void r.watchTogglePlay()}
+            {...off(atTarget && (paused || !live), () => void r.watchTogglePlay())}
           >
             {playing ? <Pause size={16} /> : <Play size={16} />}
           </button>
@@ -522,8 +532,7 @@ export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
             data-testid="watch-forward"
             aria-label={t("review.forward")}
             title={titled(t("review.forward"), "→")}
-            disabled={atTarget}
-            onClick={() => void r.watchStep(true)}
+            {...off(atTarget, () => void r.watchStep(true))}
           >
             <StepForward size={16} />
           </button>
@@ -553,14 +562,15 @@ export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
           >
             {r.waiting
               ? t("agent.waiting")
-              : [paused ? t("review.paused") : "", r.behind > 0 ? t("agent.behind", { n: r.behind }) : ""].filter(Boolean).join(" ")}
+              : [paused ? t("review.paused") : "", r.behind > 0 ? t(r.behind === 1 ? "agent.behind.one" : "agent.behind", { n: r.behind }) : ""]
+                  .filter(Boolean)
+                  .join(" ")}
           </span>
           <button
             className="text-button with-icon"
             data-testid="watch-newest"
             title={titled(live ? t("review.live.title") : t("review.toEnd.title"), "End")}
-            disabled={atTarget && (!paused || !live)}
-            onClick={() => void r.watchToNewest()}
+            {...off(atTarget && (!paused || !live), () => void r.watchToNewest())}
           >
             <SkipForward size={14} />
             <span className="replay-label">{newestLabel}</span>
@@ -601,6 +611,7 @@ export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
             <X size={16} />
           </button>
         )}
+        {confirming && confirming !== "select" && confirming !== "stopWatching" && confirmBox}
         {menu?.id === "followSpeed" && (
           <Menu
             key={menu.id}
@@ -740,15 +751,17 @@ export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
         {/* A slot of its own width whatever it says, so the centred bar never shifts. A session that
             can no longer move (a file at its end, a finished one) can be reviewed from its start. */}
         <span className="replay-status">
-          {(finished || atEnd) && v && (
+          {r.reviewable && (
             <button
-              className="icon-button replay-review"
+              className="text-button with-icon replay-review"
               data-testid="replay-review"
               aria-label={t("review.fromStart")}
               title={t("review.fromStart.title")}
               onClick={() => void r.reviewFromStart()}
             >
               <History size={16} />
+              {/* Only where the bar has room (see styles.css); the tooltip says it always. */}
+              <span className="replay-review-label">{t("review.fromStart")}</span>
             </button>
           )}
           {finished ? (

@@ -342,5 +342,13 @@
   "review.strip.agent": "Показан {time} — агент на {n} бар. впереди",
   "review.strip.end": "Показан {time} — {n} бар. до конца",
   "review.lowerTf": "Просмотр шагает барами {base}; меньшие таймфреймы недоступны во время просмотра",
-  "agent.notes.more": "… ещё {n} в заметках"
+  "agent.notes.more": "… ещё {n} в заметках",
+  "agent.goLive": "К агенту",
+  "agent.short": "Агент",
+  "review.short": "Просмотр",
+  "agent.behind.one": "−1 бар",
+  "review.strip.agent.one": "Показан {time} — агент на 1 бар впереди",
+  "review.strip.end.one": "Показан {time} — 1 бар до конца",
+  "review.strip.newest.agent": "Показан {time} — последний бар агента",
+  "review.strip.newest.end": "Показан {time} — последний бар сессии"
 }

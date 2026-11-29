@@ -1411,6 +1411,37 @@ button:disabled {
   .replay-bar .replay-behind {
     width: 11ch;
   }
+  .replay-bar .replay-short {
+    display: inline;
+  }
+}
+/* The mode in one word: only in a narrow bar, where the full label is folded away. */
+.replay-short {
+  display: none;
+}
+.replay-short::before {
+  content: attr(data-short);
+}
+/* "Review from start" says so where the bar has room (no watchlist, a wide window); else its icon. */
+.replay-review-label {
+  display: none;
+}
+@container (min-width: 1200px) {
+  .replay-bar .replay-review-label {
+    display: inline;
+  }
+  .replay-bar .replay-status:has(.replay-review) {
+    width: auto;
+    min-width: 128px;
+  }
+}
+/* Off by its own press (aria-disabled), still focusable: looks like a disabled button. */
+.replay-bar button[aria-disabled="true"] {
+  opacity: 0.4;
+  cursor: default;
+}
+.replay-bar button[aria-disabled="true"]:hover {
+  background: none;
 }
 .replay-controls {
   display: flex;

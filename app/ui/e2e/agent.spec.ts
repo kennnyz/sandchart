@@ -624,7 +624,9 @@ test("a note in the results list puts its bar in the middle of the chart", async
   await expect(page.getByTestId("replay-past")).toContainText("the agent is 40 bars ahead");
   await page.getByTestId("replay-past-newest").click();
   await expect.poll(() => lastBar(page)).toBe(first + 40 * H);
-  await expect(page.getByTestId("replay-past")).toHaveCount(0);
+  await expect(page.getByTestId("replay-past")).toHaveAttribute("data-behind", "0");
+  await expect(page.getByTestId("replay-past")).toContainText("the agent's newest bar");
+  await expect(page.getByTestId("replay-past-newest")).toBeHidden();
   await expect(rows).toHaveCount(2);
   await rows.last().click();
   await expect(rows.last()).toHaveAttribute("aria-selected", "true");
@@ -829,11 +831,41 @@ test("pause holds the shown bar while the agent goes on, and the lag grows", asy
   await expect(page.getByTestId("replay-behind")).toHaveText("paused −6 bars");
   expect(await lastBar(page)).toBe(first);
   await expect(page.getByTestId("replay-past")).toContainText("the agent is 6 bars ahead");
-  // "Live" goes to the newest and on.
+  // "Go live" goes to the newest and on.
+  await expect(page.getByTestId("watch-newest")).toHaveText("Go live");
   await page.getByTestId("watch-newest").click();
   await expect.poll(() => lastBar(page)).toBe(first + 6 * H);
   await expect(page.getByTestId("replay-bar")).toHaveAttribute("data-paused", "false");
-  await expect(page.getByTestId("replay-past")).toHaveCount(0);
+  await expect(page.getByTestId("replay-past")).toHaveAttribute("data-behind", "0");
+});
+
+test("the watch keys do nothing while a dialog is open", async ({ page }) => {
+  await openChart(page);
+  const first = await watch(page);
+  await page.getByTestId("replay-follow-speed").click();
+  await page.getByTestId("replay-follow-speed-menu").getByRole("menuitemradio", { name: "Live" }).click();
+  await agent(page, "step", 3);
+  await expect.poll(() => lastBar(page)).toBe(first + 3 * H);
+  await page.getByTestId("indicators-button").click();
+  const dialog = page.getByTestId("indicators-dialog");
+  await dialog.locator('[data-testid="indicator-option"][data-id="builtin.sma"]').click();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  const row = page.getByTestId("indicator-legend-row").filter({ hasNot: page.getByTestId("indicator-agent") }).first();
+  await row.hover();
+  await row.getByRole("button", { name: "Settings" }).click();
+  await expect(page.getByTestId("indicator-settings")).toBeVisible();
+  // Off any text field, so only the guard can stop the key.
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("Space");
+  await frames(page);
+  expect(await lastBar(page)).toBe(first + 3 * H);
+  await expect(page.getByTestId("replay-bar")).toHaveAttribute("data-paused", "false");
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("indicator-settings")).toHaveCount(0);
+  await page.keyboard.press("ArrowLeft");
+  await expect.poll(() => lastBar(page)).toBe(first + 2 * H);
 });
 
 test("step back shows the bar before, with a level the agent erased later", async ({ page }) => {
@@ -888,7 +920,9 @@ test("the watch keys: Space, ← and →, End", async ({ page }) => {
   await page.mouse.move(10, 10);
   await page.keyboard.press("Space");
   await expect(page.getByTestId("replay-bar")).toHaveAttribute("data-paused", "true");
+  // A step on its way drops the next press (a held key does not queue), so one at a time.
   await page.keyboard.press("ArrowLeft");
+  await expect.poll(() => lastBar(page)).toBe(first + 3 * H);
   await page.keyboard.press("ArrowLeft");
   await expect.poll(() => lastBar(page)).toBe(first + 2 * H);
   await page.keyboard.press("ArrowRight");
@@ -963,6 +997,8 @@ test("the marker tooltip stays inside the chart with many long notes on one bar"
     const t = (await tip.boundingBox())!;
     expect(t.y).toBeGreaterThanOrEqual(box.y);
     expect(t.y + t.height).toBeLessThanOrEqual(box.y + box.height);
+    expect(t.x).toBeGreaterThanOrEqual(box.x);
+    expect(t.x + t.width).toBeLessThanOrEqual(box.x + box.width);
     expect(t.height).toBeLessThanOrEqual(0.6 * box.height + 1);
   }).toPass({ timeout: 3_000 });
 });

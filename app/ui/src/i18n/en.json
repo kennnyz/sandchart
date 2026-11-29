@@ -342,5 +342,13 @@
   "review.strip.agent": "Showing {time} — the agent is {n} bars ahead",
   "review.strip.end": "Showing {time} — {n} bars before the end",
   "review.lowerTf": "This review steps {base} bars; lower timeframes are not available while reviewing",
-  "agent.notes.more": "… {n} more in Notes"
+  "agent.notes.more": "… {n} more in Notes",
+  "agent.goLive": "Go live",
+  "agent.short": "Agent",
+  "review.short": "Review",
+  "agent.behind.one": "−1 bar",
+  "review.strip.agent.one": "Showing {time} — the agent is 1 bar ahead",
+  "review.strip.end.one": "Showing {time} — 1 bar before the end",
+  "review.strip.newest.agent": "Showing {time} — the agent's newest bar",
+  "review.strip.newest.end": "Showing {time} — the session's last bar"
 }

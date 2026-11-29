@@ -72,6 +72,8 @@ const TIP_MAX_SHARE = 0.6;
 const TIP_PAD = 14;
 const TIP_ROW_GAP = 6;
 const TIP_MORE_H = 22;
+/** The tip's largest width (its CSS max-width, borders included). */
+const TIP_W = 360;
 
 /**
  * The newest note at or before the shown cut, under the chart: up to three lines, then "…"; the
@@ -98,15 +100,23 @@ export function tipTop(y: number, tipH: number, hostH: number): number {
   return Math.max(4, y - TIP_GAP - tipH);
 }
 
-/** How many of the notes (heights in px, oldest first) fit in `maxH` with room left for a "… N more" line. */
+/**
+ * How many of the notes (heights in px, oldest first) fit in `maxH` with room left for a "… N more"
+ * line; at least one, which the tooltip's max-height and fade clip when it alone is too tall.
+ */
 export function notesThatFit(heights: readonly number[], maxH: number, moreH: number): number {
   let used = 0;
   for (let i = 0; i < heights.length; i++) {
     const rest = i + 1 < heights.length ? moreH : 0;
-    if (used + heights[i]! + rest > maxH) return i;
+    if (used + heights[i]! + rest > maxH) return Math.max(1, i);
     used += heights[i]!;
   }
   return heights.length;
+}
+
+/** The marks tip's left edge: right of its point, kept inside the chart (it is at most TIP_W wide). */
+export function tipLeft(x: number, width: number): number {
+  return Math.max(4, Math.min(x + 12, width - TIP_W - 8));
 }
 
 /**
@@ -116,18 +126,21 @@ export function notesThatFit(heights: readonly number[], maxH: number, moreH: nu
  */
 function MarksTip({ hover, width, height }: { hover: MarksHover; width: number; height: number }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [fit, setFit] = useState<{ key: MarksHover; shown: number; top: number } | null>(null);
+  // Two passes: with every note to see which fit, then with those to place it by its real height.
+  const [fit, setFit] = useState<{ key: MarksHover; shown: number; top: number | null } | null>(null);
   const maxH = Math.floor(height * TIP_MAX_SHARE);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const rows = [...el.querySelectorAll<HTMLElement>('[data-testid="marks-tip-note"]')].map((r) => r.offsetHeight + TIP_ROW_GAP);
-    const shown = hover.kind === "notes" ? notesThatFit(rows, maxH - TIP_PAD, TIP_MORE_H) : 0;
-    const tipH = Math.min(el.offsetHeight, maxH);
-    setFit({ key: hover, shown, top: tipTop(hover.y, tipH, height) });
-  }, [hover, maxH, height]);
-  const left = Math.max(4, Math.min(hover.x + 12, width - 368));
-  // Measured once with every note, then placed with those that fit.
+    if (fit?.key !== hover) {
+      const rows = [...el.querySelectorAll<HTMLElement>('[data-testid="marks-tip-note"]')].map((r) => r.offsetHeight + TIP_ROW_GAP);
+      const shown = hover.kind === "notes" ? notesThatFit(rows, maxH - TIP_PAD, TIP_MORE_H) : 0;
+      setFit({ key: hover, shown, top: null });
+      return;
+    }
+    if (fit.top === null) setFit({ ...fit, top: tipTop(hover.y, Math.min(el.offsetHeight, maxH), height) });
+  }, [hover, maxH, height, fit]);
+  const left = tipLeft(hover.x, width);
   const measured = fit?.key === hover ? fit : null;
   const notes = hover.kind === "notes" ? (measured ? hover.notes.slice(0, measured.shown) : hover.notes) : [];
   const more = hover.kind === "notes" && measured ? hover.notes.length - measured.shown : 0;
@@ -137,7 +150,7 @@ function MarksTip({ hover, width, height }: { hover: MarksHover; width: number; 
       className={more > 0 ? "marks-tip cut" : "marks-tip"}
       data-testid="marks-tip"
       data-kind={hover.kind}
-      style={{ left, top: measured?.top ?? hover.y + TIP_GAP, maxHeight: maxH, visibility: measured ? "visible" : "hidden" }}
+      style={{ left, top: measured?.top ?? hover.y + TIP_GAP, maxHeight: maxH, visibility: measured?.top != null ? "visible" : "hidden" }}
       role="tooltip"
     >
       {hover.kind === "notes" ? (
@@ -164,16 +177,25 @@ function MarksTip({ hover, width, height }: { hover: MarksHover; width: number; 
   );
 }
 
-/** The view is in the past (paused, sought, stepped, a review): where it is, how far the newest is, and the way back. */
+/**
+ * Where the shown bar is while watching or reviewing, and how far the newest is, with the way
+ * there. It stays while watching (only its words change), so nothing moves as bars come.
+ */
 function PastStrip({ replay: r }: { replay: ReplayController }) {
   const p = r.pastStrip;
   if (!p) return null;
-  const text = t(p.review ? "review.strip.end" : "review.strip.agent", { time: fillTime(p.time), n: p.behind });
+  const kind = p.review ? "end" : "agent";
+  const key = p.behind === 0 ? `review.strip.newest.${kind}` : p.behind === 1 ? `review.strip.${kind}.one` : `review.strip.${kind}`;
   return (
     <div className="replay-past" data-testid="replay-past" data-behind={p.behind}>
-      <span className="replay-past-text">{text}</span>
-      <button className="text-button" data-testid="replay-past-newest" onClick={() => void r.watchToNewest()}>
-        {r.newestIsLive ? t("agent.live") : t("review.toEnd")}
+      <span className="replay-past-text">{t(key, { time: fillTime(p.time), n: p.behind })}</span>
+      <button
+        className="text-button"
+        data-testid="replay-past-newest"
+        style={{ visibility: p.behind > 0 ? "visible" : "hidden" }}
+        onClick={() => void r.watchToNewest()}
+      >
+        {r.newestIsLive ? t("agent.goLive") : t("review.toEnd")}
       </button>
     </div>
   );
