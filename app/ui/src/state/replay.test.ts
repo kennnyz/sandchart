@@ -1204,7 +1204,7 @@ describe("watching an agent's session", () => {
     await c.disconnect();
     expect(unfollow).toHaveBeenCalledTimes(1);
     expect(c.following).toBeNull();
-    expect(c.review).toEqual({ symbol: "BTCUSDT", base: "1h", agent: true });
+    expect(c.review).toEqual({ symbol: "BTCUSDT", base: "1h", agent: true, unsaved: false });
     expect(c.readOnly).toBe(true);
     expect(c.status).toMatchObject({ paused: true, reviewing: true, atTarget: true, behind: 0 });
     expect(c.phase).toBe("on");
@@ -1520,8 +1520,56 @@ describe("reviewing a session", () => {
     expect(c.pastStrip).toEqual({ time: cut - 3 * H, behind: 7, review: false });
     await c.watchToNewest();
     await vi.waitFor(() => expect(c.status).toMatchObject({ paused: false, atTarget: true }));
-    expect(c.pastStrip).toBeNull();
+    // The strip stays (its words change), so nothing moves as bars come.
+    expect(c.pastStrip).toEqual({ time: cut + 4 * H, behind: 0, review: false });
     expect(c.followSpeed).toBeNull();
+  });
+
+  it("goes live at once and then plays on at the speed picked", async () => {
+    const { backend, c } = await watchingAt(5);
+    backend.agent.step(3);
+    await vi.waitFor(() => expect(c.status?.atTarget).toBe(true));
+    await c.watchTogglePlay();
+    backend.agent.step(6);
+    await vi.waitFor(() => expect(c.behind).toBeGreaterThan(0));
+    const speed = vi.spyOn(backend, "replayFollowSpeed");
+    await c.watchToNewest();
+    expect(speed).toHaveBeenNthCalledWith(1, null);
+    // The picker keeps the chosen speed; the engine gets it back once the view is at the newest.
+    expect(c.followSpeed).toBe(5);
+    await vi.waitFor(() => expect(speed).toHaveBeenLastCalledWith(5));
+    expect(c.status).toMatchObject({ paused: false, atTarget: true });
+  });
+
+  it("a held key drops steps while one is on the way, and stops quietly at the start", async () => {
+    const { backend, c } = await watchingAt();
+    backend.agent.step(3);
+    await vi.waitFor(() => expect(c.status?.atTarget).toBe(true));
+    await c.disconnect();
+    await vi.waitFor(() => expect(c.review).not.toBeNull());
+    const start = c.view!.cut - 3 * H;
+    await c.watchSeek(start + 3 * H);
+    const step = vi.spyOn(backend, "replayFollowStep");
+    // A burst without waiting: only the first goes.
+    await Promise.all([c.watchStep(false), c.watchStep(false), c.watchStep(false)]);
+    expect(step).toHaveBeenCalledTimes(1);
+    // Held: twenty repeats, three bars from the start of what was shown.
+    for (let i = 0; i < 20; i++) await c.watchStep(false);
+    expect(c.error).toBeNull();
+    expect(c.status?.atStart).toBe(true);
+    expect(c.view!.cut).toBeLessThanOrEqual(start);
+  });
+
+  it("toggles play on each press, reading the state when it runs", async () => {
+    const { backend, c } = await watchingAt();
+    backend.agent.step(3);
+    await vi.waitFor(() => expect(c.status?.atTarget).toBe(true));
+    await c.watchStep(false);
+    await vi.waitFor(() => expect(c.status?.paused).toBe(true));
+    const pause = vi.spyOn(backend, "replayFollowPause");
+    await Promise.all([c.watchTogglePlay(), c.watchTogglePlay()]);
+    expect(pause.mock.calls).toEqual([[false], [true]]);
+    expect(c.status?.paused).toBe(true);
   });
 
   it("seeks to a note's moment: the marks and trades are those of that cut", async () => {
@@ -1553,7 +1601,7 @@ describe("reviewing a session", () => {
     const end = c.view!.cut;
     expect(c.view!.atEnd).toBe(true);
     await c.reviewFromStart();
-    expect(c.review).toEqual({ symbol: "BTCUSDT", base: "1h", agent: false });
+    expect(c.review).toEqual({ symbol: "BTCUSDT", base: "1h", agent: false, unsaved: false });
     expect(c.status).toMatchObject({ paused: true, reviewing: true, atStart: true, behind: 4 });
     expect(c.view!.cut).toBe(end - 4 * H);
     expect(c.pastStrip).toEqual({ time: end - 4 * H, behind: 4, review: true });
@@ -1566,6 +1614,11 @@ describe("reviewing a session", () => {
     expect(c.review).toBeNull();
     expect(c.view!.cut).toBe(end);
     expect(c.readOnly).toBe(false);
+    // A file has nothing unsaved: leaving its review asks nothing.
+    await c.reviewFromStart();
+    await c.requestExit();
+    expect(c.confirming).toBeNull();
+    expect(c.phase).toBe("off");
   });
 
   it("a review takes no news of an agent, and leaving it asks nothing", async () => {
@@ -1574,6 +1627,23 @@ describe("reviewing a session", () => {
     backend.agent.stale();
     backend.agent.end();
     expect(c.agentStatus).toBeNull();
+    await c.requestExit();
+    expect(c.confirming).toBeNull();
+    expect(c.phase).toBe("off");
+  });
+
+  it("leaving a review of your own session asks while its trades are not saved", async () => {
+    const { c } = await started(2000, 3);
+    await c.buy();
+    await c.step();
+    await c.step();
+    expect(c.reviewable).toBe(true);
+    await c.reviewFromStart();
+    expect(c.review?.unsaved).toBe(true);
+    await c.requestExit();
+    expect(c.confirming).toBe("exit");
+    c.cancelConfirm();
+    await c.save();
     await c.requestExit();
     expect(c.confirming).toBeNull();
     expect(c.phase).toBe("off");

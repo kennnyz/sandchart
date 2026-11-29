@@ -1241,9 +1241,9 @@ export function createMockBackend(opts: MockOptions): MockBackend {
       a.bad = true;
       a.updatedAt++;
       if (!follower(a) || !session) return;
-      // As the engine: the last good cut at once, so no paced move clears the banner.
+      // As the engine: the last good cut at once (unless paused), so no paced move clears the banner.
       stopPacing();
-      if (showAt(session, targetOf(session)!, a.current)) emitAgent({ kind: "changed" });
+      if (!followPaused && showAt(session, targetOf(session)!, a.current)) emitAgent({ kind: "changed" });
       emitAgent({ kind: "failed", message: followFailed().message });
     },
     stale() {
