@@ -1414,9 +1414,17 @@ button:disabled {
   .replay-bar .replay-short {
     display: inline;
   }
-  /* The start step's balance and fee: the inputs and units only, their names in the tooltip. */
-  .replay-bar .account-name {
+  /* The start step's balance and fee: narrow inputs only, names and units in the tooltip, so the
+     hint keeps room. */
+  .replay-bar .account-name,
+  .replay-bar .account-unit {
     display: none;
+  }
+  .replay-bar .account-input {
+    width: 9ch;
+  }
+  .replay-bar .account-input.fee {
+    width: 5ch;
   }
 }
 /* The mode in one word: only in a narrow bar, where the full label is folded away. */
@@ -1497,6 +1505,7 @@ button:disabled {
   flex: none;
 }
 .replay-hint {
+  min-width: 6em;
   color: var(--fg);
   white-space: nowrap;
   overflow: hidden;

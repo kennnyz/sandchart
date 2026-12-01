@@ -855,6 +855,14 @@ async fn stepping_reads_newer_candles_then_catches_up_and_the_backtest_ends_ther
         high: 10_660,
         ..bar(BARS)
     };
+    // The chart's stream is opened by a spawned task: wait for it, or the candle is lost.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while f.provider.open(TF) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the chart's stream opens");
     f.provider.send(TF, take, true);
     let event = tokio::time::timeout(Duration::from_secs(5), chart.receiver().recv())
         .await
