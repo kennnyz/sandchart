@@ -178,6 +178,26 @@ fn gap_through_limit_and_stop() {
 }
 
 #[test]
+fn marketable_add_with_stop_in_profit_keeps_one_r() {
+    let mut b = book(1_000_000, 0);
+    // Long 1 at 100, stop 90: 1R = 10.
+    b.place(t(0), 100, market(Buy, 1, Some(90), None)).unwrap();
+    b.on_candle(&c(1, 104, 106, 104, 105));
+    // Stop into profit at 103 (< close 105), then a buy limit far above the market.
+    b.protect(t(1), 105, Some(103), TakeEdit::Keep).unwrap();
+    b.place(t(1), 105, limit(Buy, 3, 200, None, None)).unwrap();
+    // Fills at the open 104, above the stop: risk (100 + 312) − 4 × 103 = 0 is real, not a
+    // gap through the stop, so the limit price does not count and 1R stays 10.
+    b.on_candle(&c(2, 104, 105, 104, 105));
+    let out = b.finish(105);
+    let pos = out.position.expect("still open");
+    assert_eq!(pos.qty, 4);
+    assert_eq!(pos.avg_entry, 103);
+    assert_eq!(pos.risk, 10);
+    assert_eq!(out.trades[0].risk, 10);
+}
+
+#[test]
 fn add_and_take_same_candle_take_waits() {
     let mut b = book(1_000_000, 0);
     b.place(t(0), 100, market(Buy, 1, Some(90), Some(110)))

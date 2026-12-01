@@ -538,8 +538,9 @@ impl Book {
         }
     }
 
-    /// An opening or adding fill at `price`. `limit` is the order's price: when the risk at
-    /// this fill is ≤ 0 (a gap through the entry and the stop), 1R counts the fill at it.
+    /// An opening or adding fill at `price`. `limit` is the order's price: when the fill lands
+    /// at or through the stop (a gap through the entry and the stop) and the risk is then
+    /// ≤ 0, 1R counts the fill at the limit price.
     #[allow(clippy::too_many_arguments)]
     fn fill_entry(
         &mut self,
@@ -570,6 +571,7 @@ impl Book {
         pos.cost += v;
         pos.risk_cost += v;
         if let Some(lp) = limit
+            && !beyond(pos.side, price, pos.stop)
             && pos.risk() <= 0
         {
             pos.risk_cost += value(qty, lp) - v;
