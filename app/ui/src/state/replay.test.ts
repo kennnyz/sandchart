@@ -603,7 +603,7 @@ describe("replay across timeframes", () => {
 });
 
 describe("replay select bar", () => {
-  it("without trades goes straight back to the live chart to pick a new start", async () => {
+  it("without trades picks a new start at once, on the replay's bars (no live reload)", async () => {
     const { c, backend, feed, page } = await started();
     await c.step();
     const exit = vi.spyOn(backend, "replayExit");
@@ -612,10 +612,35 @@ describe("replay select bar", () => {
     expect(c.phase).toBe("picking");
     expect(c.view).toBeNull();
     expect(exit).toHaveBeenCalledTimes(1);
-    expect(feed.reloads).toBe(1);
+    expect(feed.reloads).toBe(0);
     await c.start(id, "1h", page.time.at(-30)!);
     expect(c.phase).toBe("on");
     expect(c.view!.time).toBe(page.time.at(-30));
+    // A later exit of that replay reloads once, as any exit does.
+    await c.exit();
+    expect(feed.reloads).toBe(1);
+  });
+
+  it("cancelling the pick after Select bar brings the live chart back", async () => {
+    const { c, feed } = await started();
+    await c.selectBar();
+    expect(feed.reloads).toBe(0);
+    c.cancelPick();
+    expect(c.phase).toBe("off");
+    expect(feed.reloads).toBe(1);
+    // A pick begun from the live chart has nothing to reload.
+    c.pick();
+    c.cancelPick();
+    expect(feed.reloads).toBe(1);
+  });
+
+  it("a failed start after Select bar brings the live chart back", async () => {
+    const { c, backend, feed, page } = await started();
+    await c.selectBar();
+    vi.spyOn(backend, "replayStart").mockRejectedValueOnce(new Error("no such bar"));
+    await c.start(id, "1h", page.time.at(-30)!).catch(() => undefined);
+    expect(c.phase).toBe("off");
+    expect(feed.reloads).toBe(1);
   });
 
   it("with trades asks first; cancel keeps the session, confirm drops it", async () => {
@@ -634,7 +659,7 @@ describe("replay select bar", () => {
     expect(c.confirming).toBeNull();
     expect(c.phase).toBe("picking");
     expect(exit).toHaveBeenCalledTimes(1);
-    expect(feed.reloads).toBe(1);
+    expect(feed.reloads).toBe(0);
   });
 
   it("forgets a pending question when the replay ends", async () => {

@@ -825,6 +825,17 @@ and then replay_end, and report the result in R.
 
 In simple mode, start the prompt with the pair instead: `Start with replay_begin (symbol ETHUSDT, base 1h, start 1780297200000).` Open the app, start a replay and press **Watch agent** to follow the session while it runs. Other MCP clients work too if they can be restricted to this server's tools, with no shell, no file tools and no other servers; the flags above are Claude Code's way to do that.
 
+#### From a Claude Code session
+
+`claude -p` is a separate process with its own login. To run the agent from a Claude Code session you already work in (the CLI, the desktop app or an IDE), use a subagent instead: it runs on that session's login and reports back to it.
+
+1. Copy [`examples/claude-code/sandchart-replay-trader.md`](../examples/claude-code/sandchart-replay-trader.md) to `~/.claude/agents/` (every project) or to `.claude/agents/` of one project, and start a new session so it is loaded.
+2. Set the preset session in its `args`: `--pair`, `--base` and `--start`, as in the table above. The file starts its own `sandchart-replay` server (`mcpServers`) for the subagent only, and stops it when the subagent ends.
+3. Optionally let its tools run without a prompt each time, in `~/.claude/settings.json` or `.claude/settings.json`: `{ "permissions": { "allow": ["mcp__sandchart-replay__*"] } }`.
+4. In the session, ask for it by name and give the task, for example: `Use the sandchart-replay-trader agent: about twenty decisions, save to /Users/me/Desktop/agent-run-1.replay, and wait for its report.`
+
+The isolation is the same as with the flags above. `tools: mcp__sandchart-replay__*` is the subagent's whole tool list: no shell, no file tools, no web and no other MCP server, so it cannot read the SQLite file or call `get_candles`. The server is a separate one named `sandchart-replay` and runs only in `--replay-agent` mode. The main session keeps its own tools; they are not the agent's, and the subagent's answer is only its report. A preset session is still played once per server process: the server starts with each run of the subagent.
+
 ### Prompts
 
 Two prompts to paste into `prompt.md` of [Running an agent](#running-an-agent). Both are for a preset session (the agent calls `replay_begin` with no arguments), trade longs only, tell the agent to mark prices as levels instead of quoting numbers in notes, and end with `replay_save` and `replay_end`. They fix the way of working, not the method: what counts as a good setup is left to the agent. Replace the save path.

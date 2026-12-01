@@ -665,9 +665,9 @@ test("replay_jumps_to_real_time_and_ends_the_backtest_there", async ({ page }) =
 
 test("replay_select_bar_asks_before_dropping_trades", async ({ page }) => {
   const plot = await openChart(page);
-  const live = await lastBar(page);
   await startAt(page, plot, plot.width * 0.5);
   await trade(page, "buy");
+  const cut = await lastBar(page);
   await expect(stat(page, "open-r")).not.toHaveText("—");
   await page.getByTestId("replay-select").click();
   await page.getByTestId("replay-select-menu-chart").click();
@@ -679,7 +679,7 @@ test("replay_select_bar_asks_before_dropping_trades", async ({ page }) => {
   await expect(page.getByTestId("chart")).toHaveAttribute("data-replay", "on");
   await expect(stat(page, "open-r")).not.toHaveText("—");
 
-  // Esc says no too; then yes: back to the live chart to pick a new start.
+  // Esc says no too; then yes: a new start is picked where the replay stopped.
   await page.getByTestId("replay-select").click();
   await page.getByTestId("replay-select-menu-date").click();
   await expect(ask).toBeVisible();
@@ -690,8 +690,9 @@ test("replay_select_bar_asks_before_dropping_trades", async ({ page }) => {
   await page.getByTestId("replay-confirm-ok").click();
   await expect(page.getByTestId("chart")).toHaveAttribute("data-replay", "picking");
   await expect(page.getByTestId("replay-hint")).toBeVisible();
-  // The live chart is back, with every bar to pick from.
-  await expect.poll(() => lastBar(page)).toBe(live);
+  // The chart stays at the replay's last bar: no jump to the present, no bar after the cut shown.
+  await page.waitForTimeout(300);
+  expect(await lastBar(page)).toBe(cut);
   const now = await plotOf(page);
   await page.mouse.move(now.left + now.width * 0.3, now.top + now.height / 2);
   await nextFrame(page);
@@ -705,6 +706,45 @@ test("replay_select_bar_asks_before_dropping_trades", async ({ page }) => {
   await page.getByTestId("replay-select-menu-date").click();
   await expect(page.getByTestId("chart")).toHaveAttribute("data-replay", "picking");
   await expect(page.getByTestId("replay-date")).toBeFocused();
+});
+
+test("replay_select_bar_keeps_the_replay_point_and_cancel_goes_live", async ({ page }) => {
+  const plot = await openChart(page);
+  const live = await lastBar(page);
+  const start = await startAt(page, plot, plot.width * 0.4);
+  for (let i = 0; i < 5; i++) {
+    const before = await lastBar(page);
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(() => lastBar(page)).toBe(before + H);
+  }
+  const cut = await lastBar(page);
+  expect(cut).toBe(start + 5 * H);
+
+  // Select bar: the chart stays where the replay stopped, and a bar there starts a new replay.
+  await page.getByTestId("replay-select").click();
+  await page.getByTestId("replay-select-menu-chart").click();
+  await expect(page.getByTestId("chart")).toHaveAttribute("data-replay", "picking");
+  await page.waitForTimeout(300);
+  expect(await lastBar(page)).toBe(cut);
+  // The bars right before the cut are on screen: find one a few bars back and start there.
+  let x = plot.width * 0.95;
+  for (; x > plot.width * 0.2; x -= plot.width * 0.02) {
+    await page.mouse.move(plot.left + x, plot.top + plot.height / 2);
+    await nextFrame(page);
+    const t = Number(await page.getByTestId("legend").getAttribute("data-time"));
+    if (t <= cut - 2 * H) break;
+  }
+  const picked = await startAt(page, plot, x, true);
+  expect(picked).toBeLessThanOrEqual(cut - 2 * H);
+  expect(picked).toBeGreaterThan(cut - 20 * H);
+
+  // Select bar, then cancel: the live chart comes back.
+  await page.getByTestId("replay-select").click();
+  await page.getByTestId("replay-select-menu-chart").click();
+  await expect(page.getByTestId("chart")).toHaveAttribute("data-replay", "picking");
+  await page.getByTestId("replay-cancel").click();
+  await expect(page.getByTestId("chart")).toHaveAttribute("data-replay", "off");
+  await expect.poll(() => lastBar(page)).toBe(live);
 });
 
 test("replay_results_sit_under_the_bar_collapse_and_scroll", async ({ page }) => {

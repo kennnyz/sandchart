@@ -38,7 +38,7 @@ The replay bar sits centered under the chart, with the results under it:
 
 | Control | What it does |
 | --- | --- |
-| Select bar ▾ | Start again from another bar: **Pick a bar on the chart** or **Pick a date** (the start time field). With trades not saved yet it asks first, since a new start drops them (see below). The live chart comes back to pick on. |
+| Select bar ▾ | Start again from another bar: **Pick a bar on the chart** or **Pick a date** (the start time field). With trades not saved yet it asks first, since a new start drops them (see below). The chart stays where the replay stopped and shows its bars up to the cut, never a later one, so you pick near that point; for an older start, exit and press Replay again. Cancelling the pick (X or Esc) brings the live chart back. |
 | Play / Pause | Reveals one step after another at the chosen speed. |
 | Step | Reveals the next step. |
 | 1x 2x 3x 5x 10x | Speed of Play, in steps per second. |

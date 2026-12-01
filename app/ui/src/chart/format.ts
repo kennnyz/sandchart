@@ -2,6 +2,8 @@ import type { TimeframeCode } from "../backend/types";
 
 const THIN_SPACE = "\u2009";
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** UTC weekdays, Sunday first like `getUTCDay`. */
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 /** Exact decimal rendering of an integer tick count; no floating division. */
 export function formatPrice(ticks: number, scale: number): string {
@@ -42,15 +44,20 @@ export function formatTimeLabel(ms: number, tf: TimeframeCode, prevMs: number | 
     return String(d.getUTCDate());
   }
   const dayChanged = prev !== null && (monthChanged || d.getUTCDate() !== prev.getUTCDate());
-  if (dayChanged) return `${d.getUTCDate()} ${month}`;
+  if (dayChanged) return `${WEEKDAYS[d.getUTCDay()]} ${d.getUTCDate()} ${month}`;
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
 }
 
-/** Full UTC date of a bar for the crosshair label: `27 Nov 2026 14:05`, no time from 1d up. */
-export function formatCrosshairTime(ms: number, tf: TimeframeCode): string {
+/**
+ * Full UTC date of a bar: `27 Nov 2026 14:05`, no time from 1d up. With `weekday` (the chart's
+ * crosshair label) it starts with the day of the week, `Fri 27 Nov 2026 14:05`, except on 1w
+ * (always a Monday) and 1M bars.
+ */
+export function formatCrosshairTime(ms: number, tf: TimeframeCode, weekday = false): string {
   const d = new Date(ms);
-  const date = `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()] ?? ""} ${d.getUTCFullYear()}`;
+  const day = !weekday || tf === "1w" || tf === "1M" ? "" : `${WEEKDAYS[d.getUTCDay()]} `;
+  const date = `${day}${d.getUTCDate()} ${MONTHS[d.getUTCMonth()] ?? ""} ${d.getUTCFullYear()}`;
   if (DAILY_AND_UP.has(tf)) return date;
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${date} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;

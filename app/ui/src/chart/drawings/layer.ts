@@ -210,8 +210,12 @@ export class DrawingLayer {
   /** The ⌘-drag selection box: where it started and where the pointer is. */
   private box: { x0: number; y0: number; x1: number; y1: number } | null = null;
   private magnet = false;
-  /** The ruler on the overlay: `live` while its drag lasts, then shown until the next press or Esc. */
-  private ruler: { a: Anchor; b: Anchor; live: boolean } | null = null;
+  /**
+   * The ruler on the overlay: `live` while its end follows the pointer, then shown until the next
+   * press or Esc. A drag measures while the button is held; a click without a drag starts a ruler
+   * whose end follows the pointer with no button held (`following`) until the next press fixes it.
+   */
+  private ruler: { a: Anchor; b: Anchor; live: boolean; following: boolean } | null = null;
   private rulerArmed = false;
   /** Engine outcomes of positions by drawing id. */
   private outcomes: ReadonlyMap<string, PositionOutcome> = new Map();
@@ -714,7 +718,14 @@ export class DrawingLayer {
     this.finishText(null);
     this.closeStyle();
     this.closeMenu();
-    // Any press puts a shown ruler away.
+    // A press fixes a ruler that follows the pointer; any other press puts a shown ruler away.
+    if (this.ruler?.following) {
+      this.ruler.b = this.anchorAt(x, y, cmd);
+      this.ruler.live = false;
+      this.ruler.following = false;
+      this.host.invalidateOverlay();
+      return true;
+    }
     if (this.ruler) {
       this.ruler = null;
       this.host.invalidateOverlay();
@@ -723,7 +734,7 @@ export class DrawingLayer {
     if (this.rulerArmed || (shift && !s.tool && !this.hitAt(x, y))) {
       this.rulerArmed = false;
       const a = this.anchorAt(x, y, cmd);
-      this.ruler = { a, b: a, live: true };
+      this.ruler = { a, b: a, live: true, following: false };
       this.host.invalidateOverlay();
       return true;
     }
@@ -840,10 +851,11 @@ export class DrawingLayer {
   pointerUp(x: number, y: number, shift: boolean, cmd = false): void {
     const r = this.ruler;
     if (r?.live) {
+      if (r.following) return;
       r.b = this.anchorAt(x, y, cmd);
-      r.live = false;
-      // A Shift+click without a drag measures nothing.
-      if (r.a.t === r.b.t && r.a.p === r.b.p) this.ruler = null;
+      // A click without a drag: the end follows the pointer until the next press fixes it.
+      if (r.a.t === r.b.t && r.a.p === r.b.p) r.following = true;
+      else r.live = false;
       this.host.invalidateOverlay();
       return;
     }
