@@ -84,11 +84,6 @@ export function positionStats(b: Position, initialStop?: number): PositionStats 
   return out;
 }
 
-/** A replay trade's geometry from `layout`: its labels in R of the stop at entry (`positionStats`). */
-export function measureFromInitialStop(g: unknown, body: Position, initialStop: number): void {
-  (g as PositionGeom).stats = positionStats(body, initialStop);
-}
-
 interface OutcomeGeom {
   status: PositionOutcome["status"];
   /** "+3.0R" on a take, "−1.0R" on a stop, null while open. */

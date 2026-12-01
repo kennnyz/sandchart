@@ -953,6 +953,24 @@ describe("replay orders", () => {
     ]);
   });
 
+  it("says which orders the session cancelled by itself, until dismissed", async () => {
+    const { c } = await recording();
+    const close = c.view!.close;
+    await c.placeOrder({ side: "buy", type: "market", qty: 1, stop: close - 3_000 });
+    await c.placeOrder({ side: "buy", type: "limit", qty: 1, price: close - 2_000 });
+    expect(c.cancelNotice).toBeNull();
+    const id = c.view!.orders[0]!.id;
+    // The stop raised above the limit: the engine cancels it.
+    await c.protect({ stop: close - 1_000 });
+    expect(c.view!.orders).toEqual([]);
+    expect(c.cancelNotice).toEqual({ orders: [{ id, side: "buy" }], reason: "below_stop" });
+    // A later step that cancels nothing keeps it; × dismisses it.
+    await c.step();
+    expect(c.cancelNotice).not.toBeNull();
+    c.dismissCancelNotice();
+    expect(c.cancelNotice).toBeNull();
+  });
+
   it("shows an engine refusal as the bar's message", async () => {
     const { c } = await recording();
     const close = c.view!.close;

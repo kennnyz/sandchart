@@ -1,16 +1,23 @@
-import type { DrawingBody, ReplayTrade, Side } from "../backend/types";
+import type { OrderSide, ReplayPendingOrder, ReplayPosition, ReplayTrade, Side } from "../backend/types";
 import { chartDebug } from "./debug";
 import type { Coords } from "./drawings/geometry";
 import { pill } from "./drawings/label";
-import { toolFor } from "./drawings/registry";
-import { measureFromInitialStop } from "./drawings/tools/position";
+import { PLUS_R } from "./plus";
 import { MONO_FAMILY, type ChartTheme } from "./theme";
 
-type Position = Extract<DrawingBody, { kind: "position" }>;
-/** A trade with a take: the legacy bracket the overlay draws and drags. */
-type Bracket = ReplayTrade & { take: number };
+/** Words and number formats of the line labels (the UI's language and the instrument's scales). */
+export interface LineText {
+  /** Quantity ticks as text ("0.013"). */
+  qty(ticks: number): string;
+  /** Quote price ticks as signed money ("+1.70 USDT", "−259.88 USDT"). */
+  money(ticks: number): string;
+  /** "Buy limit", "Sell limit". */
+  order(side: OrderSide): string;
+  stop: string;
+  take: string;
+}
 
-/** What the chart paints of a replay: its trades and where the revealed bars end. */
+/** What the chart paints of a replay: its trades, position, orders and where the revealed bars end. */
 export interface ReplayMarks {
   trades: readonly ReplayTrade[];
   /** Open time and close of the last revealed bar. */
@@ -22,8 +29,13 @@ export interface ReplayMarks {
   label: string;
   /** The replay caught up with real time: the chart shows live data again. */
   caughtUp?: boolean;
-  /** The replay follows an agent: its stop and take are drawn without handles to drag. */
+  /** The replay follows an agent: its lines are drawn without a × or a drag. */
   readOnly?: boolean;
+  /** The open position at the cut, null when flat. */
+  position: ReplayPosition | null;
+  /** Pending limit orders. */
+  orders: readonly ReplayPendingOrder[];
+  text: LineText;
 }
 
 /** Where drawings stop showing: the cut while a replay holds data back, none once it caught up (or without one). */
@@ -58,18 +70,24 @@ const LABEL_H = 18;
 const PAD = 5;
 const GAP = 4;
 const MARK_R = 3.5;
-const HANDLE_R = 4.5;
-/** A press this close to a handle grabs it. */
-const HANDLE_HIT = 7;
-/** The open trade's zone runs this many bars past the last revealed bar. */
-const ZONE_BARS = 8;
+/** Width of the × at a label's right end. */
+const X_W = 16;
+/** A label's right edge keeps this far from the price axis: clear of the "+" at the crosshair price. */
+const EDGE = 2 * PLUS_R + 6;
+/** A press this close to a line grabs it. */
+const LINE_HIT = 4;
+/** Fill arrows: height, half width, and the gap to the candle. */
+const ARROW_H = 6;
+const ARROW_W = 4;
+const ARROW_GAP = 4;
 const DASH = [4, 3];
+const DASH_DOT = [6, 3, 1, 3];
 const NO_DASH: number[] = [];
 
-/** "+2.0R", "−1.0R", "0.0R". */
-export function formatR(r: number): string {
-  const v = Math.abs(r).toFixed(1);
-  if (v === "0.0") return "0.0R";
+/** "+2.0R", "−1.0R", "0.0R"; `digits` decimals (one by default). */
+export function formatR(r: number, digits = 1): string {
+  const v = Math.abs(r).toFixed(digits);
+  if (Number(v) === 0) return `${v}R`;
   return `${r > 0 ? "+" : MINUS}${v}R`;
 }
 
@@ -87,113 +105,242 @@ function tag(ctx: CanvasRenderingContext2D, text: string, color: string, x: numb
   return w;
 }
 
+export type LineKind = "position" | "order" | "stop" | "take";
+
+/** A horizontal line of the position or of a pending order, with its label at the right edge. */
+export interface ReplayLine {
+  kind: LineKind;
+  /** The pending order's id; 0 for the position's lines. */
+  id: number;
+  price: number;
+  /** Label segments, left to right (the position's: its size, then P&L and R). */
+  parts: string[];
+  /** A × at the label's end: closes the position, cancels the order, removes the take. */
+  x: boolean;
+  /** A drag moves it (the position line drags a take out while it has none). */
+  drag: boolean;
+}
+
+/** What a × or a dropped drag asks of the session. */
+export type ReplayAction =
+  | { kind: "close" }
+  | { kind: "cancel"; id: number }
+  | { kind: "modify"; id: number; price: number }
+  | { kind: "protect"; stop?: number; take?: number | null };
+
 /**
- * Paints a replay on the chart (on the base layer: it changes only with the bars, the view
- * or a drag, never with a mouse move), lets the stop and take of the open trade be dragged,
- * and marks the bar under the mouse while a start is picked (on the overlay).
+ * The lines of a replay: the position at its average entry («qty │ P&L · R ×», R is the engine's
+ * unrealized P&L over its 1R), its stop and take, then every pending limit («Buy limit qty ×»).
+ * Without a × or a drag while watching an agent or past real time.
+ */
+export function replayLines(m: ReplayMarks): ReplayLine[] {
+  const live = !m.readOnly && !m.caughtUp;
+  const out: ReplayLine[] = [];
+  const p = m.position;
+  if (p) {
+    const r = p.risk > 0 ? ` · ${formatR(p.unrealized / p.risk, 2)}` : "";
+    const parts = [m.text.qty(p.qty), `${m.text.money(p.unrealized)}${r}`];
+    out.push({ kind: "position", id: 0, price: p.avgEntry, parts, x: live, drag: live && p.take === null });
+    out.push({ kind: "stop", id: 0, price: p.stop, parts: [m.text.stop], x: false, drag: live });
+    if (p.take !== null) out.push({ kind: "take", id: 0, price: p.take, parts: [m.text.take], x: live, drag: live });
+  }
+  for (const o of m.orders) {
+    out.push({ kind: "order", id: o.id, price: o.price, parts: [`${m.text.order(o.side)} ${m.text.qty(o.qty)}`], x: live, drag: live });
+  }
+  return out;
+}
+
+/** A line laid out in CSS px of the price plot: its y and its label's box. */
+export interface LineBox {
+  line: ReplayLine;
+  y: number;
+  left: number;
+  right: number;
+  /** Width of each label segment (the × not counted). */
+  widths: number[];
+}
+
+/**
+ * Labels at the right edge of the plot; a label that would overlap one laid out before it on a
+ * line a few px away moves to its left.
+ */
+export function layoutLines(
+  lines: readonly ReplayLine[],
+  y: (p: number) => number,
+  plotW: number,
+  measure: (s: string) => number,
+): LineBox[] {
+  const out: LineBox[] = [];
+  for (const line of lines) {
+    const ly = y(line.price);
+    const widths = line.parts.map((s) => measure(s) + 2 * PAD);
+    const w = widths.reduce((a, b) => a + b, 0) + (line.x ? X_W : 0);
+    let right = plotW - EDGE;
+    for (let moved = true; moved; ) {
+      moved = false;
+      for (const b of out) {
+        if (Math.abs(b.y - ly) < LABEL_H && right > b.left - GAP && right - w < b.right) {
+          right = b.left - GAP;
+          moved = true;
+        }
+      }
+    }
+    out.push({ line, y: ly, left: right - w, right, widths });
+  }
+  return out;
+}
+
+/** What of the lines is at (x, y): a × first, then the nearest line that drags (its label or the line itself). */
+export function hitLines(boxes: readonly LineBox[], x: number, y: number): { line: ReplayLine; on: "x" | "line" } | null {
+  const inRow = (b: LineBox) => Math.abs(y - b.y) <= LABEL_H / 2;
+  for (const b of boxes) if (b.line.x && inRow(b) && x >= b.right - X_W && x <= b.right) return { line: b.line, on: "x" };
+  let best: LineBox | null = null;
+  for (const b of boxes) {
+    if (!b.line.drag) continue;
+    const near = Math.abs(y - b.y) <= LINE_HIT || (inRow(b) && x >= b.left && x <= b.right);
+    if (near && (!best || Math.abs(y - b.y) < Math.abs(y - best.y))) best = b;
+  }
+  return best && { line: best.line, on: "line" };
+}
+
+/** A line being dragged: the stop or take of the position opened at `entryTime`, or pending order `id`. */
+interface Drag {
+  kind: "stop" | "take" | "order";
+  id: number;
+  entryTime: number | null;
+  price: number;
+  moved: boolean;
+}
+
+/**
+ * Paints a replay on the chart (on the base layer: it changes only with the bars, the view or a
+ * drag, never with a mouse move): closed trades from entry to exit, a marker for every fill, and
+ * the position and pending orders as lines whose × and drags become commands. Marks the bar under
+ * the mouse while a start is picked (on the overlay).
  */
 export class ReplayLayer {
   private marks: ReplayMarks | null = null;
-  private coords: Coords | null = null;
-  /** A stop or take being dragged, of the open trade entered at `entryTime`. */
-  private drag: { level: Level; stop: number; take: number; entryTime: number } | null = null;
+  private drag: Drag | null = null;
+  /** The labels as last painted, for hit-testing. */
+  private boxes: LineBox[] = [];
+  /** Price axis tags as last painted. */
+  private tags: { price: number; color: string }[] = [];
 
   /**
-   * New marks (a step, a command). A drag goes on while its trade is still the open one, its
-   * level kept on its side of the new close.
+   * New marks (a step, a command). A drag goes on while its position or order is still there,
+   * a level kept on its side of the new close.
    */
   set(m: ReplayMarks | null): void {
     this.marks = m;
+    if (!m) this.boxes = [];
     const d = this.drag;
     if (!d) return;
-    const t = this.open();
-    if (!m || t?.entryTime !== d.entryTime) this.drag = null;
-    else d[d.level] = clampLevel(t.side, d.level, m.close, d[d.level]);
+    if (d.kind === "order") {
+      if (!m?.orders.some((o) => o.id === d.id)) this.drag = null;
+      return;
+    }
+    const p = m?.position;
+    if (!m || !p || this.entryTime() !== d.entryTime) this.drag = null;
+    else d.price = clampLevel(p.side, d.kind, m.close, d.price);
   }
 
-  /** The trade still open, if any, while it has a take (a position without one is not drawn as a bracket). */
-  private open(): Bracket | null {
-    const t = this.marks?.trades.find((t) => t.reason === "open");
-    return t && t.take !== null ? (t as Bracket) : null;
+  /** Entry time of the open trade, if any. */
+  private entryTime(): number | null {
+    return this.marks?.trades.find((t) => t.reason === "open")?.entryTime ?? null;
   }
 
-  /** The open trade drawn as a position from its entry to a few bars past the cut. */
-  private body(t: Bracket, c: Coords): Position {
+  /** The lines as drawn now: a dragged one at its dragged price, a take dragged out of the entry line added. */
+  lines(): ReplayLine[] {
+    const m = this.marks;
+    if (!m) return [];
+    const out = replayLines(m);
     const d = this.drag;
-    return {
-      kind: "position",
-      side: t.side,
-      entry: { t: t.entryTime, p: t.entryPrice },
-      stop: d ? d.stop : t.stop,
-      take: d ? d.take : t.take,
-      endT: c.addBars(Math.max(this.marks!.time, t.entryTime), ZONE_BARS),
-    };
+    if (!d) return out;
+    const i = out.findIndex((l) => l.kind === d.kind && l.id === d.id);
+    if (i >= 0) out[i] = { ...out[i]!, price: d.price };
+    else if (d.kind === "take") out.push({ kind: "take", id: 0, price: d.price, parts: [m.text.take], x: false, drag: true });
+    return out;
   }
 
-  /** The stop or take handle at (x, y) in CSS px of the price plot, if any. */
-  handleAt(x: number, y: number): Level | null {
-    const t = this.open();
-    const c = this.coords;
-    if (!t || !c || this.marks?.readOnly) return null;
-    const b = this.body(t, c);
-    const mid = (c.x(b.entry.t) + c.x(b.endT)) / 2;
-    if (Math.hypot(x - mid, y - c.y(b.stop)) <= HANDLE_HIT) return "stop";
-    if (Math.hypot(x - mid, y - c.y(b.take)) <= HANDLE_HIT) return "take";
-    return null;
+  /** The × or the dragging line at (x, y) in CSS px of the price plot, if any. */
+  hitAt(x: number, y: number): { line: ReplayLine; on: "x" | "line" } | null {
+    return this.marks ? hitLines(this.boxes, x, y) : null;
   }
 
-  startDrag(level: Level): void {
-    const t = this.open();
-    if (t) this.drag = { level, stop: t.stop, take: t.take, entryTime: t.entryTime };
+  /** The command of a press on the × of `line`. */
+  press(line: ReplayLine): ReplayAction {
+    if (line.kind === "position") return { kind: "close" };
+    if (line.kind === "order") return { kind: "cancel", id: line.id };
+    return { kind: "protect", take: null };
   }
 
-  /** Moves the dragged level to `y`, kept on its side of the close (as the engine checks an edit). */
-  moveDrag(y: number): void {
+  startDrag(line: ReplayLine): void {
+    // The entry line of a position without a take drags a new take out of it.
+    const kind = line.kind === "position" ? "take" : line.kind;
+    this.drag = { kind, id: line.id, entryTime: this.entryTime(), price: line.price, moved: false };
+  }
+
+  /** Moves the dragged line to `price`; a stop or take kept on its side of the close (as the engine checks it). */
+  moveDrag(price: number): void {
     const d = this.drag;
-    const t = this.open();
-    const c = this.coords;
-    if (!d || !t || !c || !this.marks) return;
-    d[d.level] = clampLevel(t.side, d.level, this.marks.close, c.p(y));
+    const m = this.marks;
+    if (!d || !m) return;
+    d.moved = true;
+    const p = m.position;
+    d.price = d.kind === "order" || !p ? price : clampLevel(p.side, d.kind, m.close, price);
   }
 
-  /** Ends a drag; returns the new levels, or null when nothing was dragged or nothing changed. */
-  endDrag(): { stop: number; take: number } | null {
+  /** Ends a drag; returns its command, or null when nothing was dragged or nothing changed. */
+  endDrag(): ReplayAction | null {
     const d = this.drag;
-    const t = this.open();
+    const m = this.marks;
     this.drag = null;
-    if (!d || !t || (d.stop === t.stop && d.take === t.take)) return null;
-    return { stop: d.stop, take: d.take };
+    if (!d || !m || !d.moved) return null;
+    if (d.kind === "order") {
+      const o = m.orders.find((o) => o.id === d.id);
+      return o && o.price !== d.price ? { kind: "modify", id: d.id, price: d.price } : null;
+    }
+    const p = m.position;
+    if (!p || p[d.kind] === d.price) return null;
+    return d.kind === "stop" ? { kind: "protect", stop: d.price } : { kind: "protect", take: d.price };
   }
 
   get dragging(): boolean {
     return this.drag !== null;
   }
 
-  /** Prices to tag on the price axis: the open trade's entry, stop and take. */
+  /** The lines' prices (as drawn) to tag on the price axis. */
   axisPrices(): number[] {
-    const t = this.open();
-    const d = this.drag;
-    return t ? [t.entryPrice, d ? d.stop : t.stop, d ? d.take : t.take] : [];
+    return this.lines().map((l) => l.price);
+  }
+
+  /** The axis tags of the last paint, with their lines' colours. */
+  axisTags(): readonly { price: number; color: string }[] {
+    return this.tags;
   }
 
   /**
-   * Prices autoscale keeps in view: the open trade's entry, stop and take as the engine has
-   * them. Not the dragged ones: the scale would move under the pointer and run away with it.
+   * Prices autoscale keeps in view: the position's entry, stop and take as the engine has them.
+   * Not the dragged ones: the scale would move under the pointer and run away with it.
    */
   scalePrices(): number[] {
-    const t = this.open();
-    return t ? [t.entryPrice, t.stop, t.take] : [];
+    const p = this.marks?.position;
+    if (!p) return [];
+    return p.take === null ? [p.avgEntry, p.stop] : [p.avgEntry, p.stop, p.take];
   }
 
   /** On the base layer after the drawings; `c` maps this frame. */
   paintBase(ctx: CanvasRenderingContext2D, c: Coords, dpr: number, th: ChartTheme): void {
-    this.coords = c;
     const m = this.marks;
     const debug = chartDebug();
     if (debug) {
       debug.replayHandles = null;
       debug.replayClosed = 0;
+      debug.replayLines = [];
+      debug.replayFills = 0;
     }
+    this.boxes = [];
+    this.tags = [];
     if (!m || c.count === 0 || c.plotW <= 0 || c.priceH <= 0) return;
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -218,12 +365,11 @@ export class ReplayLayer {
     // At the foot of the line, clear of the trade labels at the top.
     tag(ctx, m.label, th.fg, Math.min(cut + GAP, c.plotW - w - 2), c.priceH - LABEL_H / 2 - 6, th);
 
-    for (const t of m.trades) if (t.reason !== "open" && this.paintClosed(ctx, t, c, th) && debug) debug.replayClosed++;
-    const open = this.open();
-    if (open) this.paintOpen(ctx, open, c, dpr, th, !m.readOnly);
-    // Left open at real time: its zone and R as it stood there, without handles to drag.
-    const unfinished = m.trades.find((t) => t.reason === "unfinished");
-    if (unfinished && unfinished.take !== null) this.paintOpen(ctx, unfinished as Bracket, c, dpr, th, false);
+    for (const t of m.trades) {
+      if (t.reason !== "open" && t.reason !== "unfinished" && this.paintClosed(ctx, t, c, th) && debug) debug.replayClosed++;
+    }
+    this.paintFills(ctx, m, c, th);
+    this.paintLines(ctx, c, th);
     ctx.restore();
   }
 
@@ -247,7 +393,7 @@ export class ReplayLayer {
     ctx.restore();
   }
 
-  /** Entry and exit marks joined by a line, and the R at the exit; false when culled. */
+  /** Average entry and exit marks joined by a line, and the trade's R (the engine's) at the exit; false when culled. */
   private paintClosed(ctx: CanvasRenderingContext2D, t: ReplayTrade, c: Coords, th: ChartTheme): boolean {
     if (t.exitTime === null || t.exitPrice === null) return false;
     const x0 = c.x(t.entryTime);
@@ -280,35 +426,111 @@ export class ReplayLayer {
     return true;
   }
 
-  private paintOpen(ctx: CanvasRenderingContext2D, t: Bracket, c: Coords, dpr: number, th: ChartTheme, handles = true): void {
-    const tool = toolFor("position");
-    if (!tool) return;
-    const body = this.body(t, c);
-    const g = tool.layout(body, c);
-    // R against the stop at entry, as the results measure it (a moved stop changes the risk shown, not 1R).
-    measureFromInitialStop(g, body, t.initialStop);
-    ctx.strokeStyle = th.muted;
-    ctx.fillStyle = th.muted;
-    ctx.lineWidth = 1;
-    ctx.setLineDash(NO_DASH);
-    tool.paint(ctx, g, { color: th.muted, width: 1, dash: false, dpr, theme: th });
-    ctx.font = FONT;
-    ctx.textAlign = "left";
-    ctx.textBaseline = "middle";
-    // The marked R right of the zone, on the entry line.
-    tag(ctx, formatR(t.r), signColor(t.r, th), c.x(body.endT) + GAP, c.y(t.entryPrice), th);
-    if (!handles) return;
-    const mid = (c.x(body.entry.t) + c.x(body.endT)) / 2;
+  /**
+   * An arrow and the quantity on the bar holding every fill: a buy under the low pointing up, a
+   * sell over the high pointing down; more fills on one bar and side stack away from it.
+   */
+  private paintFills(ctx: CanvasRenderingContext2D, m: ReplayMarks, c: Coords, th: ChartTheme): void {
     const debug = chartDebug();
-    if (debug) debug.replayHandles = { stop: { x: mid, y: c.y(body.stop) }, take: { x: mid, y: c.y(body.take) } };
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = th.fg;
-    ctx.fillStyle = th.bg;
-    for (const p of [body.stop, body.take]) {
+    const stacked = new Map<string, number>();
+    ctx.textAlign = "center";
+    for (const t of m.trades) {
+      for (const f of t.fills) {
+        // The bar of the chart's timeframe that holds the base candle the fill was on.
+        const i = Math.floor(c.index(f.time));
+        const bar = c.prices(i);
+        if (!bar) continue;
+        const x = c.x(c.timeAt(i));
+        if (x < -50 || x > c.plotW + 50) continue;
+        const buy = f.side === "buy";
+        const key = `${i}${f.side}`;
+        const k = stacked.get(key) ?? 0;
+        stacked.set(key, k + 1);
+        const dir = buy ? 1 : -1;
+        const tip = (buy ? c.y(bar[2]) : c.y(bar[1])) + dir * (ARROW_GAP + k * (ARROW_H + LABEL_H + 2));
+        ctx.fillStyle = buy ? th.up : th.down;
+        ctx.beginPath();
+        ctx.moveTo(x, tip);
+        ctx.lineTo(x - ARROW_W, tip + dir * ARROW_H);
+        ctx.lineTo(x + ARROW_W, tip + dir * ARROW_H);
+        ctx.closePath();
+        ctx.fill();
+        const q = m.text.qty(f.qty);
+        const qw = ctx.measureText(q).width + 2 * PAD;
+        const qy = tip + dir * (ARROW_H + 1 + LABEL_H / 2);
+        pill(ctx, x - qw / 2, qy - LABEL_H / 2, qw, LABEL_H, th);
+        ctx.fillStyle = buy ? th.up : th.down;
+        ctx.fillText(q, x, qy);
+        if (debug) debug.replayFills++;
+      }
+    }
+    ctx.textAlign = "left";
+  }
+
+  /** The position and order lines across the plot, their labels at the right edge. */
+  private paintLines(ctx: CanvasRenderingContext2D, c: Coords, th: ChartTheme): void {
+    const m = this.marks!;
+    const boxes = layoutLines(this.lines(), (p) => c.y(p), c.plotW, (s) => ctx.measureText(s).width);
+    this.boxes = boxes;
+    const debug = chartDebug();
+    for (const b of boxes) {
+      const l = b.line;
+      const color = l.kind === "stop" ? th.down : l.kind === "take" ? th.up : th.order;
+      this.tags.push({ price: l.price, color });
+      if (b.y < -LABEL_H || b.y > c.priceH + LABEL_H) continue;
+      const y = Math.round(b.y) + 0.5;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1;
+      ctx.setLineDash(l.kind === "order" ? DASH_DOT : NO_DASH);
       ctx.beginPath();
-      ctx.arc(mid, c.y(p), HANDLE_R, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.moveTo(0, y);
+      ctx.lineTo(c.plotW, y);
       ctx.stroke();
+      ctx.setLineDash(NO_DASH);
+      // The label: an opaque pill; the position's size on the line's colour, the other segments
+      // on the chart ground, written in the line's colour (P&L by its sign); a × at the end.
+      const top = Math.round(b.y - LABEL_H / 2);
+      pill(ctx, b.left, top, b.right - b.left, LABEL_H, th);
+      let x = b.left;
+      l.parts.forEach((s, k) => {
+        const w = b.widths[k]!;
+        if (k > 0) {
+          ctx.fillStyle = color;
+          ctx.fillRect(x, top, 1, LABEL_H);
+        }
+        if (k === 0 && l.kind === "position") {
+          ctx.fillStyle = color;
+          ctx.fillRect(x, top, w, LABEL_H);
+          ctx.fillStyle = th.bg;
+        } else ctx.fillStyle = l.kind === "position" ? signColor(m.position!.unrealized, th) : color;
+        ctx.fillText(s, x + PAD, b.y);
+        x += w;
+      });
+      if (l.x) {
+        ctx.fillStyle = color;
+        ctx.fillRect(x, top, 1, LABEL_H);
+        ctx.strokeStyle = th.fg;
+        ctx.lineWidth = 1.25;
+        const cx = x + X_W / 2;
+        ctx.beginPath();
+        ctx.moveTo(cx - 3, b.y - 3);
+        ctx.lineTo(cx + 3, b.y + 3);
+        ctx.moveTo(cx + 3, b.y - 3);
+        ctx.lineTo(cx - 3, b.y + 3);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(b.left + 0.5, top + 0.5, b.right - b.left - 1, LABEL_H - 1);
+      if (debug) {
+        const grab = l.drag ? { x: (b.left + b.right) / 2, y: b.y } : null;
+        const close = l.x ? { x: b.right - X_W / 2, y: b.y } : null;
+        debug.replayLines.push({ kind: l.kind, id: l.id, y: b.y, text: l.parts.join(" │ "), close, grab });
+        if (grab && (l.kind === "stop" || l.kind === "take")) {
+          debug.replayHandles ??= { stop: grab, take: null };
+          debug.replayHandles[l.kind] = grab;
+        }
+      }
     }
   }
 }

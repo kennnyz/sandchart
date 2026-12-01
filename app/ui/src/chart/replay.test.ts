@@ -1,6 +1,18 @@
 import { describe, expect, it } from "vitest";
-import type { ReplayTrade } from "../backend/types";
-import { clampLevel, drawingCut, formatR, ReplayLayer, snapStart, type ReplayMarks } from "./replay";
+import type { ReplayPendingOrder, ReplayPosition, ReplayTrade } from "../backend/types";
+import { formatPrice } from "./format";
+import {
+  clampLevel,
+  drawingCut,
+  formatR,
+  hitLines,
+  layoutLines,
+  ReplayLayer,
+  replayLines,
+  snapStart,
+  type LineText,
+  type ReplayMarks,
+} from "./replay";
 
 const trade = (entryBar: number, reason: ReplayTrade["reason"] = "open"): ReplayTrade => ({
   side: "long",
@@ -22,7 +34,30 @@ const trade = (entryBar: number, reason: ReplayTrade["reason"] = "open"): Replay
   fees: 0,
   r: reason === "open" ? 0.1 : -1,
 });
-const marks = (trades: ReplayTrade[], time: number): ReplayMarks => ({ trades, time, close: 101, cut: time + 1000, label: "Replay" });
+const text: LineText = {
+  qty: (q) => formatPrice(q, 3),
+  money: (m) => `${m > 0 ? "+" : m < 0 ? "−" : ""}${formatPrice(Math.abs(m), 2)} USDT`,
+  order: (side) => (side === "buy" ? "Buy limit" : "Sell limit"),
+  stop: "Stop",
+  take: "Take",
+};
+/** The position of `trade(entryBar)`: long 0.013 from 100, stop 90, take 120, 1R 10.00, marked +1.70. */
+const position = (take: number | null = 120): ReplayPosition => ({
+  side: "long",
+  qty: 13,
+  avgEntry: 100,
+  stop: 90,
+  take,
+  risk: 1000,
+  unrealized: 170,
+});
+const limit = (id: number, price: number): ReplayPendingOrder => ({ id, side: "buy", qty: 5, price, stop: null, take: null, placed: 0 });
+const marks = (trades: ReplayTrade[], time: number): ReplayMarks => {
+  const open = trades.some((t) => t.reason === "open");
+  return { trades, time, close: 101, cut: time + 1000, label: "Replay", position: open ? position() : null, orders: [], text };
+};
+/** Every label 7 px a character. */
+const measure = (s: string) => s.length * 7;
 
 describe("replay on the chart", () => {
   it("hides drawings from the cut on until the replay catches up, then shows them all", () => {
@@ -59,26 +94,124 @@ describe("replay on the chart", () => {
     expect(clampLevel("long", "stop", 100, 80)).toBe(80);
   });
 
-  it("keeps a drag through new bars while its trade is open, and drops it once the trade closed", () => {
+  it("labels the position with its size, P&L and R, its stop and take, and each pending limit", () => {
+    const m: ReplayMarks = { ...marks([trade(5)], 6000), orders: [limit(3, 95)] };
+    expect(replayLines(m)).toEqual([
+      { kind: "position", id: 0, price: 100, parts: ["0.013", "+1.70 USDT · +0.17R"], x: true, drag: false },
+      { kind: "stop", id: 0, price: 90, parts: ["Stop"], x: false, drag: true },
+      { kind: "take", id: 0, price: 120, parts: ["Take"], x: true, drag: true },
+      { kind: "order", id: 3, price: 95, parts: ["Buy limit 0.005"], x: true, drag: true },
+    ]);
+    // Watching an agent, or past real time: the lines without a × or a drag.
+    for (const ro of [{ readOnly: true }, { caughtUp: true }]) {
+      expect(replayLines({ ...m, ...ro }).every((l) => !l.x && !l.drag)).toBe(true);
+    }
+    // A loss in red words, with the engine's numbers only.
+    const lost = replayLines({ ...m, position: { ...position(), unrealized: -259 } })[0]!;
+    expect(lost.parts[1]).toBe("−2.59 USDT · −0.26R");
+  });
+
+  it("draws a position without a take: its entry and stop, in autoscale, and the entry line drags a take out", () => {
+    const l = new ReplayLayer();
+    l.set({ ...marks([{ ...trade(5), take: null }], 6000), position: position(null) });
+    const lines = replayLines({ ...marks([trade(5)], 6000), position: position(null) });
+    expect(lines.map((x) => x.kind)).toEqual(["position", "stop"]);
+    expect(lines[0]!.drag).toBe(true);
+    expect(l.scalePrices()).toEqual([100, 90]);
+    expect(l.lines().map((x) => [x.kind, x.price])).toEqual([
+      ["position", 100],
+      ["stop", 90],
+    ]);
+    // Dragged from the entry line: a new take, kept above the close (101).
+    l.startDrag(l.lines()[0]!);
+    l.moveDrag(80);
+    expect(l.lines().map((x) => [x.kind, x.price])).toEqual([
+      ["position", 100],
+      ["stop", 90],
+      ["take", 102],
+    ]);
+    l.moveDrag(130);
+    expect(l.endDrag()).toEqual({ kind: "protect", take: 130 });
+    expect(l.dragging).toBe(false);
+  });
+
+  it("puts the labels at the right edge (left of the \"+\"), side by side when they would overlap, and finds the × and the line", () => {
+    const m: ReplayMarks = { ...marks([trade(5)], 6000), orders: [limit(3, 95)] };
+    const lines = replayLines(m);
+    // 10 px a tick: the order line (95) is 50 px under the position line (100), the stop 50 under that.
+    const y = (p: number) => 1000 - p * 10;
+    const boxes = layoutLines(lines, y, 800, measure);
+    const pos = boxes[0]!;
+    expect(pos.right).toBe(800 - 22);
+    // The take, 200 px away, sits at the edge too; the order (50 px from the stop) as well.
+    expect(boxes[2]!.right).toBe(800 - 22);
+    expect(boxes[3]!.right).toBe(800 - 22);
+    // Two lines a few px apart: the second label moves left of the first.
+    const close = layoutLines([lines[0]!, { ...lines[3]!, price: 99.5 }], y, 800, measure);
+    expect(close[1]!.right).toBeLessThan(close[0]!.left);
+
+    const order = boxes[3]!;
+    // The ×: at the label's right end.
+    expect(hitLines(boxes, order.right - 3, order.y)).toEqual({ line: lines[3], on: "x" });
+    expect(hitLines(boxes, pos.right - 3, pos.y + 2)).toEqual({ line: lines[0], on: "x" });
+    // The stop has no ×; its label and its line anywhere drag it.
+    expect(hitLines(boxes, boxes[1]!.right - 3, boxes[1]!.y)).toEqual({ line: lines[1], on: "line" });
+    expect(hitLines(boxes, 100, y(90) + 3)).toEqual({ line: lines[1], on: "line" });
+    // Off every line, and on the position line (it does not drag while there is a take).
+    expect(hitLines(boxes, 100, y(97))).toBeNull();
+    expect(hitLines(boxes, 100, y(100))).toBeNull();
+  });
+
+  it("turns a × into its command and a drag into a protect or a modify", () => {
+    const l = new ReplayLayer();
+    l.set({ ...marks([trade(5)], 6000), orders: [limit(3, 95)] });
+    const [pos, stop, take, order] = l.lines();
+    expect(l.press(pos!)).toEqual({ kind: "close" });
+    expect(l.press(take!)).toEqual({ kind: "protect", take: null });
+    expect(l.press(order!)).toEqual({ kind: "cancel", id: 3 });
+    l.startDrag(order!);
+    l.moveDrag(97);
+    expect(l.lines()[3]!.price).toBe(97);
+    expect(l.endDrag()).toEqual({ kind: "modify", id: 3, price: 97 });
+    // A stop dragged above the close stays under it.
+    l.startDrag(stop!);
+    l.moveDrag(150);
+    expect(l.endDrag()).toEqual({ kind: "protect", stop: 100 });
+    // A press without a move sends nothing.
+    l.startDrag(take!);
+    expect(l.endDrag()).toBeNull();
+    // Tags on the price axis: the lines as drawn.
+    expect(l.axisPrices()).toEqual([100, 90, 120, 95]);
+  });
+
+  it("keeps a drag through new bars while its trade or order lasts, and drops it once gone", () => {
     const l = new ReplayLayer();
     l.set(marks([trade(5)], 5000));
-    l.startDrag("stop");
+    l.startDrag(l.lines()[1]!);
+    l.moveDrag(80);
     expect(l.dragging).toBe(true);
     // Play reveals bars: the same trade, still open, marked to a new close.
     l.set(marks([{ ...trade(5), r: 0.3 }], 6000));
     expect(l.dragging).toBe(true);
     // A close that fell under the dragged stop pushes it back under the close.
-    l.set({ ...marks([trade(5)], 6500), close: 89 });
-    expect(l.axisPrices()).toEqual([100, 88, 120]);
+    l.set({ ...marks([trade(5)], 6500), close: 79 });
+    expect(l.lines()[1]!.price).toBe(78);
     // The trade was stopped: the drag goes with it.
     l.set(marks([trade(5, "stop")], 7000));
     expect(l.dragging).toBe(false);
     // Nor does a drag survive into another trade opened later.
     l.set(marks([trade(5, "stop"), trade(8)], 8000));
-    l.startDrag("take");
+    l.startDrag(l.lines()[2]!);
     l.set(marks([trade(5, "stop"), trade(8, "stop"), trade(10)], 10_000));
     expect(l.dragging).toBe(false);
-    l.startDrag("take");
+    // An order's drag ends when the order filled or was cancelled.
+    l.set({ ...marks([trade(10)], 10_000), orders: [limit(4, 95)] });
+    l.startDrag(l.lines()[3]!);
+    l.set({ ...marks([trade(10)], 11_000), orders: [limit(4, 95)] });
+    expect(l.dragging).toBe(true);
+    l.set(marks([trade(10)], 12_000));
+    expect(l.dragging).toBe(false);
+    l.startDrag(l.lines()[1]!);
     l.set(null);
     expect(l.dragging).toBe(false);
   });

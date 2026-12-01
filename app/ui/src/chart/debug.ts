@@ -54,8 +54,22 @@ export interface ChartDebug {
   priceRange: [number, number];
   /** `lastTime` of every indicator layer with a result at the last base frame, in layer order. */
   indicatorLastTimes: number[];
-  /** Stop and take handles of the open replay trade at the last base frame, in CSS px of the chart. */
-  replayHandles: { stop: { x: number; y: number }; take: { x: number; y: number } } | null;
+  /** Where the position's stop and take lines are grabbed at the last base frame (their labels), in CSS px of the chart. */
+  replayHandles: { stop: { x: number; y: number }; take: { x: number; y: number } | null } | null;
+  /**
+   * The replay's position and order lines at the last base frame: kind, order id, y, label text
+   * (segments joined by " │ "), the centre of its × and where it is grabbed for a drag (CSS px).
+   */
+  replayLines: {
+    kind: string;
+    id: number;
+    y: number;
+    text: string;
+    close: { x: number; y: number } | null;
+    grab: { x: number; y: number } | null;
+  }[];
+  /** Fill markers painted at the last base frame. */
+  replayFills: number;
   /** Closed replay trades painted at the last base frame. */
   replayClosed: number;
   /** Ids of the lines painted with a bell tag (they have an alert) at the last base frame. */
@@ -122,6 +136,8 @@ export function enableChartDebug(): void {
     autoScale: true,
     priceRange: [0, 0],
     replayHandles: null,
+    replayLines: [],
+    replayFills: 0,
     replayClosed: 0,
     alertLevels: [],
     crosshair: null,

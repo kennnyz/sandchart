@@ -2,6 +2,7 @@ import { Bell, BellOff, ChevronsDown, ChevronsUp, EyeOff, Lock, LockOpen, Settin
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Backend, ConnectionState, Drawing, InstrumentId, MarkNote, TimeframeCode } from "../backend/types";
 import { Chart, type AlertMenuAt, type PriceMenuAt } from "../chart/chart";
+import type { LineText, ReplayAction } from "../chart/replay";
 import { formatDate, formatPrice, formatUtcClock } from "../chart/format";
 import { priceMenuEntries } from "../chart/plus";
 import { HorizontalLevelIcon } from "../icons";
@@ -16,7 +17,7 @@ import type { DrawingPatch } from "../chart/drawings/state";
 import type { AlertStore } from "../state/alerts";
 import type { DrawingStore } from "../state/drawings";
 import type { IndicatorStore } from "../state/indicators";
-import { MAX_REPLAY_FILE_MIB, type ReplayController, type ReplayStore } from "../state/replay";
+import { MAX_REPLAY_FILE_MIB, type ReplayController, type ReplayStore, type ReplayView } from "../state/replay";
 import { Banner } from "./Banner";
 import { DrawingStyle, type LineAlert } from "./DrawingStyle";
 import { IndicatorLegend } from "./IndicatorLegend";
@@ -181,6 +182,41 @@ function MarksTip({ hover, width, height }: { hover: MarksHover; width: number; 
  * Where the shown bar is while watching or reviewing, and how far the newest is, with the way
  * there. It stays while watching (only its words change), so nothing moves as bars come.
  */
+/** The words and number formats of the replay's lines, in the pair's scales. */
+function lineText(v: ReplayView): LineText {
+  const { priceScale, qtyScale, quote } = v.instrument;
+  return {
+    qty: (q) => formatPrice(q, qtyScale),
+    money: (m) => `${m > 0 ? "+" : m < 0 ? "−" : ""}${formatPrice(Math.abs(m), priceScale)} ${quote}`,
+    order: (side) => `${t(`ticket.order.${side}`)} ${t("ticket.order.limit")}`,
+    stop: t("ticket.stop"),
+    take: t("ticket.take"),
+  };
+}
+
+/** A replay line's × or drag, sent as the session's command. */
+function replayAction(r: ReplayController, a: ReplayAction): Promise<void> {
+  switch (a.kind) {
+    case "close":
+      return r.closeTrade();
+    case "cancel":
+      return r.cancelOrder(a.id);
+    case "modify":
+      return r.modifyOrder(a.id, { price: a.price });
+    case "protect":
+      return r.protect(a);
+  }
+}
+
+/** «Buy limit #3 cancelled: below the stop». */
+function cancelNoticeText(n: NonNullable<ReplayController["cancelNotice"]>): string {
+  const orders = n.orders
+    .map((o) => (o.side ? `${t(`ticket.order.${o.side}`)} ${t("ticket.order.limit")} #${o.id}` : `${t("replay.cancelled.order")} #${o.id}`))
+    .join(", ");
+  const side = n.orders.at(-1)?.side === "sell" ? "sell" : "buy";
+  return t(n.reason === "below_stop" ? `replay.cancelled.below_stop.${side}` : "replay.cancelled.position_closed", { orders });
+}
+
 function PastStrip({ replay: r }: { replay: ReplayController }) {
   const p = r.pastStrip;
   if (!p) return null;
@@ -372,15 +408,19 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
             cut: replayView.cut,
             label: t("replay.marker"),
             caughtUp: replayView.caughtUp,
-            readOnly: rp.readOnly,
+            // Watching an agent, or a backtest that ended at real time: lines without a × or a drag.
+            readOnly: rp.readOnly || rp.finished,
+            position: replayView.position,
+            orders: replayView.orders,
+            text: lineText(replayView),
           }
         : null,
     );
-  }, [chart, replayView, rp.readOnly, lang]);
+  }, [chart, replayView, rp.readOnly, rp.finished, lang]);
   useEffect(() => {
     if (!chart) return;
-    chart.onReplayEdit((stop, take) => void rp.edit(stop, take));
-    return () => chart.onReplayEdit(null);
+    chart.onReplayAction((a) => void replayAction(rp, a));
+    return () => chart.onReplayAction(null);
   }, [chart, rp]);
   // Stable, so the notes list's rows do not render again with every change of the replay.
   // A note picked in the list or on the chart: while watching or reviewing, the session is shown at
@@ -716,6 +756,15 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
           retryAt={null}
           retryLabel={() => ""}
           detail={rp.error}
+        />
+      ) : rp.cancelNotice !== null ? (
+        <Banner
+          testId="replay-cancel-notice"
+          tone="info"
+          text={cancelNoticeText(rp.cancelNotice)}
+          retryAt={null}
+          retryLabel={() => ""}
+          dismiss={{ label: t("replay.cancelled.close"), onDismiss: () => rp.dismissCancelNotice() }}
         />
       ) : rp.notice !== null ? (
         <Banner

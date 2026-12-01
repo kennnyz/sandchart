@@ -16,7 +16,9 @@ interface Debug {
   overlayDraws: number;
   lastBarTime: number | null;
   indicatorLastTimes: number[];
-  replayHandles: { stop: { x: number; y: number }; take: { x: number; y: number } } | null;
+  replayHandles: { stop: { x: number; y: number }; take: { x: number; y: number } | null } | null;
+  replayLines: { kind: string; id: number; y: number; text: string; close: { x: number; y: number } | null; grab: { x: number; y: number } | null }[];
+  replayFills: number;
   replayClosed: number;
   outcomes: Record<string, string>;
   drawingsPainted: number;
@@ -140,10 +142,10 @@ test("replay_start_step_play_trade_save_open_exit", async ({ page }) => {
   await nextFrame(page);
   await expect.poll(async () => (await debug(page)).replayHandles !== null).toBe(true);
   const handles = (await debug(page)).replayHandles!;
-  expect(handles.stop.y).toBeGreaterThan(handles.take.y);
+  expect(handles.stop.y).toBeGreaterThan(handles.take!.y);
   // The take is twice as far from the entry as the stop: 2R.
 
-  // Drag the stop far down: it is sent as an edit when the button comes up.
+  // Drag the stop far down: it is sent as a protect when the button comes up.
   const now = await plotOf(page);
   const sx = now.left + handles.stop.x;
   const sy = now.top + handles.stop.y;
@@ -152,12 +154,13 @@ test("replay_start_step_play_trade_save_open_exit", async ({ page }) => {
   await page.mouse.move(sx, now.top + now.height - 4, { steps: 8 });
   await page.mouse.up();
   await expect.poll(async () => (await debug(page)).replayHandles!.stop.y).toBeGreaterThan(handles.stop.y + 40);
-  expect((await debug(page)).replayHandles!.take.y).toBeCloseTo(handles.take.y, 0);
+  expect((await debug(page)).replayHandles!.take!.y).toBeCloseTo(handles.take!.y, 0);
 
-  // Step until the take is reached: 2R measured against the stop at entry, less the 0.1 % fee
-  // a new session pays on both fills.
+  // Step until the take is reached. The wider stop raised 1R (the largest risk the position held),
+  // so the take, 2R of the stop at entry less the 0.1 % fee on both fills (+1.9R), is worth less.
   await stepUntil(page, async () => (await stat(page, "trades").textContent()) === "1");
-  await expect(stat(page, "total-r")).toHaveText("+1.9R");
+  await expect(stat(page, "total-r")).toHaveText(/^\+\d\.\dR$/);
+  expect(parseFloat((await stat(page, "total-r").textContent())!.slice(1))).toBeLessThan(1.9);
   await expect(stat(page, "total-r")).toHaveClass(/up/);
   await expect(stat(page, "win-rate")).toHaveText("100%");
   await expect(stat(page, "profit-factor")).toHaveText("—");
@@ -924,4 +927,96 @@ test("replay keys wait while the ticket is open; Esc closes it from anywhere", a
   // The keys work again.
   await page.keyboard.press("ArrowRight");
   await expect.poll(() => cutOf(page)).toBe(cut + H);
+});
+
+/** The replay's lines of `kind` as last painted. */
+const linesOf = async (page: Page, kind: string) => (await debug(page)).replayLines.filter((l) => l.kind === kind);
+
+/** A market buy with the ticket's defaults, then a buy limit 0.5 % under its entry; resolves to the entry in ticks. */
+async function buyWithLimit(page: Page, plot: Plot): Promise<number> {
+  await trade(page, "buy");
+  const entry = page.getByTestId("replay-trade-entry-price");
+  await expect(entry).toHaveText(/\d/);
+  const first = ticksOf((await entry.textContent())!);
+  await page.mouse.click(plot.left + plot.width / 2, plot.top + plot.height / 2, { button: "right" });
+  await page.getByTestId("price-menu-buy").click();
+  await page.getByTestId("ticket-price").fill(String(Math.round(first * 0.995) / 100));
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("order-ticket")).toHaveCount(0);
+  await expect(page.getByTestId("replay-error")).toHaveCount(0);
+  await expect.poll(async () => (await linesOf(page, "order")).length).toBe(1);
+  return first;
+}
+
+/** Presses at `from` (CSS px of the chart) and drags to `toY` in a few moves. */
+async function dragTo(page: Page, from: { x: number; y: number }, toY: number): Promise<void> {
+  const plot = await plotOf(page);
+  await page.mouse.move(plot.left + from.x, plot.top + from.y);
+  await page.mouse.down();
+  await page.mouse.move(plot.left + from.x, plot.top + toY, { steps: 6 });
+  await page.mouse.up();
+}
+
+test("drag limit moves it", async ({ page }) => {
+  const plot = await openChart(page);
+  await startAt(page, plot, plot.width * 0.4);
+  await buyWithLimit(page, plot);
+  await nextFrame(page);
+  // TradingView-style lines: the position at its entry with size, P&L and R and a ×; the limit
+  // dash-dotted with its size and a ×; the stop and take; a fill marker on the entry bar.
+  const d = await debug(page);
+  const [pos] = d.replayLines.filter((l) => l.kind === "position");
+  expect(pos!.text).toMatch(/^\d+\.\d{5} │ [+−]?[\d\u2009]+\.\d{2} USDT · [+−]?\d\.\d{2}R$/);
+  expect(pos!.close).not.toBeNull();
+  const [order] = d.replayLines.filter((l) => l.kind === "order");
+  expect(order!.text).toMatch(/^Buy limit \d+\.\d{5}$/);
+  expect(d.replayLines.map((l) => l.kind)).toEqual(["position", "stop", "take", "order"]);
+  expect(d.replayFills).toBe(1);
+
+  // Dragged 30 px down: the order moves there and stays once the engine has it.
+  await dragTo(page, order!.grab!, order!.y + 30);
+  await expect.poll(async () => (await linesOf(page, "order"))[0]!.y).toBeCloseTo(order!.y + 30, 0);
+  await expect(page.getByTestId("replay-error")).toHaveCount(0);
+
+  // Its × cancels it; the position's × closes the position.
+  const moved = (await linesOf(page, "order"))[0]!;
+  await page.mouse.click(plot.left + moved.close!.x, plot.top + moved.close!.y);
+  await expect.poll(async () => (await linesOf(page, "order")).length).toBe(0);
+  const now = (await linesOf(page, "position"))[0]!;
+  await page.mouse.click(plot.left + now.close!.x, plot.top + now.close!.y);
+  await expect(stat(page, "trades")).toHaveText("1");
+  await expect.poll(async () => (await debug(page)).replayLines.length).toBe(0);
+  // The closed trade keeps its entry and exit marks; both fills keep theirs.
+  await expect.poll(async () => (await debug(page)).replayClosed).toBe(1);
+  expect((await debug(page)).replayFills).toBe(2);
+});
+
+test("raising the stop cancels a limit below it", async ({ page }) => {
+  const plot = await openChart(page);
+  await startAt(page, plot, plot.width * 0.4);
+  await buyWithLimit(page, plot);
+  await nextFrame(page);
+  // The take's × takes the take away: the position line then drags a new one out.
+  const [take] = await linesOf(page, "take");
+  await page.mouse.click(plot.left + take!.close!.x, plot.top + take!.close!.y);
+  await expect.poll(async () => (await linesOf(page, "take")).length).toBe(0);
+  expect((await linesOf(page, "position"))[0]!.grab).not.toBeNull();
+  // Autoscale no longer holds the take: read the lines where they are now.
+  await nextFrame(page);
+  const [order] = await linesOf(page, "order");
+  const [stop] = await linesOf(page, "stop");
+  const [pos] = await linesOf(page, "position");
+
+  // The stop dragged between the limit and the entry: the engine cancels the limit and says so.
+  await dragTo(page, stop!.grab!, Math.round((order!.y + pos!.y) / 2));
+  await expect.poll(async () => (await linesOf(page, "order")).length).toBe(0);
+  const notice = page.getByTestId("replay-cancel-notice");
+  await expect(notice).toHaveText(`Buy limit #${order!.id} cancelled: below the stop`);
+  await expect(page.getByTestId("replay-error")).toHaveCount(0);
+  expect((await linesOf(page, "stop"))[0]!.y).toBeLessThan(order!.y);
+  // A step keeps the notice; its × dismisses it.
+  await page.keyboard.press("ArrowRight");
+  await expect(notice).toBeVisible();
+  await notice.getByRole("button", { name: "Close" }).click();
+  await expect(notice).toHaveCount(0);
 });

@@ -6,6 +6,7 @@ import {
   type AgentSession,
   type AgentSessionEvent,
   type Backend,
+  type CancelReason,
   type FollowStatus,
   type MarkNote,
   type MarksView,
@@ -350,6 +351,11 @@ export class ReplayController {
   private marksWanted: string | null = null;
   /** A refusal of the watch mode itself, until the next agent event or Disconnect. */
   notice: FollowNotice | null = null;
+  /**
+   * Orders the session cancelled by itself at the last step or command (their side from the
+   * state before, null when unknown), until dismissed or the next such cancel; never while watching.
+   */
+  cancelNotice: { orders: { id: number; side: OrderSide | null }[]; reason: CancelReason } | null = null;
   /** The open order ticket; null when closed. */
   ticket: TicketRequest | null = null;
   private tickets = 0;
@@ -1265,6 +1271,12 @@ export class ReplayController {
     this.changed();
   }
 
+  dismissCancelNotice(): void {
+    if (this.cancelNotice === null) return;
+    this.cancelNotice = null;
+    this.changed();
+  }
+
   dismissFileError(): void {
     if (this.fileError === null) return;
     this.fileError = null;
@@ -1313,6 +1325,7 @@ export class ReplayController {
     this.resultsTab = null;
     this.focusedNote = null;
     this.notice = null;
+    this.cancelNotice = null;
     this.ticket = null;
     this.ordered = false;
     this.status = null;
@@ -1402,6 +1415,7 @@ export class ReplayController {
     this.feed?.show(st);
     this.view = null;
     this.closed = [];
+    this.cancelNotice = null;
     this.apply(st);
   }
 
@@ -1411,6 +1425,15 @@ export class ReplayController {
     // A forming bar is asked for again, from its index, until it is complete.
     this.cursor = st.from + n - (st.partial && n > 0 ? 1 : 0);
     const prev = this.view;
+    // Orders cancelled by the session since the state before (a new session's earlier ones are not news).
+    if (prev && !this.readOnly) {
+      const seen = new Set(prev.cancelled.map((c) => c.id));
+      const fresh = st.cancelled.filter((c) => !seen.has(c.id));
+      if (fresh.length > 0) {
+        const orders = fresh.map((c) => ({ id: c.id, side: prev.orders.find((o) => o.id === c.id)?.side ?? null }));
+        this.cancelNotice = { orders, reason: fresh.at(-1)!.reason };
+      }
+    }
     const trades = [...this.closed.slice(0, st.tradesFrom), ...st.trades];
     const last = trades.at(-1);
     const open = last?.reason === "open" ? last : null;
