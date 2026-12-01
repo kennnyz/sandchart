@@ -391,5 +391,19 @@
   "account.balance": "Balance",
   "account.fee": "Fee",
   "account.title": "Starting balance in {quote} and the fee of every fill; fixed after the first order",
-  "account.locked": "The balance and fee are fixed after the first order"
+  "account.locked": "The balance and fee are fixed after the first order",
+  "replay.stats.netPnl": "Net P&L",
+  "replay.stats.return": "Return",
+  "replay.stats.fees": "Fees",
+  "replay.stats.balance": "Balance",
+  "replay.stats.moneyDrawdown": "Balance drawdown",
+  "replay.trades.fills": "Fills",
+  "replay.trades.fills.title": "Number of fills of the trade: entries, adds and exits",
+  "replay.trades.qty": "Size",
+  "replay.trades.qty.title": "The largest quantity held",
+  "replay.trades.entryPrice.title": "Average price of the entries and adds",
+  "replay.trades.exitPrice.title": "Average price of the exits",
+  "replay.trades.pnl": "P&L",
+  "replay.trades.pnl.title": "Net of fees",
+  "replay.trades.fees": "Fees"
 }

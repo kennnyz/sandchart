@@ -391,5 +391,19 @@
   "account.balance": "Баланс",
   "account.fee": "Комиссия",
   "account.title": "Стартовый баланс в {quote} и комиссия каждого исполнения; фиксируются после первого ордера",
-  "account.locked": "Баланс и комиссия фиксируются после первого ордера"
+  "account.locked": "Баланс и комиссия фиксируются после первого ордера",
+  "replay.stats.netPnl": "Чистый P&L",
+  "replay.stats.return": "Доходность",
+  "replay.stats.fees": "Комиссии",
+  "replay.stats.balance": "Баланс",
+  "replay.stats.moneyDrawdown": "Просадка баланса",
+  "replay.trades.fills": "Сделки",
+  "replay.trades.fills.title": "Число исполнений сделки: входы, добавления и выходы",
+  "replay.trades.qty": "Объём",
+  "replay.trades.qty.title": "Наибольший удерживаемый объём",
+  "replay.trades.entryPrice.title": "Средняя цена входов и добавлений",
+  "replay.trades.exitPrice.title": "Средняя цена выходов",
+  "replay.trades.pnl": "P&L",
+  "replay.trades.pnl.title": "За вычетом комиссий",
+  "replay.trades.fees": "Комиссии"
 }

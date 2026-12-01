@@ -1841,6 +1841,11 @@ button:disabled {
   overflow-x: auto;
   scrollbar-width: none;
 }
+.replay-money-row {
+  height: 28px;
+  padding: 0 8px;
+  border-top: 1px solid var(--line);
+}
 .replay-stat {
   display: flex;
   align-items: baseline;
@@ -1853,7 +1858,7 @@ button:disabled {
 /* A fixed height, so the chart does not jump as trades are added. */
 .replay-trades {
   height: 120px;
-  overflow-y: auto;
+  overflow: auto;
   border-top: 1px solid var(--line);
 }
 .replay-trades:focus-visible {
@@ -1862,6 +1867,8 @@ button:disabled {
 }
 .replay-trades table {
   width: 100%;
+  /* The columns' widths added up: a narrower panel scrolls sideways instead of squeezing them. */
+  min-width: 1260px;
   border-collapse: collapse;
   table-layout: fixed;
 }
@@ -1882,6 +1889,15 @@ button:disabled {
 }
 .replay-trades .c-r {
   width: 72px;
+}
+.replay-trades .c-fills {
+  width: 56px;
+}
+.replay-trades .c-qty {
+  width: 96px;
+}
+.replay-trades .c-money {
+  width: 104px;
 }
 .replay-trades .price {
   text-align: right;

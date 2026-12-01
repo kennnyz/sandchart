@@ -864,6 +864,15 @@ test("ladder: market buy, limit fills, average entry changes", async ({ page }) 
   const average = ticksOf((await entry.textContent())!);
   expect(average).toBeLessThan(first);
   expect(average).toBeGreaterThanOrEqual(limit - Math.round(first * 0.01));
+
+  // The results in money: the open trade has two fills; the money block is there, from the engine.
+  await expect(page.getByTestId("replay-trade-fills")).toHaveText("2");
+  await expect(page.getByTestId("replay-trade-pnl")).toHaveText(/^[+-]?[\d\u2009]+\.\d{2}$/);
+  await expect(page.getByTestId("replay-trade-fees")).toHaveText(/^[\d\u2009]+\.\d{2}$/);
+  await expect(page.getByTestId("replay-trade-qty")).toHaveText(/^\d+\.\d{5}$/);
+  await expect(page.getByTestId("replay-stat-balance")).toHaveText(/^[\d\u2009]+\.\d{2} USDT$/);
+  await expect(page.getByTestId("replay-stat-return")).toHaveText(/^[+-]?\d+\.\d{2}%$/);
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
 });
 
 test("account locked after first order", async ({ page }) => {
