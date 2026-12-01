@@ -270,7 +270,7 @@ Only an absolute path to a regular file ending in `.replay`, at most 32 MiB, is 
              "profitFactor": null, "maxDrawdownR": 0.0, "longestLosingStreak": 0 } }
 ```
 
-`base` is the timeframe the replay stepped; `start` and `cut` are times (Unix ms), not bar numbers: the close time of the first replayed candle and of the last revealed one. `caughtUpAt` is the cut at which the replay caught up with real time and its backtest ended (a trade still open there has `reason: "unfinished"`), null for one that had not. A trade's `entryTime` and `exitTime` are the open times of the candles it filled on, `entryFillTime` and `exitFillTime` their close times (when the fill is known). Version 1 files are read too and come back the same way.
+`base` is the timeframe the replay stepped; `start` and `cut` are times (Unix ms), not bar numbers: the close time of the first replayed candle and of the last revealed one. `caughtUpAt` is the cut at which the replay caught up with real time and its backtest ended (a trade still open there has `reason: "unfinished"`), null for one that had not. A trade's `entryTime` and `exitTime` are the open times of the candles it filled on, `entryFillTime` and `exitFillTime` their close times (when the fill is known). Version 1 files are read too and come back the same way. For a version 4 file a trade's `take` can be null (no `takeDecimal` then), and the money fields (fills, P&L, fees, the account) are left out on purpose: the answer stays in R.
 
 ### list_alerts
 
