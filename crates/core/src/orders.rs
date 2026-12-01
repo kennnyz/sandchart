@@ -961,13 +961,37 @@ impl Book {
 
     /// New stop and/or take of the position, in force from the next candle. Long: the stop
     /// must be below `close` and the take above it; short mirrored. 1R never shrinks; adding
-    /// limits at or beyond the new stop are cancelled.
+    /// limits at or beyond the new stop are cancelled; a stop moved away raises 1R to the new
+    /// risk.
     pub fn protect(
         &mut self,
         time: i64,
         close: i64,
         stop: Option<i64>,
         take: TakeEdit,
+    ) -> Result<(), String> {
+        self.set_levels(time, close, stop, take, true)
+    }
+
+    /// The `edit` of version 1 to 3 files: [`Book::protect`], except that 1R stays as it
+    /// is, so R is measured against the risk at entry as it was before orders.
+    pub fn edit_legacy(
+        &mut self,
+        time: i64,
+        close: i64,
+        stop: Option<i64>,
+        take: TakeEdit,
+    ) -> Result<(), String> {
+        self.set_levels(time, close, stop, take, false)
+    }
+
+    fn set_levels(
+        &mut self,
+        time: i64,
+        close: i64,
+        stop: Option<i64>,
+        take: TakeEdit,
+        raise_r: bool,
     ) -> Result<(), String> {
         let Some(pos) = &self.pos else {
             return Err("no open position to protect".into());
@@ -991,7 +1015,9 @@ impl Book {
         if let Some(pos) = self.pos.as_mut() {
             pos.stop = s;
             pos.take = k;
-            pos.one_r = pos.one_r.max(risk);
+            if raise_r {
+                pos.one_r = pos.one_r.max(risk);
+            }
         }
         self.cancel_below_stop(time);
         Ok(())

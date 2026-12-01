@@ -44,7 +44,8 @@ pub const MAX_NAME_BYTES: usize = 64;
 /// What the user did at a cut. `time` is that cut: the close time of the last revealed
 /// base candle when the command was given. JSON is `{ "kind": "open", ... }` with camelCase
 /// fields. `open` and `edit` are the commands of versions 1 to 3, kept for their files:
-/// `open` is a market order of the whole legacy balance, `edit` is `protect`.
+/// `open` is a market order of the whole legacy balance, `edit` is `protect` that never
+/// raises 1R (R stays against the stop at entry).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -311,7 +312,7 @@ fn apply(
             }
             check_levels(s, close, stop.unwrap_or(cur_stop), take.or(cur_take))?;
             let edit = take.map_or(TakeEdit::Keep, TakeEdit::Set);
-            book.protect(time, close, stop, edit)
+            book.edit_legacy(time, close, stop, edit)
         }
         Command::Close { time } => {
             if book.position(close).is_none() {

@@ -343,6 +343,45 @@
       }
     },
     {
+      "name": "a legacy edit that moves the stop away keeps R against the stop at entry",
+      "base": "1m",
+      "candles": [[60000, 100, 101, 99, 100], [120000, 100, 105, 95, 102], [180000, 102, 121, 101, 118]],
+      "start": 120000,
+      "cut": 240000,
+      "commands": [
+        {"kind": "open", "time": 120000, "side": "long", "stop": 90, "take": 120},
+        {"kind": "edit", "time": 180000, "stop": 80}
+      ],
+      "expect": {
+        "trades": [
+          {"side": "long", "entryTime": 60000, "entryFillTime": 120000, "entryPrice": 100, "initialStop": 90, "stop": 80, "take": 120, "exitTime": 180000, "exitFillTime": 240000, "exitPrice": 120, "reason": "take", "ambiguous": false, "r": 2}
+        ],
+        "stats": {"count": 1, "wins": 1, "losses": 0, "winRate": 1, "totalR": 2, "averageR": 2, "profitFactor": null, "maxDrawdownR": 0, "longestLosingStreak": 0}
+      }
+    },
+    {
+      "name": "orders: a protect that moves the stop away raises 1R to the new risk",
+      "base": "1m",
+      "scales": [0, 0],
+      "account": {"balance": 10000, "feePpm": 0},
+      "candles": [[60000, 100, 101, 99, 100], [120000, 100, 105, 95, 102], [180000, 102, 121, 101, 118]],
+      "start": 120000,
+      "cut": 240000,
+      "commands": [
+        {"kind": "order", "time": 120000, "id": 1, "side": "buy", "type": "market", "qty": 10, "stop": 90, "take": 120},
+        {"kind": "protect", "time": 180000, "stop": 80}
+      ],
+      "expect": {
+        "trades": [
+          {"side": "long", "entryTime": 60000, "entryFillTime": 120000, "entryPrice": 100, "initialStop": 90, "stop": 80, "take": 120, "exitTime": 180000, "exitFillTime": 240000, "exitPrice": 120, "reason": "take", "ambiguous": false, "qty": 10,
+           "fills": [{"time": 60000, "fillTime": 120000, "side": "buy", "qty": 10, "price": 100, "fee": 0}, {"time": 180000, "fillTime": 240000, "side": "sell", "qty": 10, "price": 120, "fee": 0}],
+           "risk": 200, "pnl": 200, "fees": 0, "r": 1}
+        ],
+        "stats": {"count": 1, "wins": 1, "losses": 0, "winRate": 1, "totalR": 1, "averageR": 1, "profitFactor": null, "maxDrawdownR": 0, "longestLosingStreak": 0, "netPnl": 200, "fees": 0, "returnPct": 2, "balance": 10200, "maxDrawdown": 0, "maxDrawdownPct": 0},
+        "position": null, "orders": [], "cancelled": [], "free": 10200
+      }
+    },
+    {
       "name": "orders: the owner's ladder, 1 BTC at 77 200 stop 76 000, add 1 at 76 300: average 76 750, 1R 1 500; a stop at breakeven keeps 1R",
       "base": "1m",
       "scales": [0, 3],
