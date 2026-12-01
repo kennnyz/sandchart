@@ -732,7 +732,9 @@ test("replay_results_sit_under_the_bar_collapse_and_scroll", async ({ page }) =>
   const list = page.getByTestId("replay-trades");
   // Entry, stop and exit prices; the columns keep their widths as rows come and go.
   const row = page.getByTestId("replay-trade").first();
-  for (const id of ["entry-price", "stop", "exit-price"]) await expect(row.getByTestId(`replay-trade-${id}`)).toHaveText(/^\d[\d\u2009]*\.\d{2}$/);
+  for (const id of ["entry-price", "exit-price"]) await expect(row.getByTestId(`replay-trade-${id}`)).toHaveText(/^\d[\d\u2009]*\.\d{2}$/);
+  // Every column fits the panel: no sideways scroll at this window width.
+  expect(await list.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   const widths = () => list.locator("th").evaluateAll((ths) => ths.map((th) => Math.round(th.getBoundingClientRect().width)));
   const before = await widths();
   await trade(page, "buy", true);
@@ -872,7 +874,6 @@ test("ladder: market buy, limit fills, average entry changes", async ({ page }) 
   await expect(page.getByTestId("replay-trade-qty")).toHaveText(/^\d+\.\d{5}$/);
   await expect(page.getByTestId("replay-stat-balance")).toHaveText(/^[\d\u2009]+\.\d{2} USDT$/);
   await expect(page.getByTestId("replay-stat-return")).toHaveText(/^[+-]?\d+\.\d{2}%$/);
-  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
 });
 
 test("account locked after first order", async ({ page }) => {

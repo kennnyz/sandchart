@@ -230,9 +230,6 @@ const TradeRow = memo(function TradeRow({
       <td className="price mono" data-testid="replay-trade-entry-price">
         {formatPrice(tr.entryPrice, scale)}
       </td>
-      <td className="price mono" data-testid="replay-trade-stop">
-        {formatPrice(tr.initialStop, scale)}
-      </td>
       <td className={tr.exitFillTime === null ? "muted" : "mono"} data-testid="replay-trade-exit" data-time={tr.exitFillTime ?? ""}>
         {tr.exitFillTime === null
           ? t(EXIT_LABEL[tr.reason])
@@ -241,13 +238,13 @@ const TradeRow = memo(function TradeRow({
       <td className="price mono" data-testid="replay-trade-exit-price">
         {tr.exitPrice === null ? DASH : formatPrice(tr.exitPrice, scale)}
       </td>
-      <td className={`price mono ${moneyTone(tr.pnl) ?? ""}`} data-testid="replay-trade-pnl">
+      <td className={moneyTone(tr.pnl) ? `price mono ${moneyTone(tr.pnl)}` : "price mono"} data-testid="replay-trade-pnl">
         {signedMoney(tr.pnl, scale)}
       </td>
       <td className="price mono" data-testid="replay-trade-fees">
         {formatPrice(tr.fees, scale)}
       </td>
-      <td className={`num mono ${signClass(tr.r) ?? ""}`}>{formatR(tr.r)}</td>
+      <td className={signClass(tr.r) ? `num mono ${signClass(tr.r)}` : "num mono"}>{formatR(tr.r)}</td>
     </tr>
   );
 });
@@ -342,26 +339,34 @@ export function ReplayStats({ replay: r, onNote }: { replay: ReplayController; o
       </div>
       {!collapsed && tab === "trades" && (
         <div className="replay-stats-row replay-money-row" data-testid="replay-money">
-        <Stat
-          id="net-pnl"
-          label={t("replay.stats.netPnl")}
-          value={`${signedMoney(s.netPnl, ps)} ${quote}`}
-          tone={moneyTone(s.netPnl)}
-        />
-        <Stat id="return" label={t("replay.stats.return")} value={signedPct(s.returnPct)} tone={moneyTone(s.returnPct)} />
-        <Stat id="fees" label={t("replay.stats.fees")} value={money(s.fees)} />
-        <Stat id="balance" label={t("replay.stats.balance")} value={money(s.balance)} />
-        <Stat
-          id="money-drawdown"
-          label={t("replay.stats.moneyDrawdown")}
-          value={`${money(s.maxDrawdown)} (${s.maxDrawdownPct.toFixed(2)}%)`}
-        />
+          <Stat
+            id="net-pnl"
+            label={t("replay.stats.closedPnl")}
+            value={`${signedMoney(s.netPnl, ps)} ${quote}`}
+            tone={moneyTone(s.netPnl)}
+          />
+          {open && (
+            <Stat
+              id="open-pnl"
+              label={t("replay.stats.openPnl")}
+              value={`${signedMoney(open.pnl, ps)} ${quote}`}
+              tone={moneyTone(open.pnl)}
+            />
+          )}
+          <Stat id="return" label={t("replay.stats.return")} value={signedPct(s.returnPct)} tone={moneyTone(s.returnPct)} />
+          <Stat id="fees" label={t("replay.stats.fees")} value={money(s.fees)} />
+          <Stat id="balance" label={t("replay.stats.balance")} value={money(s.balance)} />
+          <Stat
+            id="money-drawdown"
+            label={t("replay.stats.moneyDrawdown")}
+            value={`${money(s.maxDrawdown)} (${s.maxDrawdownPct.toFixed(2)}%)`}
+          />
         </div>
       )}
       {!collapsed && tab === "notes" && <NotesList notes={notes} onNote={onNote} focus={r.focusedNote} lang={lang} />}
       {!collapsed && tab === "trades" && (
         <div className="replay-trades" id="replay-trades" data-testid="replay-trades" tabIndex={0} aria-label={t("replay.stats")}>
-          <table>
+          <table className="replay-trades-table">
             {/* Fixed widths, so the columns never move as trades come and go. */}
             <colgroup>
               <col className="c-n" />
@@ -370,11 +375,10 @@ export function ReplayStats({ replay: r, onNote }: { replay: ReplayController; o
               <col className="c-fills" />
               <col className="c-qty" />
               <col className="c-price" />
-              <col className="c-price" />
               <col className="c-exit" />
               <col className="c-price" />
               <col className="c-money" />
-              <col className="c-money" />
+              <col className="c-fee" />
               <col className="c-r" />
             </colgroup>
             <thead>
@@ -390,9 +394,6 @@ export function ReplayStats({ replay: r, onNote }: { replay: ReplayController; o
                 </th>
                 <th scope="col" className="price" title={t("replay.trades.entryPrice.title")}>
                   {t("replay.trades.entryPrice")}
-                </th>
-                <th scope="col" className="price" title={t("replay.trades.stopPrice.title")}>
-                  {t("replay.trades.stopPrice")}
                 </th>
                 <th scope="col">{t("replay.trades.exit")}</th>
                 <th scope="col" className="price" title={t("replay.trades.exitPrice.title")}>

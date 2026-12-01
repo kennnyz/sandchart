@@ -30,7 +30,7 @@ const trade = (entryBar: number, reason: ReplayTrade["reason"] = "open"): Replay
   qty: 1,
   fills: [],
   risk: 10,
-  pnl: reason === "open" ? 1 : -10,
+  pnl: reason === "open" ? 170 : -10,
   fees: 0,
   r: reason === "open" ? 0.1 : -1,
 });
@@ -106,8 +106,8 @@ describe("replay on the chart", () => {
     for (const ro of [{ readOnly: true }, { caughtUp: true }]) {
       expect(replayLines({ ...m, ...ro }).every((l) => !l.x && !l.drag)).toBe(true);
     }
-    // The engine's numbers only: the unrealized P&L and the open trade's R (net of fees), never a ratio of them.
-    const lost = replayLines({ ...m, trades: [{ ...trade(5), r: -0.31 }], position: { ...position(), unrealized: -259 } })[0]!;
+    // The engine's numbers only: the open trade's net P&L and R, the same as the table shows, not the position's gross mark.
+    const lost = replayLines({ ...m, trades: [{ ...trade(5), r: -0.31, pnl: -259 }], position: { ...position(), unrealized: -121 } })[0]!;
     expect(lost.parts[1]).toBe("−2.59 USDT · −0.3R");
   });
 

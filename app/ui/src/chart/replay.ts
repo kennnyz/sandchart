@@ -129,9 +129,12 @@ export type ReplayAction =
   | { kind: "modify"; id: number; price: number }
   | { kind: "protect"; stop?: number; take?: number | null };
 
+/** The open trade: the engine's net P&L and R of the position. */
+const openTrade = (m: ReplayMarks) => m.trades.find((t) => t.reason === "open" || t.reason === "unfinished");
+
 /**
- * The lines of a replay: the position at its average entry («qty │ P&L · R ×»: the engine's
- * unrealized P&L and the open trade's R), its stop and take, then every pending limit («Buy limit qty ×»).
+ * The lines of a replay: the position at its average entry («qty │ P&L · R ×»: the open
+ * trade's net P&L and R), its stop and take, then every pending limit («Buy limit qty ×»).
  * Without a × or a drag while watching an agent or past real time.
  */
 export function replayLines(m: ReplayMarks): ReplayLine[] {
@@ -139,10 +142,10 @@ export function replayLines(m: ReplayMarks): ReplayLine[] {
   const out: ReplayLine[] = [];
   const p = m.position;
   if (p) {
-    // The open trade's R as the engine marks it (net of fees), as the results show it.
-    const open = m.trades.find((t) => t.reason === "open" || t.reason === "unfinished");
+    // The open trade's net P&L and R as the engine marks them, the same numbers the results show.
+    const open = openTrade(m);
     const r = open ? ` · ${formatR(open.r)}` : "";
-    const parts = [m.text.qty(p.qty), `${m.text.money(p.unrealized)}${r}`];
+    const parts = [m.text.qty(p.qty), `${m.text.money(open ? open.pnl : p.unrealized)}${r}`];
     out.push({ kind: "position", id: 0, price: p.avgEntry, parts, x: live, drag: live && p.take === null });
     out.push({ kind: "stop", id: 0, price: p.stop, parts: [m.text.stop], x: false, drag: live });
     if (p.take !== null) out.push({ kind: "take", id: 0, price: p.take, parts: [m.text.take], x: live, drag: live });
@@ -524,7 +527,7 @@ export class ReplayLayer {
           ctx.fillStyle = color;
           ctx.fillRect(x, top, w, LABEL_H);
           ctx.fillStyle = th.bg;
-        } else ctx.fillStyle = l.kind === "position" ? signColor(m.position!.unrealized, th) : color;
+        } else ctx.fillStyle = l.kind === "position" ? signColor(openTrade(m)?.pnl ?? m.position!.unrealized, th) : color;
         ctx.fillText(s, x + PAD, b.y);
         x += w;
       });

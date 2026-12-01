@@ -1836,7 +1836,7 @@ button:disabled {
 .replay-stats-row {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 12px;
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
@@ -1868,36 +1868,43 @@ button:disabled {
 .replay-trades table {
   width: 100%;
   /* The columns' widths added up: a narrower panel scrolls sideways instead of squeezing them. */
-  min-width: 1260px;
+  min-width: 1000px;
   border-collapse: collapse;
   table-layout: fixed;
 }
 .replay-trades .c-n {
-  width: 44px;
+  width: 36px;
 }
 .replay-trades .c-side {
-  width: 64px;
-}
-.replay-trades .c-time {
-  width: 150px;
-}
-.replay-trades .c-price {
-  width: 104px;
-}
-.replay-trades .c-exit {
-  width: 230px;
-}
-.replay-trades .c-r {
-  width: 72px;
-}
-.replay-trades .c-fills {
   width: 56px;
 }
+.replay-trades .c-time {
+  width: 136px;
+}
+.replay-trades .c-price {
+  width: 92px;
+}
+.replay-trades .c-exit {
+  width: 196px;
+}
+.replay-trades .c-r {
+  width: 64px;
+}
+.replay-trades .c-fills {
+  width: 52px;
+}
 .replay-trades .c-qty {
-  width: 96px;
+  width: 88px;
 }
 .replay-trades .c-money {
-  width: 104px;
+  width: 96px;
+}
+.replay-trades .c-fee {
+  width: 80px;
+}
+.replay-trades .replay-trades-table th,
+.replay-trades .replay-trades-table td {
+  padding: 0 8px;
 }
 .replay-trades .price {
   text-align: right;
