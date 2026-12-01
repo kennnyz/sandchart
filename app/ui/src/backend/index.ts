@@ -120,7 +120,7 @@ function browserMock(): Backend {
     agentSessionReads: 0,
     /** `replayState` calls made so far (a redraw asks it). */
     replayReads: 0,
-    /** `replayStep`, `replayCommand` and `replaySetBase` calls made so far. */
+    /** `replayStep`, `replayCommand`, `replaySetAccount` and `replaySetBase` calls made so far. */
     replayWrites: 0,
   };
   (window as unknown as { __sandchartMock: typeof stats }).__sandchartMock = stats;
@@ -141,6 +141,10 @@ function browserMock(): Backend {
     replayCommand(c) {
       stats.replayWrites++;
       return mock.replayCommand(c);
+    },
+    replaySetAccount(a) {
+      stats.replayWrites++;
+      return mock.replaySetAccount(a);
     },
     replaySetBase(b) {
       stats.replayWrites++;

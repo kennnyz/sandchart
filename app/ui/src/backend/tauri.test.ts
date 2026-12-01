@@ -138,6 +138,7 @@ describe("tauri backend", () => {
     await tauriBackend.replayStep(2);
     await tauriBackend.replaySetBase("1h");
     await tauriBackend.replayCommand(command);
+    await tauriBackend.replaySetAccount({ balance: 1_000_000, feePpm: 1_000 });
     await tauriBackend.replayState("1d", 10, 3);
     await tauriBackend.replaySave();
     await tauriBackend.replayOpen(file);
@@ -147,11 +148,12 @@ describe("tauri backend", () => {
       ["replay_step", { n: 2 }],
       ["replay_set_base", { base: "1h" }],
       ["replay_command", { command }],
+      ["replay_set_account", { account: { balance: 1_000_000, feePpm: 1_000 } }],
       ["replay_state", { tf: "1d", cursor: 10, tradesFrom: 3 }],
       ["replay_save", undefined],
       ["replay_open", file],
       ["replay_exit", undefined],
     ]);
-    expect(seen[6]![1]).toBeInstanceOf(Uint8Array);
+    expect(seen[7]![1]).toBeInstanceOf(Uint8Array);
   });
 });

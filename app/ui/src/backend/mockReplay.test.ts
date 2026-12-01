@@ -1,32 +1,60 @@
 import { describe, expect, it } from "vitest";
 import fixture from "../../../../crates/core/tests/fixtures/replay.json";
 import { createMockBackend } from "./mock";
-import { type MockCandle, mockAggregate, mockBucketStart, mockCandleHash, mockHigher, mockReadReplay, mockRevealed, mockSimulate, mockSimulateFile, mockSplit } from "./mockReplay";
-import type { CandleColumns, LiveEvent, ReplayCommand, ReplayStats, ReplayTrade, TimeframeCode } from "./types";
+import {
+  type MockCandle,
+  type MockSimulation,
+  mockAggregate,
+  mockBucketStart,
+  mockCandleHash,
+  mockHigher,
+  mockLegacyAccount,
+  mockReadReplay,
+  mockRevealed,
+  mockSimulate,
+  mockSimulateFile,
+  mockSplit,
+  mockWriteReplay,
+} from "./mockReplay";
+import type { Account, CandleColumns, LiveEvent, ReplayCommand, TimeframeCode } from "./types";
 
 const id = { source: "mock", symbol: "BTCUSDT" };
 const H = 3_600_000;
 
-interface Sim {
-  trades: ReplayTrade[];
-  stats: ReplayStats;
+/**
+ * `got` has every value `want` lists, numbers with a fraction within 1e-9, as the Rust test
+ * compares them. The legacy cases list only the fields a trade and the statistics had before
+ * orders; an expectation with `free` (the order cases) lists every field, which is checked too.
+ */
+function matches(got: unknown, want: unknown, path: string, full: boolean): void {
+  if (Array.isArray(want)) {
+    expect(Array.isArray(got), path).toBe(true);
+    const g = got as unknown[];
+    expect(g.length, `${path}: length`).toBe(want.length);
+    want.forEach((w, i) => matches(g[i], w, `${path}[${i}]`, full));
+  } else if (want !== null && typeof want === "object") {
+    expect(got !== null && typeof got === "object" && !Array.isArray(got), path).toBe(true);
+    const g = got as Record<string, unknown>;
+    if (full) expect(Object.keys(g).sort(), `${path}: fields`).toEqual(Object.keys(want).sort());
+    for (const [k, w] of Object.entries(want)) {
+      expect(k in g, `${path}.${k}: missing`).toBe(true);
+      matches(g[k], w, `${path}.${k}`, full);
+    }
+  } else if (typeof want === "number" && typeof got === "number" && !(Number.isInteger(want) && Number.isInteger(got))) {
+    expect(Math.abs(got - want) < 1e-9, `${path}: ${got} != ${want}`).toBe(true);
+  } else {
+    expect(got, path).toEqual(want);
+  }
 }
 
-/** Fractional numbers within 1e-9, as the Rust test compares them. */
-function expectSim(got: Sim, want: Sim, name: string) {
-  expect(got.trades.length, name).toBe(want.trades.length);
-  got.trades.forEach((t, i) => {
-    const w = want.trades[i]!;
-    expect(t.r, name).toBeCloseTo(w.r, 9);
-    expect({ ...t, r: 0 }, name).toEqual({ ...w, r: 0 });
-  });
-  for (const k of ["winRate", "totalR", "averageR", "maxDrawdownR"] as const) {
-    expect(got.stats[k], `${name}: ${k}`).toBeCloseTo(want.stats[k], 9);
-  }
-  if (want.stats.profitFactor === null) expect(got.stats.profitFactor, name).toBeNull();
-  else expect(got.stats.profitFactor, name).toBeCloseTo(want.stats.profitFactor, 9);
-  const ints = (s: ReplayStats) => [s.count, s.wins, s.losses, s.longestLosingStreak];
-  expect(ints(got.stats), name).toEqual(ints(want.stats));
+function expectSim(got: MockSimulation, want: unknown, name: string) {
+  matches(got, want, name, (want as Record<string, unknown>).free !== undefined);
+}
+
+/** A fixture case's scales (`[0, 0]` when missing) and account (the legacy one when missing). */
+function setup(c: { scales?: number[]; account?: Account }) {
+  const scales = [c.scales?.[0] ?? 0, c.scales?.[1] ?? 0] as const;
+  return { scales, account: c.account ?? mockLegacyAccount(scales[0]) };
 }
 
 const rows = (c: number[][]) => c.map(([time, open, high, low, close]) => ({ time: time!, open: open!, high: high!, low: low!, close: close!, volume: 0 }));
@@ -37,9 +65,10 @@ const bytes = (v: unknown) => new TextEncoder().encode(JSON.stringify(v));
 describe("mock replay (TEST-ONLY copy of sandchart_core::replay)", () => {
   it("simulates every fixture case like Rust", () => {
     for (const c of fixture.cases) {
-      const run = () => mockSimulate(c.base as TimeframeCode, rows(c.candles), c.start, c.cut, c.commands as ReplayCommand[]);
-      if ("error" in c) expect(run, c.name).toThrow(c.error);
-      else expectSim(run(), c.expect as Sim, c.name);
+      const { scales, account } = setup(c as { scales?: number[]; account?: Account });
+      const run = () => mockSimulate(c.base as TimeframeCode, rows(c.candles), c.start, c.cut, scales, account, c.commands as ReplayCommand[]);
+      if ("error" in c && c.error !== undefined) expect(run, c.name).toThrow(c.error);
+      else expectSim(run(), c.expect, c.name);
     }
   });
 
@@ -50,9 +79,66 @@ describe("mock replay (TEST-ONLY copy of sandchart_core::replay)", () => {
         await expect(read, c.name).rejects.toThrow(c.error);
       } else {
         const f = await read;
-        expectSim(mockSimulateFile(f), c.expect as Sim, c.name);
+        expectSim(mockSimulateFile(f), c.expect, c.name);
       }
     }
+  });
+
+  it("writes a version 4 file only when the session needs it, in Rust's bytes", async () => {
+    const text = (lines: string[]) => lines.map((l) => `${l}\n`).join("");
+    const v2 = fixture.files.find((c) => c.name === fixture.marks.v2Case)!;
+    expect(await mockWriteReplay(await mockReadReplay(bytes(v2.file)))).toBe(text(fixture.marks.v2Text));
+    // (The mock writes marks as read, not in Rust's field order, so the version 3 bytes are not compared.)
+    const v3 = await mockReadReplay(bytes(fixture.marks.v3.file));
+    expect(await mockWriteReplay(v3)).toMatch(/^\{\n {2}"version": 3,\n/);
+    expect(await mockWriteReplay({ ...v3, marks: [] })).toBe(text(fixture.marks.v2Text));
+    // The same session with another account needs version 4 to keep it.
+    const paid = await mockWriteReplay({ ...v3, marks: [], account: { ...v3.account, feePpm: 1_000 } });
+    expect(paid).toMatch(/^\{\n {2}"version": 4,\n/);
+    expect((await mockReadReplay(new TextEncoder().encode(paid))).account).toEqual({ ...v3.account, feePpm: 1_000 });
+
+    const v4 = fixture.files.find((c) => c.name.startsWith("a version 4 file: "))!;
+    const file = await mockReadReplay(bytes(v4.file));
+    expect(file.account).toEqual({ balance: 10_000, feePpm: 1_000 });
+    const written = await mockWriteReplay(file);
+    expect(written).toMatch(/^\{\n {2}"version": 4,\n/);
+    expect(written).toContain('\n  "account": {"balance":10000,"feePpm":1000},\n');
+    expect(written).toContain('\n    {"kind":"order","time":3600000,"id":2,"side":"buy","type":"limit","qty":10,"price":95},\n');
+    expect(written).toContain('\n    {"kind":"protect","time":14400000,"noTake":true},\n');
+    const back = await mockReadReplay(new TextEncoder().encode(written));
+    expect(back).toEqual(file);
+    expectSim(mockSimulateFile(back), v4.expect, "written again");
+  });
+
+  it("checks what each file version may hold, as Rust", async () => {
+    const v4 = fixture.files.find((c) => c.name.startsWith("a version 4 file: "))!.file as Record<string, unknown>;
+    const v2 = fixture.files.find((c) => c.name === fixture.marks.v2Case)!.file as Record<string, unknown>;
+    const refused = (f: Record<string, unknown>) => expect(mockReadReplay(bytes(f))).rejects;
+    const { account: _, ...noAccount } = v4;
+    await refused(noAccount).toThrow("a version 4 file needs an account");
+    await refused({ ...v2, account: { balance: 10_000, feePpm: 0 } }).toThrow("a version 2 file has no account; an account needs version 4");
+    await refused({ ...v2, commands: [{ kind: "cancel", time: v2.start, id: 1 }] }).toThrow(
+      "command 1: a version 2 file has only open, edit and close commands; cancel needs version 4",
+    );
+    await refused({ ...v4, account: { balance: -5, feePpm: 0 } }).toThrow("the account balance must be above 0, not -5");
+    await refused({ ...v4, account: { balance: 2 ** 53, feePpm: 0 } }).toThrow(`the account balance ${2 ** 53} is above 2^53 - 1`);
+    await refused({ ...v4, account: { balance: 10_000, feePpm: 200_000 } }).toThrow("the account fee 200000 ppm is above 100000 ppm (10 %)");
+    await refused({ ...v4, account: { balance: 10_000, feePpm: 0, fee: 1 } }).toThrow("not a replay file: unknown field `fee`");
+  });
+
+  it("refuses money outside ±(2^53 - 1) with the value named, as Rust", () => {
+    const m = 60_000;
+    const far = 2 ** 52 + 1;
+    // A short of 1 000 at 10, stop 20; the next candle opens at 2^52 + 1 and fills the stop there.
+    const candles = rows([
+      [m, 10, 10, 10, 10],
+      [2 * m, far, far, far, far],
+    ]);
+    const cmd: ReplayCommand = { kind: "order", time: 2 * m, id: 1, side: "sell", type: "market", qty: 1_000, stop: 20 };
+    const loss = -1_000n * (BigInt(far) - 10n);
+    expect(() => mockSimulate("1m", candles, 2 * m, 3 * m, [0, 0], { balance: 1_000_000, feePpm: 0 }, [cmd])).toThrow(
+      `the P&L of trade 1 (${loss}) is outside ±(2^53 - 1)`,
+    );
   });
 
   it("aggregates every fixture case like Rust", () => {
@@ -70,7 +156,7 @@ describe("mock replay (TEST-ONLY copy of sandchart_core::replay)", () => {
       for (const ch of v.charts) {
         expect(mockAggregate(mockRevealed(base, candles, ch.cut), base, v.tf as TimeframeCode), `${v.name} at ${ch.cut}`).toEqual(rows6(ch.candles));
       }
-      expectSim(mockSimulate(base, candles, v.start, v.cut, v.commands as ReplayCommand[]), v.expect as Sim, v.name);
+      expectSim(mockSimulate(base, candles, v.start, v.cut, [0, 0], mockLegacyAccount(0), v.commands as ReplayCommand[]), v.expect, v.name);
     }
   });
 
@@ -189,9 +275,51 @@ describe("mock replay session", () => {
     const opened = await b.replayOpen(new TextEncoder().encode(text));
     expect(opened).toEqual({ ...before, atEnd: true });
     expect(text).toContain(`\n  "base": "1h",\n  "start": ${before.cut - 3 * H},\n  "cut": ${before.cut},\n`);
-    await expect(b.replayOpen(new TextEncoder().encode(text.replace('"version": 2', '"version": 4')))).rejects.toMatchObject({
-      message: "replay file version 4 is not supported (this app reads versions 1 to 3)",
+    // A new session's fee is not the legacy account's: it needs version 4.
+    expect(text).toMatch(/^\{\n {2}"version": 4,\n {2}"instrument": .*\n {2}"account": \{"balance":1000000,"feePpm":1000\},\n/);
+    await expect(b.replayOpen(new TextEncoder().encode(text.replace('"version": 4', '"version": 5')))).rejects.toMatchObject({
+      message: "replay file version 5 is not supported (this app reads versions 1 to 4)",
     });
+  });
+
+  it("numbers orders, checks free funds and fixes the account after the first order, as the engine", async () => {
+    const { b, st } = await started();
+    expect(st.account).toEqual({ balance: 1_000_000, feePpm: 1_000 });
+    expect([st.free, st.position, st.orders, st.cancelled]).toEqual([1_000_000, null, [], []]);
+    const close = st.bars.close.at(-1)!;
+    const price = (ticks: number) => `${Math.floor(ticks / 100)}.${String(ticks % 100).padStart(2, "0")}`;
+    await expect(b.replaySetAccount({ balance: 0, feePpm: 0 })).rejects.toMatchObject({ message: "the account balance must be above 0, not 0" });
+    await expect(b.replaySetAccount({ balance: 1, feePpm: 100_001 })).rejects.toMatchObject({
+      message: "the account fee 100001 ppm is above 100000 ppm (10 %)",
+    });
+    // 1 000 units (10^8 quantity ticks) at the close with 0.1 %: 1 001 × the close in price ticks.
+    const big: ReplayCommand = { kind: "order", time: st.cut, id: 1, side: "buy", type: "market", qty: 100_000_000, stop: close - 1_000 };
+    await expect(b.replayCommand(big)).rejects.toMatchObject({
+      message: `not enough funds: the order needs ${price(1_001 * close)}, 10000.00 is free`,
+    });
+    // The id given is replaced by the next one.
+    await b.replayCommand({ ...big, id: 99, qty: 100_000 });
+    await b.replayCommand({ kind: "order", time: st.cut, id: 0, side: "buy", type: "limit", qty: 100_000, price: close - 500 });
+    const s = await b.replayState("1h", 0, 0);
+    expect(s.trades[0]).toMatchObject({ reason: "open", qty: 100_000, entryPrice: close, take: null, fills: [{ side: "buy", qty: 100_000, price: close }] });
+    expect(s.position).toMatchObject({ side: "long", qty: 100_000, avgEntry: close, stop: close - 1_000, take: null });
+    expect(s.orders).toEqual([{ id: 2, side: "buy", qty: 100_000, price: close - 500, stop: null, take: null, placed: st.cut }]);
+    await expect(b.replayCommand({ kind: "modify", time: st.cut, id: 2, qty: 10_000_000_000 })).rejects.toMatchObject({
+      message: /^not enough funds: the order needs \d+\.\d\d, \d+\.\d\d is free$/,
+    });
+    await expect(b.replaySetAccount({ balance: 1_000_000, feePpm: 0 })).rejects.toMatchObject({
+      message: "the balance and fee are fixed after the first order",
+    });
+  });
+
+  it("keeps a session set to the legacy account with legacy commands in version 2", async () => {
+    const { b, st } = await started();
+    await b.replaySetAccount({ balance: 1_000_000, feePpm: 0 });
+    expect((await b.replayState("1h", 0, 0)).account).toEqual({ balance: 1_000_000, feePpm: 0 });
+    const close = st.bars.close.at(-1)!;
+    await b.replayCommand({ kind: "open", time: st.cut, side: "long", stop: close - 1_000, take: close + 1_000 });
+    await b.replaySave();
+    expect(b.replayFile()!).toMatch(/^\{\n {2}"version": 2,\n {2}"instrument": [^\n]*\n {2}"base"/);
   });
 
   it("holds back live events of the replayed instrument", async () => {

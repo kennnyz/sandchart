@@ -15,6 +15,11 @@ const trade = (entryBar: number, reason: ReplayTrade["reason"] = "open"): Replay
   exitPrice: reason === "open" ? null : 90,
   reason,
   ambiguous: false,
+  qty: 1,
+  fills: [],
+  risk: 10,
+  pnl: reason === "open" ? 1 : -10,
+  fees: 0,
   r: reason === "open" ? 0.1 : -1,
 });
 const marks = (trades: ReplayTrade[], time: number): ReplayMarks => ({ trades, time, close: 101, cut: time + 1000, label: "Replay" });

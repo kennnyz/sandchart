@@ -7,6 +7,8 @@ import { measureFromInitialStop } from "./drawings/tools/position";
 import { MONO_FAMILY, type ChartTheme } from "./theme";
 
 type Position = Extract<DrawingBody, { kind: "position" }>;
+/** A trade with a take: the legacy bracket the overlay draws and drags. */
+type Bracket = ReplayTrade & { take: number };
 
 /** What the chart paints of a replay: its trades and where the revealed bars end. */
 export interface ReplayMarks {
@@ -109,13 +111,14 @@ export class ReplayLayer {
     else d[d.level] = clampLevel(t.side, d.level, m.close, d[d.level]);
   }
 
-  /** The trade still open, if any. */
-  private open(): ReplayTrade | null {
-    return this.marks?.trades.find((t) => t.reason === "open") ?? null;
+  /** The trade still open, if any, while it has a take (a position without one is not drawn as a bracket). */
+  private open(): Bracket | null {
+    const t = this.marks?.trades.find((t) => t.reason === "open");
+    return t && t.take !== null ? (t as Bracket) : null;
   }
 
   /** The open trade drawn as a position from its entry to a few bars past the cut. */
-  private body(t: ReplayTrade, c: Coords): Position {
+  private body(t: Bracket, c: Coords): Position {
     const d = this.drag;
     return {
       kind: "position",
@@ -220,7 +223,7 @@ export class ReplayLayer {
     if (open) this.paintOpen(ctx, open, c, dpr, th, !m.readOnly);
     // Left open at real time: its zone and R as it stood there, without handles to drag.
     const unfinished = m.trades.find((t) => t.reason === "unfinished");
-    if (unfinished) this.paintOpen(ctx, unfinished, c, dpr, th, false);
+    if (unfinished && unfinished.take !== null) this.paintOpen(ctx, unfinished as Bracket, c, dpr, th, false);
     ctx.restore();
   }
 
@@ -277,7 +280,7 @@ export class ReplayLayer {
     return true;
   }
 
-  private paintOpen(ctx: CanvasRenderingContext2D, t: ReplayTrade, c: Coords, dpr: number, th: ChartTheme, handles = true): void {
+  private paintOpen(ctx: CanvasRenderingContext2D, t: Bracket, c: Coords, dpr: number, th: ChartTheme, handles = true): void {
     const tool = toolFor("position");
     if (!tool) return;
     const body = this.body(t, c);

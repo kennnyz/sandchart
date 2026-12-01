@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMockBackend } from "../backend/mock";
-import type { CandleColumns, LiveEvent, ReplayCommand, ReplayState, TimeframeCode } from "../backend/types";
+import type { CandleColumns, LiveEvent, ReplayCommand, ReplayState, ReplayTrade, TimeframeCode } from "../backend/types";
 import { TIMEFRAME_CODES } from "../backend/types";
 import {
   AGENT_SESSIONS_EVERY_MS,
@@ -19,6 +19,8 @@ import {
 } from "./replay";
 
 const H = 3_600_000;
+/** The open trade of a legacy `open`: it always has a take. */
+const withTake = (t: ReplayTrade) => ({ ...t, take: t.take! });
 
 const id = { source: "mock", symbol: "BTCUSDT" };
 
@@ -247,7 +249,7 @@ describe("replay controller", () => {
     const { c } = await started();
     const close = c.view!.close;
     await c.buy();
-    const t = c.view!.open!;
+    const t = withTake(c.view!.open!);
     expect(t).toMatchObject({ side: "long", entryPrice: close, reason: "open", ...defaultLevels("long", close) });
     expect(t.take - close).toBe(2 * (close - t.stop));
     await c.sell();
@@ -270,7 +272,7 @@ describe("replay controller", () => {
       return send(cmd);
     });
     await c.sell();
-    const t = c.view!.open!;
+    const t = withTake(c.view!.open!);
     const close = c.view!.close;
     await c.edit(t.stop, t.take); // nothing changed: nothing sent
     await c.edit(close - 1, t.take); // a short's stop below the close: refused here
@@ -294,7 +296,7 @@ describe("replay controller", () => {
     vi.useFakeTimers();
     const { c, backend } = await started();
     await c.buy();
-    const t = c.view!.open!;
+    const t = withTake(c.view!.open!);
     const sent = vi.spyOn(backend, "replayCommand");
     c.play();
     await Promise.all([c.closeTrade(), c.edit(t.stop - 10, t.take)]);
@@ -310,7 +312,7 @@ describe("replay controller", () => {
     const t0 = c.view!.open!;
     // Far levels first, so the next bar reaches neither.
     await c.edit(Math.round(t0.entryPrice / 2), t0.entryPrice * 2);
-    const t = c.view!.open!;
+    const t = withTake(c.view!.open!);
     const now = c.view!.close;
     const next = page.close[page.time.length - 99]!;
     // Valid at this close, not at the next one: the level the next close crosses.
@@ -343,7 +345,8 @@ describe("replay controller", () => {
     await c.save();
     const before = c.view!;
     const text = backend.replayFile()!;
-    expect(text).toContain('"version": 2');
+    // A new session's account (0.1 % fee) is not the legacy one, so it is saved as version 4.
+    expect(text).toContain('"version": 4');
 
     await c.exit();
     expect(c.phase).toBe("off");

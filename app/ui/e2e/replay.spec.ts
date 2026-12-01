@@ -139,9 +139,10 @@ test("replay_start_step_play_trade_save_open_exit", async ({ page }) => {
   await expect.poll(async () => (await debug(page)).replayHandles!.stop.y).toBeGreaterThan(handles.stop.y + 40);
   expect((await debug(page)).replayHandles!.take.y).toBeCloseTo(handles.take.y, 0);
 
-  // Step until the take is reached: +2R, measured against the stop at entry.
+  // Step until the take is reached: 2R measured against the stop at entry, less the 0.1 % fee
+  // a new session pays on both fills.
   await stepUntil(page, async () => (await stat(page, "trades").textContent()) === "1");
-  await expect(stat(page, "total-r")).toHaveText("+2.0R");
+  await expect(stat(page, "total-r")).toHaveText("+1.9R");
   await expect(stat(page, "total-r")).toHaveClass(/up/);
   await expect(stat(page, "win-rate")).toHaveText("100%");
   await expect(stat(page, "profit-factor")).toHaveText("—");
@@ -189,7 +190,7 @@ test("replay_start_step_play_trade_save_open_exit", async ({ page }) => {
   await page.getByTestId("replay-file").setInputFiles({
     name: "bad.replay",
     mimeType: "application/json",
-    buffer: Buffer.from(text.replace('"version": 2', '"version": 9')),
+    buffer: Buffer.from(text.replace('"version": 4', '"version": 9')),
   });
   // A broken file says so in plain words, the engine's in the tooltip, and closes with ×.
   const refused = page.getByTestId("replay-file-error");
