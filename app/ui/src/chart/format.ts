@@ -13,6 +13,21 @@ export function formatPrice(ticks: number, scale: number): string {
   return (negative ? "-" : "") + grouped + (scale > 0 ? "." + frac : "");
 }
 
+/**
+ * A typed decimal ("76 306.9", "0,013") as whole ticks of `scale`; null unless it is a
+ * non-negative number with at most `scale` decimals that fits a safe integer. No float on the way.
+ */
+export function parseTicks(text: string, scale: number): number | null {
+  const m = /^(\d*)(?:[.,](\d*))?$/.exec(text.replace(/[\s\u2009\u202f]/g, ""));
+  if (!m) return null;
+  const int = m[1]!;
+  const frac = m[2] ?? "";
+  if (int === "" && frac === "") return null;
+  if (frac.length > scale || (m[2] !== undefined && frac === "")) return null;
+  const n = BigInt(int + frac.padEnd(scale, "0") || "0");
+  return n <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(n) : null;
+}
+
 const DAILY_AND_UP: ReadonlySet<string> = new Set(["1d", "3d", "1w", "1M"]);
 
 /** Axis label for a bar at `ms` (UTC); coarser units appear when they change from `prevMs`. */

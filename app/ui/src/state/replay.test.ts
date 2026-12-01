@@ -8,6 +8,7 @@ import {
   watchKeyAction,
   clampLevel,
   defaultLevels,
+  defaultQty,
   RESULTS_COLLAPSED_KEY,
   ReplayController,
   replayFileProblem,
@@ -881,6 +882,124 @@ describe("replay levels", () => {
     expect(clampLevel("short", "stop", 100, 50)).toBe(101);
     expect(clampLevel("short", "take", 100, 150)).toBe(99);
     expect(clampLevel("long", "stop", 100, 80)).toBe(80);
+  });
+});
+
+describe("default order size", () => {
+  it("risks about 1 % of the balance to the stop, rounded down", () => {
+    // 10 000.00 USDT, entry 77 000.00, stop 76 000.00, 5 quantity decimals: 0.1 BTC risks 100.00.
+    expect(defaultQty(1_000_000, 7_700_000, 7_600_000, 5)).toBe(10_000);
+    // A short mirrors it.
+    expect(defaultQty(1_000_000, 7_700_000, 7_800_000, 5)).toBe(10_000);
+    // 1 % of 10 000.00 over a 1 500.00 distance: 0.0666... BTC, down to whole ticks.
+    expect(defaultQty(1_000_000, 10_000_000, 9_850_000, 5)).toBe(6_666);
+  });
+
+  it("is at least one tick, also with the stop at the entry", () => {
+    expect(defaultQty(100, 7_700_000, 7_600_000, 0)).toBe(1);
+    expect(defaultQty(1_000_000, 7_700_000, 7_700_000, 5)).toBe(1);
+  });
+});
+
+describe("replay orders", () => {
+  async function recording() {
+    const s = await started();
+    const sent: ReplayCommand[] = [];
+    const send = s.backend.replayCommand.bind(s.backend);
+    vi.spyOn(s.backend, "replayCommand").mockImplementation((cmd) => {
+      sent.push(structuredClone(cmd));
+      return send(cmd);
+    });
+    return { ...s, sent };
+  }
+
+  it("sends a market order with its stop and take and shows the position", async () => {
+    const { c, sent, startTime } = await recording();
+    const close = c.view!.close;
+    await c.placeOrder({ side: "buy", type: "market", qty: 3, stop: close - 500, take: close + 1_000 });
+    expect(c.error).toBeNull();
+    expect(sent).toEqual([{ kind: "order", time: startTime + H, id: 0, side: "buy", type: "market", qty: 3, stop: close - 500, take: close + 1_000 }]);
+    expect(c.view!.position).toMatchObject({ side: "long", qty: 3, avgEntry: close, stop: close - 500, take: close + 1_000 });
+  });
+
+  it("sends a limit with its price, then cancels and modifies pending orders by id", async () => {
+    const { c, sent, startTime } = await recording();
+    const close = c.view!.close;
+    await c.placeOrder({ side: "buy", type: "limit", qty: 2, price: close - 3_000, stop: close - 4_000 });
+    await c.placeOrder({ side: "buy", type: "limit", qty: 2, price: close - 3_500, stop: close - 4_000 });
+    expect(c.error).toBeNull();
+    expect(sent[0]).toEqual({ kind: "order", time: startTime + H, id: 0, side: "buy", type: "limit", qty: 2, price: close - 3_000, stop: close - 4_000 });
+    const [a, b] = c.view!.orders;
+    expect(a).toMatchObject({ side: "buy", qty: 2, price: close - 3_000 });
+    await c.cancelOrder(a!.id);
+    await c.modifyOrder(b!.id, { price: close - 3_200, qty: 1 });
+    expect(sent.slice(2)).toEqual([
+      { kind: "cancel", time: startTime + H, id: a!.id },
+      { kind: "modify", time: startTime + H, id: b!.id, price: close - 3_200, qty: 1 },
+    ]);
+    expect(c.view!.orders).toEqual([expect.objectContaining({ id: b!.id, price: close - 3_200, qty: 1 })]);
+  });
+
+  it("protects the position: moves the stop, removes the take", async () => {
+    const { c, sent, startTime } = await recording();
+    const close = c.view!.close;
+    await c.placeOrder({ side: "buy", type: "market", qty: 1, stop: close - 3_000, take: close + 3_000 });
+    await c.protect({ stop: close - 2_000 });
+    await c.protect({ take: null });
+    expect(c.error).toBeNull();
+    expect(sent.slice(1)).toEqual([
+      { kind: "protect", time: startTime + H, stop: close - 2_000 },
+      { kind: "protect", time: startTime + H, noTake: true },
+    ]);
+  });
+
+  it("shows an engine refusal as the bar's message", async () => {
+    const { c } = await recording();
+    const close = c.view!.close;
+    await c.placeOrder({ side: "buy", type: "market", qty: 1e12, stop: close - 500 });
+    expect(c.error).toMatch(/^not enough funds: the order needs/);
+    expect(c.view!.position).toBeNull();
+  });
+
+  it("sets the account until the first order, then says it is fixed", async () => {
+    const { c, backend } = await started();
+    const set = vi.spyOn(backend, "replaySetAccount");
+    expect(c.accountLocked).toBe(false);
+    await c.setAccount({ balance: 5_000_000, feePpm: 500 });
+    expect(set).toHaveBeenCalledWith({ balance: 5_000_000, feePpm: 500 });
+    expect(c.view!.account).toEqual({ balance: 5_000_000, feePpm: 500 });
+    const close = c.view!.close;
+    await c.placeOrder({ side: "buy", type: "limit", qty: 1, price: close - 3_000, stop: close - 4_000 });
+    expect(c.accountLocked).toBe(true);
+    await c.cancelOrder(c.view!.orders[0]!.id);
+    // Cancelled by the user, so nothing of it is left in the state: still fixed.
+    expect(c.accountLocked).toBe(true);
+    await c.setAccount({ balance: 1_000_000, feePpm: 0 });
+    expect(c.error).toBe("the balance and fee are fixed after the first order");
+  });
+
+  it("applies an account set while picking once the replay starts", async () => {
+    const { c, backend, page } = await setup();
+    const set = vi.spyOn(backend, "replaySetAccount");
+    c.pick();
+    c.setStartAccount({ balance: 250_000, feePpm: 0 }, 2);
+    expect(c.startAccount).toEqual({ balance: 250_000, feePpm: 0 });
+    await c.start(id, "1h", page.time.at(-100)!);
+    expect(set).toHaveBeenCalledWith({ balance: 250_000, feePpm: 0 });
+    expect(c.view!.account).toEqual({ balance: 250_000, feePpm: 0 });
+  });
+
+  it("opens the ticket for a side, prefilled with a limit price, and closes it", async () => {
+    const { c } = await started();
+    c.openTicket("buy");
+    expect(c.ticket).toEqual({ side: "buy", price: null, n: 1 });
+    c.openTicket("sell", 12_345);
+    expect(c.ticket).toEqual({ side: "sell", price: 12_345, n: 2 });
+    c.closeTicket();
+    expect(c.ticket).toBeNull();
+    c.openTicket("buy");
+    await c.exit();
+    expect(c.ticket).toBeNull();
   });
 });
 

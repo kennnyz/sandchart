@@ -16,7 +16,7 @@ import type { DrawingPatch } from "../chart/drawings/state";
 import type { AlertStore } from "../state/alerts";
 import type { DrawingStore } from "../state/drawings";
 import type { IndicatorStore } from "../state/indicators";
-import { MAX_REPLAY_FILE_MIB, REPLAY_KEYS, type ReplayController, type ReplayStore } from "../state/replay";
+import { MAX_REPLAY_FILE_MIB, type ReplayController, type ReplayStore } from "../state/replay";
 import { Banner } from "./Banner";
 import { DrawingStyle, type LineAlert } from "./DrawingStyle";
 import { IndicatorLegend } from "./IndicatorLegend";
@@ -598,10 +598,8 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
       setChartMenu(null);
       run();
     };
-    // A replay's prices are from the past: no alert there, a paper trade at the current close instead.
-    const entries = priceMenuEntries(
-      rp.phase !== "off" ? { finished: rp.finished, hasOpen: rp.view?.open != null, readOnly: rp.readOnly } : null,
-    );
+    // A replay's prices are from the past: no alert there, a buy or sell limit at the price instead.
+    const entries = priceMenuEntries(rp.phase !== "off" ? { finished: rp.finished, readOnly: rp.readOnly } : null);
     chartItems = entries.map((e): MenuItem => {
       const off = { disabled: e.disabled, title: e.realTime ? t("replay.realTime.title") : undefined };
       switch (e.id) {
@@ -622,9 +620,9 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
             onSelect: pick(() => drawings.state.addLevel(at)),
           };
         case "buy":
-          return { id: "buy", label: t("replay.buy"), icon: ChevronsUp, shortcut: REPLAY_KEYS.buy, ...off, onSelect: pick(() => void rp.buy()) };
+          return { id: "buy", label: t("priceMenu.buyLimit", { price }), icon: ChevronsUp, ...off, onSelect: pick(() => rp.openTicket("buy", at)) };
         case "sell":
-          return { id: "sell", label: t("replay.sell"), icon: ChevronsDown, shortcut: REPLAY_KEYS.sell, ...off, onSelect: pick(() => void rp.sell()) };
+          return { id: "sell", label: t("priceMenu.sellLimit", { price }), icon: ChevronsDown, ...off, onSelect: pick(() => rp.openTicket("sell", at)) };
       }
     });
   }
@@ -857,7 +855,7 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
       </div>
       {replayView && rp.noteLine && <NoteLine note={rp.noteLine} />}
       {replayView && <PastStrip replay={rp} />}
-      {rp.phase !== "off" && <ReplayBar replay={rp} range={range} onDate={pickByDate} />}
+      {rp.phase !== "off" && <ReplayBar replay={rp} range={range} onDate={pickByDate} instrument={state?.instrument ?? null} />}
       {replayView && <ReplayStats replay={rp} onNote={showNote} />}
     </>
   );

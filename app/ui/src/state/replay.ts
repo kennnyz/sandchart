@@ -2,6 +2,7 @@ import { typing, type KeyLike } from "../chart/drawings/keys";
 export { clampLevel } from "../chart/replay";
 import {
   toProblem,
+  type Account,
   type AgentSession,
   type AgentSessionEvent,
   type Backend,
@@ -9,6 +10,11 @@ import {
   type MarkNote,
   type MarksView,
   type CandleColumns,
+  type OrderSide,
+  type OrderType,
+  type ReplayCancelled,
+  type ReplayPendingOrder,
+  type ReplayPosition,
   type Instrument,
   type InstrumentId,
   type ReplayCommand,
@@ -59,6 +65,11 @@ export type AgentStatus = { kind: "ended" } | { kind: "stale" } | { kind: "faile
 export const TRADE_STOP = 0.015;
 /** ...for this many times the risk (ADR 0005). */
 export const TRADE_RR = 2;
+/** The engine's account of a new session: 10 000 in quote and a 0.1 % fee (`default_account`). */
+export const DEFAULT_BALANCE_QUOTE = 10_000;
+export const DEFAULT_FEE_PPM = 1_000;
+/** The default order size risks this share of the balance to the stop. */
+export const ORDER_RISK = 0.01;
 /** The engine refuses bigger `.replay` files; checked here too, before the file is read. */
 export const MAX_REPLAY_FILE_MIB = 32;
 const MAX_TICKS = Number.MAX_SAFE_INTEGER;
@@ -88,6 +99,7 @@ type ReplayBackend = Pick<
   | "replayStep"
   | "replaySetBase"
   | "replayCommand"
+  | "replaySetAccount"
   | "replayState"
   | "replaySave"
   | "replayOpen"
@@ -144,6 +156,33 @@ export interface ReplayView {
   stats: ReplayStats;
   /** The trade still open, if any (its `r` is marked to the close). */
   open: ReplayTrade | null;
+  /** The session's balance and fee; fixed once the first order is given. */
+  account: Account;
+  /** The open position at the cut, null when flat. */
+  position: ReplayPosition | null;
+  /** Pending limit orders. */
+  orders: ReplayPendingOrder[];
+  /** Orders the session cancelled by itself. */
+  cancelled: ReplayCancelled[];
+  /** Free funds for an order that opens or adds, in quote price ticks. */
+  free: number;
+}
+
+/** A new order as the ticket gives it; prices and money in ticks. `stop` / `take` only while flat. */
+export interface NewOrder {
+  side: OrderSide;
+  type: OrderType;
+  qty: number;
+  price?: number;
+  stop?: number;
+  take?: number;
+}
+
+/** The order ticket is open for `side`, a limit at `price` when the chart's menu opened it; `n` counts the openings. */
+export interface TicketRequest {
+  side: OrderSide;
+  price: number | null;
+  n: number;
 }
 
 /** Why a `.replay` file was refused, for the message: the engine's own words go in its tooltip. */
@@ -209,6 +248,17 @@ export function defaultLevels(side: Side, close: number): { stop: number; take: 
   const dir = side === "long" ? 1 : -1;
   const clamp = (p: number) => Math.min(MAX_TICKS, Math.max(-MAX_TICKS, p));
   return { stop: clamp(close - dir * risk), take: clamp(close + dir * TRADE_RR * risk) };
+}
+
+/**
+ * Quantity whose risk to `stop` is about ORDER_RISK of the balance, rounded down, at least one
+ * tick. The balance, entry and stop are all in quote price ticks, so the price scale cancels out.
+ */
+export function defaultQty(balance: number, entry: number, stop: number, qtyScale: number): number {
+  const distance = BigInt(Math.abs(entry - stop));
+  if (distance === 0n || balance <= 0) return 1;
+  const q = (BigInt(balance) * 10n ** BigInt(qtyScale)) / (BigInt(Math.round(1 / ORDER_RISK)) * distance);
+  return q < 1n ? 1 : Number(q < BigInt(MAX_TICKS) ? q : BigInt(MAX_TICKS));
 }
 
 /** As the engine checks an open or an edit: long stop < close < take, short take < close < stop. */
@@ -300,6 +350,14 @@ export class ReplayController {
   private marksWanted: string | null = null;
   /** A refusal of the watch mode itself, until the next agent event or Disconnect. */
   notice: FollowNotice | null = null;
+  /** The open order ticket; null when closed. */
+  ticket: TicketRequest | null = null;
+  private tickets = 0;
+  /** The account picked before the start (ticks at `startScale`); sent once the session exists. */
+  startAccount: Account | null = null;
+  private startScale = 0;
+  /** An order was given in this session (a cancelled one leaves no trace in the state). */
+  private ordered = false;
   /** Counts `agentSessions` reads: only the newest one is kept. */
   private agentRead = 0;
   /** Reads the agent sessions again while picking (`pollAgentSessions`). */
@@ -738,9 +796,25 @@ export class ReplayController {
           await this.backend.replayExit();
           return;
         }
+        const want = this.startAccount && rescale(this.startAccount, this.startScale, st.instrument.priceScale);
+        // A refused account leaves the session on the engine's default, with the message.
+        let refused: string | null = null;
+        if (want) {
+          try {
+            await this.backend.replaySetAccount(want);
+            st = { ...st, account: want };
+          } catch (e) {
+            refused = toProblem(e).message;
+          }
+        }
         this.cursor = 0;
         this.phase = "on";
+        this.ordered = false;
         this.show(st);
+        if (refused !== null) {
+          this.error = refused;
+          this.changed();
+        }
       } finally {
         this.starting = false;
       }
@@ -1023,6 +1097,23 @@ export class ReplayController {
     if (hidden) this.pause();
   }
 
+  /** Opens the order ticket for `side` (Buy, Sell, ⇧B, ⇧S), or as a limit at `price` (the chart's menu). */
+  openTicket(side: OrderSide, price: number | null = null): void {
+    if (this.phase !== "on" || !this.view || this.finished || this.readOnly) return;
+    this.ticket = { side, price, n: ++this.tickets };
+    this.changed();
+  }
+
+  closeTicket(): void {
+    if (this.ticket === null) return;
+    this.ticket = null;
+    this.changed();
+  }
+
+  /**
+   * Opens a position at the close with the ticket's defaults (default size and levels), only while
+   * flat: the one-step path to a trade.
+   */
   buy(): Promise<void> {
     return this.openTrade("long");
   }
@@ -1031,10 +1122,81 @@ export class ReplayController {
     return this.openTrade("short");
   }
 
-  /** Closes the open trade at the close of the current bar. */
+  /** Gives an order at the current bar; the engine numbers it, checks it and says why it refuses. */
+  placeOrder(o: NewOrder): Promise<void> {
+    if (!this.trading()) return Promise.resolve();
+    return this.command(() => {
+      const cmd: ReplayCommand = { kind: "order", time: this.view!.cut, id: 0, side: o.side, type: o.type, qty: o.qty };
+      if (o.price !== undefined) cmd.price = o.price;
+      if (o.stop !== undefined) cmd.stop = o.stop;
+      if (o.take !== undefined) cmd.take = o.take;
+      return cmd;
+    });
+  }
+
+  /** Cancels pending order `id`. */
+  cancelOrder(id: number): Promise<void> {
+    if (!this.trading()) return Promise.resolve();
+    return this.command(() => ({ kind: "cancel", time: this.view!.cut, id }));
+  }
+
+  /** Moves pending limit `id` and/or changes its quantity. */
+  modifyOrder(id: number, change: { price?: number; qty?: number }): Promise<void> {
+    if (!this.trading()) return Promise.resolve();
+    return this.command(() => {
+      const cmd: ReplayCommand = { kind: "modify", time: this.view!.cut, id };
+      if (change.price !== undefined) cmd.price = change.price;
+      if (change.qty !== undefined) cmd.qty = change.qty;
+      return cmd;
+    });
+  }
+
+  /** Moves the position's stop and/or take; a take of null removes it. In force from the next bar. */
+  protect(change: { stop?: number; take?: number | null }): Promise<void> {
+    if (!this.trading()) return Promise.resolve();
+    return this.command(() => {
+      const cmd: ReplayCommand = { kind: "protect", time: this.view!.cut };
+      if (change.stop !== undefined) cmd.stop = change.stop;
+      if (change.take === null) cmd.noTake = true;
+      else if (change.take !== undefined) cmd.take = change.take;
+      return cmd;
+    });
+  }
+
+  /** The balance and fee can no longer change: an order was given, or the session cannot trade here. */
+  get accountLocked(): boolean {
+    const v = this.view;
+    if (this.phase !== "on" || !v) return false;
+    if (this.readOnly || this.finished || this.ordered) return true;
+    return v.trades.length > 0 || v.position !== null || v.orders.length > 0 || v.cancelled.length > 0;
+  }
+
+  /** Sets the session's balance (quote price ticks) and fee (ppm); the engine refuses it after the first order. */
+  setAccount(a: Account): Promise<void> {
+    if (this.phase !== "on" || this.readOnly) return Promise.resolve();
+    return this.run(async () => {
+      if (this.phase !== "on" || !this.view || this.readOnly) return;
+      await this.backend.replaySetAccount(a);
+      await this.sync();
+    });
+  }
+
+  /** The account a replay started from picking gets, in ticks of `priceScale` (the chart's instrument). */
+  setStartAccount(a: Account, priceScale: number): void {
+    if (this.phase !== "picking") return;
+    this.startAccount = a;
+    this.startScale = priceScale;
+    this.changed();
+  }
+
+  /** Closes the whole position at the close of the current bar. */
   closeTrade(): Promise<void> {
-    if (!this.view?.open || this.finished || this.readOnly) return Promise.resolve();
-    return this.command(() => (this.view!.open ? { kind: "close", time: this.view!.cut } : null));
+    if (!this.view?.position || this.finished || this.readOnly) return Promise.resolve();
+    return this.command(() => (this.view!.position ? { kind: "close", time: this.view!.cut } : null));
+  }
+
+  private trading(): boolean {
+    return this.phase === "on" && this.view !== null && !this.finished && !this.readOnly;
   }
 
   /**
@@ -1080,6 +1242,8 @@ export class ReplayController {
       }
       this.cursor = 0;
       this.phase = "on";
+      this.ordered = false;
+      this.ticket = null;
       this.following = null;
       this.agentStatus = null;
       // Another session: none of the old marks may show, not even until the new ones are read.
@@ -1147,6 +1311,8 @@ export class ReplayController {
     this.resultsTab = null;
     this.focusedNote = null;
     this.notice = null;
+    this.ticket = null;
+    this.ordered = false;
     this.status = null;
     this.review = null;
     this.restoreSpeed = undefined;
@@ -1186,12 +1352,14 @@ export class ReplayController {
 
   private openTrade(side: Side): Promise<void> {
     const v = this.view;
-    if (this.phase !== "on" || !v || v.open || this.finished || this.readOnly) return Promise.resolve();
+    if (!this.trading() || v!.position) return Promise.resolve();
     return this.command(() => {
       // A second click while the first trade was on its way opens nothing.
-      if (this.view!.open) return null;
-      const { stop, take } = defaultLevels(side, this.view!.close);
-      return { kind: "open", time: this.view!.cut, side, stop, take };
+      const now = this.view!;
+      if (now.position) return null;
+      const { stop, take } = defaultLevels(side, now.close);
+      const qty = defaultQty(now.stats.balance, now.close, stop, now.instrument.qtyScale);
+      return { kind: "order", time: now.cut, id: 0, side: side === "long" ? "buy" : "sell", type: "market", qty, stop, take };
     });
   }
 
@@ -1203,6 +1371,7 @@ export class ReplayController {
       const cmd = make();
       if (!cmd) return;
       await this.backend.replayCommand(cmd);
+      if (cmd.kind === "order") this.ordered = true;
       await this.sync();
     });
   }
@@ -1261,6 +1430,11 @@ export class ReplayController {
       trades,
       stats: st.stats,
       open,
+      account: st.account,
+      position: st.position,
+      orders: st.orders,
+      cancelled: st.cancelled,
+      free: st.free,
     };
     if (st.atEnd) this.pause();
     this.changed();
@@ -1336,4 +1510,11 @@ export function replayStore(backend: ReplayBackend): ReplayStore {
     },
     version: () => version,
   };
+}
+
+/** `a` in ticks of price scale `to` (it was made at `from`). */
+function rescale(a: Account, from: number, to: number): Account {
+  if (from === to) return a;
+  const b = to > from ? BigInt(a.balance) * 10n ** BigInt(to - from) : BigInt(a.balance) / 10n ** BigInt(from - to);
+  return { balance: Number(b), feePpm: a.feePpm };
 }

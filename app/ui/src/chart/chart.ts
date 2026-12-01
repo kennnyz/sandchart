@@ -1290,6 +1290,14 @@ export class Chart {
     if (alert) {
       e.preventDefault();
       this.alertMenuCb?.({ id: alert, x: p.x, y: p.y });
+      return;
+    }
+    // In a replay a right click on a price opens the "+" menu there (a buy or sell limit at it).
+    if (this.replayOn && this.priceMenuCb && this.instrument) {
+      const price = this.priceAt(p.y);
+      if (price === null) return;
+      e.preventDefault();
+      this.priceMenuCb({ instrument: this.instrument, price, x: p.x, y: p.y });
     }
   };
 

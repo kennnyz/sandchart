@@ -6,6 +6,7 @@ import { formatCrosshairTime, formatPrice } from "../chart/format";
 import { formatR } from "../chart/replay";
 import { t, useLanguage, type Language } from "../i18n";
 import type { ReplayController } from "../state/replay";
+import { AccountFields } from "./OrderTicket";
 
 const DASH = "—";
 /** Notes the list mounts at first, the newest; each "older" row at the top adds as many again. */
@@ -301,6 +302,13 @@ export function ReplayStats({ replay: r, onNote }: { replay: ReplayController; o
             tone={open ? signClass(open.r) : undefined}
           />
         </div>
+        <AccountFields
+          account={view.account}
+          priceScale={view.instrument.priceScale}
+          quote={view.instrument.quote}
+          locked={r.accountLocked}
+          onChange={(a) => void r.setAccount(a)}
+        />
       </div>
       {!collapsed && tab === "notes" && <NotesList notes={notes} onNote={onNote} focus={r.focusedNote} lang={lang} />}
       {!collapsed && tab === "trades" && (

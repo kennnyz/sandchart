@@ -21,11 +21,13 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ChangeEvent, type MouseEvent } from "react";
-import { TIMEFRAME_CODES } from "../backend/types";
+import { TIMEFRAME_CODES, type Instrument } from "../backend/types";
 import { formatCrosshairTime, parseUtcDateTime } from "../chart/format";
 import { getLanguage, t } from "../i18n";
 import {
   baseChoices,
+  DEFAULT_BALANCE_QUOTE,
+  DEFAULT_FEE_PPM,
   FOLLOW_SPEEDS,
   MAX_REPLAY_FILE_MIB,
   REPLAY_KEYS,
@@ -36,6 +38,7 @@ import {
   type ReplayController,
 } from "../state/replay";
 import { Menu, type MenuItem } from "./Menu";
+import { AccountFields, OrderTicket } from "./OrderTicket";
 import { fillTime } from "./ReplayStats";
 import { tfLabel } from "./TimeframePicker";
 
@@ -45,6 +48,8 @@ export interface ReplayBarProps {
   range: [number, number] | null;
   /** A start date was picked (UTC midnight of the day). */
   onDate: (time: number) => void;
+  /** The chart's pair: the account of a replay started from it is typed in its quote. */
+  instrument: Instrument | null;
 }
 
 const KEYS = REPLAY_KEYS;
@@ -88,7 +93,7 @@ const followSpeedLabel = (s: FollowSpeed) => (s === null ? t("agent.live") : `${
  * real time, Buy, Sell, Close trade, Save, Open and Exit. It also owns the replay keys and
  * stops Play when the window is hidden.
  */
-export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
+export function ReplayBar({ replay: r, range, onDate, instrument }: ReplayBarProps) {
   const fileRef = useRef<HTMLInputElement>(null);
   const dateRef = useRef<HTMLInputElement>(null);
   /** The open dropdown, under the button it belongs to (window px). */
@@ -119,8 +124,8 @@ export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
       e.preventDefault();
       if (action === "step") void r.step(e.repeat);
       else if (action === "play") r.togglePlay();
-      else if (action === "buy") void r.buy();
-      else if (action === "sell") void r.sell();
+      else if (action === "buy") r.openTicket("buy");
+      else if (action === "sell") r.openTicket("sell");
       else if (action === "close") void r.closeTrade();
       else r.cancelPick();
     };
@@ -351,6 +356,18 @@ export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
               {dateError}
             </span>
           )}
+          {instrument && (
+            <>
+              <div className="divider" />
+              <AccountFields
+                account={r.startAccount ?? { balance: DEFAULT_BALANCE_QUOTE * 10 ** instrument.priceScale, feePpm: DEFAULT_FEE_PPM }}
+                priceScale={instrument.priceScale}
+                quote={instrument.quote}
+                locked={false}
+                onChange={(a) => r.setStartAccount(a, instrument.priceScale)}
+              />
+            </>
+          )}
           <div className="divider" />
           {openButton}
           {watchButton}
@@ -372,13 +389,12 @@ export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
   const v = r.view;
   const finished = r.finished;
   const atEnd = v?.atEnd ?? true;
-  const hasOpen = v?.open != null;
+  const hasOpen = v?.position != null;
   // Steps and commands are refused once the backtest ended at real time; the tooltip says why.
   const stepTitle = (name: string, key: string) =>
     finished ? t("replay.realTime.title") : atEnd ? t("replay.endTitle") : titled(name, key);
   const tradeTitle = (name: string, key: string, off: string | null) =>
     finished ? t("replay.realTime.title") : (off ?? titled(name, key));
-  const openOff = hasOpen ? t("replay.oneTrade") : null;
 
   const pickBar = (date: boolean) => {
     closeMenu();
@@ -712,26 +728,33 @@ export function ReplayBar({ replay: r, range, onDate }: ReplayBarProps) {
           {v ? fillTime(v.cut) : ""}
         </span>
         <div className="divider" />
-        <button
-          className="text-button with-icon"
-          data-testid="replay-buy"
-          title={tradeTitle(t("replay.buy"), KEYS.buy, openOff)}
-          disabled={hasOpen || finished}
-          onClick={() => void r.buy()}
-        >
-          <ChevronsUp size={14} />
-          <span className="replay-label">{t("replay.buy")}</span>
-        </button>
-        <button
-          className="text-button with-icon"
-          data-testid="replay-sell"
-          title={tradeTitle(t("replay.sell"), KEYS.sell, openOff)}
-          disabled={hasOpen || finished}
-          onClick={() => void r.sell()}
-        >
-          <ChevronsDown size={14} />
-          <span className="replay-label">{t("replay.sell")}</span>
-        </button>
+        <div className="replay-anchor replay-trade-buttons">
+          <button
+            className="text-button with-icon"
+            data-testid="replay-buy"
+            aria-haspopup="dialog"
+            aria-expanded={r.ticket?.side === "buy"}
+            title={tradeTitle(t("replay.buy"), KEYS.buy, null)}
+            disabled={finished}
+            onClick={() => r.openTicket("buy")}
+          >
+            <ChevronsUp size={14} />
+            <span className="replay-label">{t("replay.buy")}</span>
+          </button>
+          <button
+            className="text-button with-icon"
+            data-testid="replay-sell"
+            aria-haspopup="dialog"
+            aria-expanded={r.ticket?.side === "sell"}
+            title={tradeTitle(t("replay.sell"), KEYS.sell, null)}
+            disabled={finished}
+            onClick={() => r.openTicket("sell")}
+          >
+            <ChevronsDown size={14} />
+            <span className="replay-label">{t("replay.sell")}</span>
+          </button>
+          {r.ticket && v && !finished && <OrderTicket key={r.ticket.n} replay={r} view={v} request={r.ticket} />}
+        </div>
         <button
           className="text-button with-icon"
           data-testid="replay-close"

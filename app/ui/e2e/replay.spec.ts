@@ -54,8 +54,8 @@ const lastBar = async (page: Page) => (await debug(page)).lastBarTime!;
 const stat = (page: Page, id: string) => page.getByTestId(`replay-stat-${id}`);
 
 /** Starts a replay with a click on the bar under `x` (in the plot); resolves to its open time. */
-async function startAt(page: Page, plot: Plot, x: number): Promise<number> {
-  await page.getByTestId("replay-button").click();
+async function startAt(page: Page, plot: Plot, x: number, picking = false): Promise<number> {
+  if (!picking) await page.getByTestId("replay-button").click();
   await expect(page.getByTestId("replay-hint")).toBeVisible();
   await page.mouse.move(plot.left + x, plot.top + plot.height / 2);
   await nextFrame(page);
@@ -78,6 +78,20 @@ async function stepUntil(page: Page, done: () => Promise<boolean>, max = 400): P
   }
   throw new Error("the condition never held");
 }
+
+/** Buy or Sell (the button, or ⇧B / ⇧S) opens the ticket; Enter gives its defaults: market, about 1 % risk, stop 1.5 %, take 2R. */
+async function trade(page: Page, side: "buy" | "sell", key = false): Promise<void> {
+  if (key) await page.keyboard.press(side === "buy" ? "Shift+B" : "Shift+S");
+  else await page.getByTestId(`replay-${side}`).click();
+  const ticket = page.getByTestId("order-ticket");
+  await expect(ticket).toHaveAttribute("data-side", side);
+  await expect(page.getByTestId("ticket-qty")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(ticket).toHaveCount(0);
+}
+
+/** Ticks of a price as the app shows it ("76 306.90" -> 7630690). */
+const ticksOf = (text: string) => Number(text.replace(/[^\d]/g, ""));
 
 test("replay_start_step_play_trade_save_open_exit", async ({ page }) => {
   const plot = await openChart(page);
@@ -115,10 +129,11 @@ test("replay_start_step_play_trade_save_open_exit", async ({ page }) => {
   expect(await lastBar(page)).toBe(paused);
 
   // Buy: the default stop 1.5 % under the close and the take at 2R, both shown with handles.
-  await page.getByTestId("replay-buy").click();
+  await trade(page, "buy");
   await expect(stat(page, "open-r")).not.toHaveText("—");
-  await expect(page.getByTestId("replay-buy")).toBeDisabled();
-  await expect(page.getByTestId("replay-sell")).toBeDisabled();
+  // Buy and Sell stay on with a position: their ticket adds to it or reduces it.
+  await expect(page.getByTestId("replay-buy")).toBeEnabled();
+  await expect(page.getByTestId("replay-sell")).toBeEnabled();
   await expect(page.getByTestId("replay-trades-r")).toHaveAttribute("title", "R relative to the stop at entry");
   // The first trade unfolds the results, which takes room from the chart: read the handles after it.
   await expect(page.getByTestId("replay-stats")).toHaveAttribute("data-collapsed", "false");
@@ -150,13 +165,13 @@ test("replay_start_step_play_trade_save_open_exit", async ({ page }) => {
   await expect.poll(async () => (await debug(page)).replayClosed).toBe(1);
 
   // Sell short and close it by hand two bars later.
-  await page.keyboard.press("Shift+S");
+  await trade(page, "sell", true);
   await expect(page.getByTestId("replay-close")).toBeEnabled();
   await page.keyboard.press("ArrowRight");
   await page.keyboard.press("ArrowRight");
   await page.getByTestId("replay-close").click();
   await expect(stat(page, "trades")).toHaveText("2");
-  await expect(page.getByTestId("replay-buy")).toBeEnabled();
+  await expect(page.getByTestId("replay-close")).toBeDisabled();
 
   // Save, then open the saved text: the same trades and statistics.
   const ids = ["trades", "win-rate", "total-r", "average-r", "profit-factor", "max-drawdown", "losing-streak"];
@@ -344,7 +359,7 @@ test("replay_indicators_and_drawings_see_only_revealed_bars", async ({ page }) =
 test("replay_mouse_move_redraws_only_the_overlay", async ({ page }) => {
   const plot = await openChart(page);
   await startAt(page, plot, plot.width * 0.5);
-  await page.getByTestId("replay-buy").click();
+  await trade(page, "buy");
   await expect.poll(async () => (await debug(page)).replayHandles !== null).toBe(true);
   const y = plot.top + plot.height / 3;
   await page.mouse.move(plot.left + 100, y);
@@ -476,7 +491,7 @@ test("replay_keeps_its_session_across_timeframes", async ({ page }) => {
   const start = await startAt(page, plot, plot.width * 0.4);
   // Up to the last hour of a 4h bucket: the next step opens a new 4h bar.
   await stepUntil(page, async () => ((await lastBar(page)) + H) % (4 * H) === 0, 8);
-  await page.getByTestId("replay-buy").click();
+  await trade(page, "buy");
   await expect(stat(page, "open-r")).not.toHaveText("—");
   const hour = await lastBar(page);
   expect(hour).toBeGreaterThanOrEqual(start);
@@ -539,7 +554,7 @@ test("replay_keeps_its_session_across_timeframes", async ({ page }) => {
 test("replay_exit_and_pair_switch_ask_before_dropping_trades", async ({ page }) => {
   const plot = await openChart(page);
   await startAt(page, plot, plot.width * 0.5);
-  await page.getByTestId("replay-buy").click();
+  await trade(page, "buy");
   await expect(page.getByTestId("replay-trade")).toHaveCount(1);
   const ask = page.getByTestId("replay-confirm");
 
@@ -568,12 +583,12 @@ test("replay_exit_and_pair_switch_ask_before_dropping_trades", async ({ page }) 
   await expect(page.getByTestId("chart")).toHaveAttribute("data-replay", "off");
   await expect(page.getByTestId("symbol-button")).toContainText("ETHUSDT");
   const saved = await page.evaluate(() => (window as unknown as { __sandchartMock: { replayFile(): string | null } }).__sandchartMock.replayFile());
-  expect(saved).toContain('"kind":"open"');
+  expect(saved).toContain('"kind":"order"');
 
   // Discard on X ends it without a file.
   const now = await plotOf(page);
   await startAt(page, now, now.width * 0.5);
-  await page.getByTestId("replay-sell").click();
+  await trade(page, "sell");
   await expect(page.getByTestId("replay-trade")).toHaveCount(1);
   await page.getByTestId("replay-exit").click();
   await page.getByTestId("replay-confirm-ok").click();
@@ -586,14 +601,14 @@ test("replay_jumps_to_real_time_and_ends_the_backtest_there", async ({ page }) =
   // A few bars before the newest one.
   await startAt(page, plot, plot.width - 100);
   // Disabled controls say why; the status has its own room, so the bar does not move.
-  await expect(page.getByTestId("replay-close")).toHaveAttribute("title", "No open trade to close");
+  await expect(page.getByTestId("replay-close")).toHaveAttribute("title", "No open position to close");
   await expect(page.getByTestId("replay-save")).toHaveAttribute("title", "Save the replay as a .replay file");
   const controls = page.locator(".replay-controls");
   const boxBefore = (await controls.boundingBox())!;
-  await page.getByTestId("replay-buy").click();
+  await trade(page, "buy");
   await expect(stat(page, "open-r")).not.toHaveText("—");
-  await expect(page.getByTestId("replay-buy")).toHaveAttribute("title", "One trade at a time: close the open trade first");
-  await expect(page.getByTestId("replay-sell")).toHaveAttribute("title", "One trade at a time: close the open trade first");
+  await expect(page.getByTestId("replay-buy")).toHaveAttribute("title", "Buy (⇧B)");
+  await expect(page.getByTestId("replay-sell")).toHaveAttribute("title", "Sell (⇧S)");
   await page.getByTestId("replay-jump").click();
   const bar = page.getByTestId("replay-bar");
   await expect(bar).toHaveAttribute("data-finished", "true");
@@ -649,7 +664,7 @@ test("replay_select_bar_asks_before_dropping_trades", async ({ page }) => {
   const plot = await openChart(page);
   const live = await lastBar(page);
   await startAt(page, plot, plot.width * 0.5);
-  await page.getByTestId("replay-buy").click();
+  await trade(page, "buy");
   await expect(stat(page, "open-r")).not.toHaveText("—");
   await page.getByTestId("replay-select").click();
   await page.getByTestId("replay-select-menu-chart").click();
@@ -702,12 +717,13 @@ test("replay_results_sit_under_the_bar_collapse_and_scroll", async ({ page }) =>
   await expect(page.getByTestId("replay-results-toggle")).toBeDisabled();
   // Eight trades, closed by hand: more than the list shows at once.
   for (let i = 0; i < 8; i++) {
-    await page.keyboard.press("Shift+B");
+    await trade(page, "buy", true);
     await expect(page.getByTestId("replay-close")).toBeEnabled();
     await page.keyboard.press("ArrowRight");
     await page.keyboard.press("Shift+C");
     await expect(page.getByTestId("replay-trade")).toHaveCount(i + 1);
-    await expect(page.getByTestId("replay-buy")).toBeEnabled();
+    // Flat again (Buy stays on with a position, so it says nothing).
+    await expect(page.getByTestId("replay-close")).toBeDisabled();
   }
   await expect(panel).toHaveAttribute("data-collapsed", "false");
   const list = page.getByTestId("replay-trades");
@@ -716,12 +732,12 @@ test("replay_results_sit_under_the_bar_collapse_and_scroll", async ({ page }) =>
   for (const id of ["entry-price", "stop", "exit-price"]) await expect(row.getByTestId(`replay-trade-${id}`)).toHaveText(/^\d[\d\u2009]*\.\d{2}$/);
   const widths = () => list.locator("th").evaluateAll((ths) => ths.map((th) => Math.round(th.getBoundingClientRect().width)));
   const before = await widths();
-  await page.keyboard.press("Shift+B");
+  await trade(page, "buy", true);
   await expect(page.getByTestId("replay-trade")).toHaveCount(9);
   expect(await widths()).toEqual(before);
   await page.keyboard.press("ArrowRight");
   await page.keyboard.press("Shift+C");
-  await expect(page.getByTestId("replay-buy")).toBeEnabled();
+  await expect(page.getByTestId("replay-close")).toBeDisabled();
   expect(await widths()).toEqual(before);
   const sizes = await list.evaluate((el) => [el.scrollHeight, el.clientHeight]);
   expect(sizes[0]).toBeGreaterThan(sizes[1]!);
@@ -744,14 +760,14 @@ test("replay_results_sit_under_the_bar_collapse_and_scroll", async ({ page }) =>
   await page.reload();
   await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
   await startAt(page, await plotOf(page), plot.width * 0.3);
-  await page.keyboard.press("Shift+B");
+  await trade(page, "buy", true);
   await expect(stat(page, "open-r")).not.toHaveText("—");
   await expect(panel).toHaveAttribute("data-collapsed", "true");
   await page.getByTestId("replay-results-toggle").click();
   await expect(page.getByTestId("replay-trades")).toBeVisible();
 });
 
-test("replay_plus_menu_buys_sells_and_draws_but_sets_no_alert", async ({ page }) => {
+test("replay_plus_menu_offers_limits_and_draws_but_sets_no_alert", async ({ page }) => {
   const plot = await openChart(page);
   await startAt(page, plot, plot.width - 100);
   const plusAt = async (y: number) => {
@@ -768,24 +784,26 @@ test("replay_plus_menu_buys_sells_and_draws_but_sets_no_alert", async ({ page })
   await expect(page.getByTestId("price-menu-alert")).toHaveCount(0);
   const buy = page.getByTestId("price-menu-buy");
   const sell = page.getByTestId("price-menu-sell");
-  await expect(buy).toContainText(/Buy\s*⇧B/);
-  await expect(sell).toContainText(/Sell\s*⇧S/);
+  await expect(buy).toContainText(/^Buy limit \d/);
+  await expect(sell).toContainText(/^Sell limit \d/);
   await expect(page.getByTestId("price-menu-hline")).toContainText("Draw horizontal line at");
+  // A limit opens the ticket at the menu's price.
+  const price = ((await buy.textContent()) ?? "").replace("Buy limit ", "");
   await buy.click();
   await expect(page.getByTestId("price-menu")).toHaveCount(0);
-  await expect(stat(page, "open-r")).not.toHaveText("—");
+  await expect(page.getByTestId("order-ticket")).toHaveAttribute("data-type", "limit");
+  await expect(page.getByTestId("order-ticket")).toHaveAttribute("data-side", "buy");
+  await expect(page.getByTestId("ticket-price")).toHaveValue(price);
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("order-ticket")).toHaveCount(0);
 
-  // One trade at a time: Buy and Sell are off while it is open, as in the replay bar.
   await plusAt(y);
-  await expect(buy).toBeDisabled();
-  await expect(sell).toBeDisabled();
   await page.getByTestId("price-menu-hline").click();
   await expect
     .poll(async () => page.evaluate(() => JSON.parse(localStorage.getItem("sandchart.mock.drawings") ?? "[]").length))
     .toBe(1);
 
   // Caught up with real time: off with the reason.
-  await page.getByTestId("replay-close").click();
   await page.getByTestId("replay-jump").click();
   await expect(page.getByTestId("replay-bar")).toHaveAttribute("data-finished", "true");
   await plusAt(Math.round(plot.top + plot.height * 0.3));
@@ -797,4 +815,90 @@ test("replay_plus_menu_buys_sells_and_draws_but_sets_no_alert", async ({ page })
   await expect(page.getByTestId("price-menu-hline")).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("price-menu")).toHaveCount(0);
+});
+
+test("ladder: market buy, limit fills, average entry changes", async ({ page }) => {
+  const plot = await openChart(page);
+  await startAt(page, plot, plot.width * 0.3);
+
+  // The ticket of a market buy: the default size, stop and take, the risk and the fee.
+  await page.getByTestId("replay-buy").click();
+  const ticket = page.getByTestId("order-ticket");
+  await expect(ticket).toHaveAttribute("data-type", "market");
+  await expect(page.getByTestId("ticket-risk")).toContainText(/^Risk to stop: [\d\u2009]+\.\d{2} USDT · (0\.9\d|1\.00) % of balance$/);
+  await expect(page.getByTestId("ticket-fee")).toContainText(/^Fee ≈ \d+\.\d{2} USDT$/);
+  await expect(page.getByTestId("ticket-submit")).toHaveText(/^Place Buy market \d+\.\d{5}$/);
+  // The size as a quote amount: the same order, and the choice is remembered.
+  const qty = await page.getByTestId("ticket-qty").inputValue();
+  await page.getByTestId("ticket-swap").click();
+  await expect(page.getByTestId("ticket-qty")).toHaveAttribute("data-mode", "quote");
+  await expect(page.getByTestId("ticket-equivalent")).toHaveText(`≈ ${qty} BTC`);
+  expect(await page.evaluate(() => localStorage.getItem("sandchart.replay.qtyMode"))).toBe("quote");
+  await page.getByTestId("ticket-swap").click();
+  await page.getByTestId("ticket-submit").click();
+  await expect(ticket).toHaveCount(0);
+  const entry = page.getByTestId("replay-trade-entry-price");
+  await expect(entry).toHaveText(/\d/);
+  const first = ticksOf((await entry.textContent())!);
+
+  // A right click on the chart offers limits at that price; this one goes 0.1 % under the close.
+  await page.mouse.click(plot.left + plot.width / 2, plot.top + plot.height / 2, { button: "right" });
+  await page.getByTestId("price-menu-buy").click();
+  await expect(ticket).toHaveAttribute("data-type", "limit");
+  // Into the open position: no stop or take of its own.
+  await expect(page.getByTestId("ticket-into")).toHaveText("Adds to the open position: its stop and take stay");
+  await expect(page.getByTestId("ticket-stop")).toHaveCount(0);
+  const limit = Math.round(first * 0.999);
+  await page.getByTestId("ticket-price").fill(String(limit / 100));
+  await expect(page.getByTestId("ticket-submit")).toHaveText(/^Place Buy limit \d+\.\d{5}$/);
+  await page.keyboard.press("Enter");
+  await expect(ticket).toHaveCount(0);
+  await expect(page.getByTestId("replay-error")).toHaveCount(0);
+
+  // The limit fills on a later bar: one trade, its average entry between the two prices.
+  await stepUntil(page, async () => ticksOf((await entry.textContent())!) !== first, 60);
+  await expect(page.getByTestId("replay-trade")).toHaveCount(1);
+  const average = ticksOf((await entry.textContent())!);
+  expect(average).toBeLessThan(first);
+  expect(average).toBeGreaterThanOrEqual(limit - Math.round(first * 0.01));
+});
+
+test("account locked after first order", async ({ page }) => {
+  const plot = await openChart(page);
+  // Picking a start: the balance and fee the replay will start with.
+  await page.getByTestId("replay-button").click();
+  const balance = page.getByTestId("account-balance");
+  const fee = page.getByTestId("account-fee");
+  await expect(balance).toHaveValue("10\u2009000.00");
+  await expect(fee).toHaveValue("0.1");
+  await balance.fill("5000");
+  await fee.fill("0.05");
+  await fee.press("Enter");
+  await startAt(page, plot, plot.width * 0.4, true);
+
+  // The results header has them too; still open before the first order.
+  await expect(balance).toHaveValue("5\u2009000.00");
+  await expect(fee).toHaveValue("0.05");
+  await expect(balance).toBeEnabled();
+  await fee.fill("0");
+  await fee.press("Enter");
+  await expect(fee).toHaveValue("0");
+
+  // A refused order says why in the bar's message; the ticket stays as typed.
+  await page.getByTestId("replay-buy").click();
+  await expect(page.getByTestId("ticket-fee")).toHaveText("Fee ≈ 0.00 USDT");
+  await expect(page.getByTestId("ticket-free")).toHaveText("Available: 5\u2009000.00 USDT");
+  await page.getByTestId("ticket-qty").fill("1000");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("replay-error")).toContainText("not enough funds: the order needs");
+  await expect(page.getByTestId("order-ticket")).toBeVisible();
+  await expect(balance).toBeEnabled();
+
+  // The first order fixes them.
+  await page.getByTestId("ticket-qty").fill("1");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("order-ticket")).toHaveCount(0);
+  await expect(balance).toBeDisabled();
+  await expect(fee).toBeDisabled();
+  await expect(page.getByTestId("account-fields")).toHaveAttribute("title", "The balance and fee are fixed after the first order");
 });
