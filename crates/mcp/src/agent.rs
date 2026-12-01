@@ -631,7 +631,9 @@ impl ReplayAgent {
         };
         let stop = given("stop", &p.stop, true)?;
         let take = given("take", &p.take, false)?;
-        let (new_stop, new_take) = (stop.unwrap_or(t.stop), take.unwrap_or(t.take));
+        // An agent's trade always has a take: it opens with one.
+        let new_take = take.or(t.take).ok_or("the open trade has no take")?;
+        let new_stop = stop.unwrap_or(t.stop);
         check_levels(&s.view, t.side, close, new_stop, new_take)?;
         self.engine.replay_command(Command::Edit {
             time: st.cut,
@@ -976,7 +978,7 @@ impl ReplayAgent {
         self.engine.replay_exit();
         let trades: Vec<Value> = st.trades.iter().map(|t| s.view.trade(t)).collect();
         *slot = None;
-        Ok(json!({ "trades": trades, "stats": st.stats }))
+        Ok(json!({ "trades": trades, "stats": crate::wire::stats(&st.stats) }))
     }
 }
 

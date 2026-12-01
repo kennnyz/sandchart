@@ -3,9 +3,10 @@
 
 use sandchart_core::aggregate::aggregate;
 use sandchart_core::marks::{Mark, MarkBody, Shape};
+use sandchart_core::orders::{Account, OrderSide, OrderType};
 use sandchart_core::replay::{
-    Command, MAX_CANDLES, MAX_COMMANDS, MAX_FILE_BYTES, ReplayFile, Simulation, Stats, Trade,
-    candle_hash, revealed, simulate,
+    Command, MAX_CANDLES, MAX_COMMANDS, MAX_FILE_BYTES, ReplayFile, Simulation, candle_hash,
+    legacy_account, revealed, simulate,
 };
 use sandchart_core::{Anchor, Candle, Instrument, InstrumentId, Side, Timeframe};
 use serde::Deserialize;
@@ -18,7 +19,12 @@ struct Case {
     start: i64,
     cut: i64,
     commands: Vec<Command>,
-    expect: Option<Simulation>,
+    /// `[priceScale, qtyScale]`, `[0, 0]` when missing.
+    #[serde(default)]
+    scales: (u8, u8),
+    /// The legacy account of the price scale when missing.
+    account: Option<Account>,
+    expect: Option<serde_json::Value>,
     error: Option<String>,
 }
 
@@ -26,7 +32,7 @@ struct Case {
 struct FileCase {
     name: String,
     file: serde_json::Value,
-    expect: Option<Simulation>,
+    expect: Option<serde_json::Value>,
     error: Option<String>,
 }
 
@@ -46,7 +52,7 @@ struct View {
     cut: i64,
     commands: Vec<Command>,
     charts: Vec<Chart>,
-    expect: Simulation,
+    expect: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -62,7 +68,7 @@ struct MarksCase {
 struct V3 {
     file: serde_json::Value,
     text: Vec<String>,
-    expect: Simulation,
+    expect: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -128,47 +134,42 @@ fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-9
 }
 
-fn assert_trade(got: &Trade, want: &Trade, name: &str) {
-    assert!(close(got.r, want.r), "{name}: r {} != {}", got.r, want.r);
-    assert_eq!(
-        Trade { r: 0.0, ..*got },
-        Trade { r: 0.0, ..*want },
-        "{name}"
-    );
+/// `got` has every value `want` lists, numbers with a fraction within 1e-9. The legacy cases
+/// list only the fields a trade and the statistics had before orders; an expectation with
+/// `free` (the order cases) lists every field, which is checked too.
+fn matches(got: &serde_json::Value, want: &serde_json::Value, path: &str, full: bool) {
+    use serde_json::Value;
+    match (got, want) {
+        (Value::Object(g), Value::Object(w)) => {
+            if full {
+                let keys = |m: &serde_json::Map<String, Value>| {
+                    m.keys().cloned().collect::<std::collections::BTreeSet<_>>()
+                };
+                let (gk, wk) = (keys(g), keys(w));
+                assert_eq!(gk, wk, "{path}: fields");
+            }
+            for (k, wv) in w {
+                let gv = g.get(k).unwrap_or_else(|| panic!("{path}.{k}: missing"));
+                matches(gv, wv, &format!("{path}.{k}"), full);
+            }
+        }
+        (Value::Array(g), Value::Array(w)) => {
+            assert_eq!(g.len(), w.len(), "{path}: length");
+            for (i, (gv, wv)) in g.iter().zip(w).enumerate() {
+                matches(gv, wv, &format!("{path}[{i}]"), full);
+            }
+        }
+        (Value::Number(g), Value::Number(w)) if g.is_f64() || w.is_f64() => {
+            let (g, w) = (g.as_f64().unwrap(), w.as_f64().unwrap());
+            assert!(close(g, w), "{path}: {g} != {w}");
+        }
+        _ => assert_eq!(got, want, "{path}"),
+    }
 }
 
-fn assert_stats(got: &Stats, want: &Stats, name: &str) {
-    let pairs = [
-        ("winRate", got.win_rate, want.win_rate),
-        ("totalR", got.total_r, want.total_r),
-        ("averageR", got.average_r, want.average_r),
-        ("maxDrawdownR", got.max_drawdown_r, want.max_drawdown_r),
-    ];
-    for (field, g, w) in pairs {
-        assert!(close(g, w), "{name}: {field} {g} != {w}");
-    }
-    match (got.profit_factor, want.profit_factor) {
-        (Some(g), Some(w)) => assert!(close(g, w), "{name}: profitFactor {g} != {w}"),
-        (g, w) => assert_eq!(g, w, "{name}: profitFactor"),
-    }
-    assert_eq!(
-        (got.count, got.wins, got.losses, got.longest_losing_streak),
-        (
-            want.count,
-            want.wins,
-            want.losses,
-            want.longest_losing_streak
-        ),
-        "{name}"
-    );
-}
-
-fn assert_sim(got: &Simulation, want: &Simulation, name: &str) {
-    assert_eq!(got.trades.len(), want.trades.len(), "{name}: trade count");
-    for (g, w) in got.trades.iter().zip(&want.trades) {
-        assert_trade(g, w, name);
-    }
-    assert_stats(&got.stats, &want.stats, name);
+fn assert_sim(got: &Simulation, want: &serde_json::Value, name: &str) {
+    let full = want.get("free").is_some();
+    matches(&serde_json::to_value(got).unwrap(), want, name, full);
 }
 
 #[test]
@@ -176,11 +177,14 @@ fn simulate_matches_the_fixture() {
     let cases = fixture().cases;
     assert!(cases.len() >= 15);
     for c in &cases {
+        let account = c.account.unwrap_or(legacy_account(c.scales.0));
         let got = simulate(
             tf(&c.base),
             &candles(&c.candles),
             c.start,
             c.cut,
+            c.scales,
+            account,
             &c.commands,
         );
         match (&c.expect, &c.error) {
@@ -218,7 +222,16 @@ fn views_aggregate_the_revealed_candles_and_leave_results_alone() {
             let shown = aggregate(revealed(base, &candles, c.cut), base, tf(&v.tf)).unwrap();
             assert_eq!(shown, rows6(&c.candles), "{}: chart at {}", v.name, c.cut);
         }
-        let got = simulate(base, &candles, v.start, v.cut, &v.commands).unwrap();
+        let got = simulate(
+            base,
+            &candles,
+            v.start,
+            v.cut,
+            (0, 0),
+            legacy_account(0),
+            &v.commands,
+        )
+        .unwrap();
         assert_sim(&got, &v.expect, &v.name);
         // The entry is the close of the forming bar shown when the command was given.
         let entry_cut = v.commands[0].time();
@@ -278,6 +291,7 @@ fn session(n: usize) -> ReplayFile {
         cut: T0 + n as i64 * H,
         caught_up_at: None,
         marks: Vec::new(),
+        account: legacy_account(2),
         commands: vec![
             Command::Open {
                 time: T0 + 3 * H,
@@ -591,7 +605,7 @@ fn a_version_1_file_saves_as_version_2_with_the_same_trades() {
     );
     // Long at 101 (bar 1); bar 2 reaches 112 but the edit applies from bar 3, which does.
     assert_eq!(sim.trades.len(), 1);
-    let t = sim.trades[0];
+    let t = &sim.trades[0];
     assert_eq!(
         (t.entry_time, t.entry_price, t.exit_time, t.exit_price),
         (T0 + H, 101, Some(T0 + 3 * H), Some(112))
@@ -817,4 +831,313 @@ fn a_version_1_file_with_null_marks_is_refused() {
         .clone();
     file["marks"] = serde_json::Value::Null;
     assert_eq!(read(&file).unwrap_err(), v1.error);
+}
+
+/// The order cases (those whose expectation has `free`): every field of the trades, the
+/// statistics in R and in money, the position, pending and cancelled orders, free funds.
+#[test]
+fn simulates_order_fixture_cases() {
+    let cases = fixture().cases;
+    let orders: Vec<&Case> = cases
+        .iter()
+        .filter(|c| c.account.is_some() || c.scales != (0, 0))
+        .collect();
+    assert!(orders.len() >= 9, "{}", orders.len());
+    for c in orders {
+        let account = c.account.unwrap_or(legacy_account(c.scales.0));
+        let got = simulate(
+            tf(&c.base),
+            &candles(&c.candles),
+            c.start,
+            c.cut,
+            c.scales,
+            account,
+            &c.commands,
+        );
+        match (&c.expect, &c.error) {
+            (Some(want), None) => {
+                assert!(want.get("free").is_some(), "{}: list every field", c.name);
+                assert_sim(&got.unwrap(), want, &c.name);
+            }
+            (None, Some(msg)) => assert_eq!(got.unwrap_err(), *msg, "{}", c.name),
+            _ => panic!("{}: needs exactly one of expect and error", c.name),
+        }
+    }
+}
+
+const V4_CASE: &str = "a version 4 file: an account and orders, modified, cancelled and protected, the take cleared, closed by hand";
+
+fn v4_file() -> serde_json::Value {
+    fixture()
+        .files
+        .into_iter()
+        .find(|c| c.name == V4_CASE)
+        .unwrap()
+        .file
+}
+
+#[test]
+fn v4_file_round_trips() {
+    let (file, sim) = read(&v4_file()).unwrap();
+    assert_eq!(
+        file.account,
+        Account {
+            balance: 10_000,
+            fee_ppm: 1_000
+        }
+    );
+    assert_eq!(file.commands.len(), 8);
+    let text = file.to_json();
+    assert!(text.starts_with("{\n  \"version\": 4,\n"), "{text}");
+    assert!(
+        text.contains("\n  \"account\": {\"balance\":10000,\"feePpm\":1000},\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "\n    {\"kind\":\"order\",\"time\":3600000,\"id\":2,\"side\":\"buy\",\"type\":\"limit\",\"qty\":10,\"price\":95},\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("\n    {\"kind\":\"protect\",\"time\":14400000,\"noTake\":true},\n"),
+        "{text}"
+    );
+    let (back, sim2) = ReplayFile::from_json(text.as_bytes()).unwrap();
+    assert_eq!(back, file);
+    assert_eq!(sim2, sim);
+    // A legacy session written again keeps its version: nothing in it needs version 4.
+    assert!(session(4).to_json().starts_with("{\n  \"version\": 2,\n"));
+    // The same session with another account needs version 4 to keep it.
+    let mut paid = session(4);
+    paid.account.fee_ppm = 1_000;
+    let text = paid.to_json();
+    assert!(text.starts_with("{\n  \"version\": 4,\n"), "{text}");
+    assert_eq!(ReplayFile::from_json(text.as_bytes()).unwrap().0, paid);
+}
+
+/// What each version may hold: the account only in version 4 and there it is required, the
+/// order commands only in version 4, and an account must be valid.
+#[test]
+fn version_4_files_are_checked() {
+    let change = |f: &dyn Fn(&mut serde_json::Value)| {
+        let mut file = v4_file();
+        f(&mut file);
+        read(&file).unwrap_err()
+    };
+    assert_eq!(
+        change(&|f| {
+            f.as_object_mut().unwrap().remove("account");
+        }),
+        "a version 4 file needs an account"
+    );
+    let f = fixture();
+    let v2 = f
+        .files
+        .iter()
+        .find(|c| c.name == f.marks.v2_case)
+        .unwrap()
+        .file
+        .clone();
+    let mut with_account = v2.clone();
+    with_account["account"] = serde_json::json!({"balance": 10000, "feePpm": 0});
+    assert_eq!(
+        read(&with_account).unwrap_err(),
+        "a version 2 file has no account; an account needs version 4"
+    );
+    let mut with_order = v2.clone();
+    let time = with_order["start"].clone();
+    with_order["commands"] = serde_json::json!([{"kind": "cancel", "time": time, "id": 1}]);
+    assert_eq!(
+        read(&with_order).unwrap_err(),
+        "command 1: a version 2 file has only open, edit and close commands; cancel needs version 4"
+    );
+    assert_eq!(
+        change(&|f| f["account"]["balance"] = serde_json::json!(-5)),
+        "the account balance must be above 0, not -5"
+    );
+    assert_eq!(
+        change(&|f| f["account"]["balance"] = serde_json::json!(1i64 << 53)),
+        format!("the account balance {} is above 2^53 - 1", 1i64 << 53)
+    );
+    assert_eq!(
+        change(&|f| f["account"]["feePpm"] = serde_json::json!(200_000)),
+        "the account fee 200000 ppm is above 100000 ppm (10 %)"
+    );
+    assert!(
+        change(&|f| f["account"]["fee"] = serde_json::json!(1))
+            .starts_with("not a replay file: unknown field `fee`")
+    );
+}
+
+/// Every version 1 to 3 fixture opens with the legacy account (10 000 quote, fee 0) and gives
+/// the R it gave before orders existed.
+#[test]
+fn legacy_files_keep_r() {
+    let f = fixture();
+    let r_of = |v: &serde_json::Value| -> Vec<f64> {
+        v["trades"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["r"].as_f64().unwrap())
+            .collect()
+    };
+    let same = |got: &Simulation, want: &serde_json::Value, name: &str| {
+        let rs: Vec<f64> = got.trades.iter().map(|t| t.r).collect();
+        let want_rs = r_of(want);
+        assert_eq!(rs.len(), want_rs.len(), "{name}");
+        for (g, w) in rs.iter().zip(&want_rs) {
+            assert!(close(*g, *w), "{name}: r {g} != {w}");
+        }
+        let total = want["stats"]["totalR"].as_f64().unwrap();
+        assert!(close(got.stats.total_r, total), "{name}: total R");
+    };
+    let mut seen = 0;
+    for c in f
+        .files
+        .iter()
+        .filter(|c| c.file["version"].as_u64() < Some(4))
+    {
+        let Some(want) = &c.expect else { continue };
+        let (file, sim) = read(&c.file).unwrap();
+        assert_eq!(
+            file.account,
+            legacy_account(file.instrument.price_scale),
+            "{}",
+            c.name
+        );
+        assert_eq!(file.account.fee_ppm, 0);
+        same(&sim, want, &c.name);
+        seen += 1;
+    }
+    let (file, sim) = read(&f.marks.v3.file).unwrap();
+    assert_eq!(file.account, legacy_account(file.instrument.price_scale));
+    same(&sim, &f.marks.v3.expect, "version 3");
+    // The cases of legacy commands, as a version 2 file would hold them.
+    for c in f.cases.iter().filter(|c| c.account.is_none()) {
+        let Some(want) = &c.expect else { continue };
+        let got = simulate(
+            tf(&c.base),
+            &candles(&c.candles),
+            c.start,
+            c.cut,
+            c.scales,
+            legacy_account(c.scales.0),
+            &c.commands,
+        )
+        .unwrap();
+        same(&got, want, &c.name);
+        seen += 1;
+    }
+    assert!(seen >= 20, "{seen}");
+    // The legacy account is 10 000 in quote price ticks.
+    assert_eq!(legacy_account(2).balance, 1_000_000);
+    assert_eq!(legacy_account(0).fee_ppm, 0);
+}
+
+#[test]
+fn rescaled_moves_qty_and_balance() {
+    let (file, _) = read(&v4_file()).unwrap();
+    let up = file.rescaled(2, 3).unwrap();
+    assert_eq!(up.account.balance, 1_000_000);
+    assert_eq!(up.account.fee_ppm, 1_000);
+    assert_eq!(
+        up.commands[1],
+        Command::Order {
+            time: 3_600_000,
+            id: 2,
+            side: OrderSide::Buy,
+            kind: OrderType::Limit,
+            qty: 10_000,
+            price: Some(9_500),
+            stop: None,
+            take: None,
+        }
+    );
+    assert_eq!(
+        up.commands[0],
+        Command::Order {
+            time: 3_600_000,
+            id: 1,
+            side: OrderSide::Buy,
+            kind: OrderType::Market,
+            qty: 10_000,
+            price: None,
+            stop: Some(9_000),
+            take: None,
+        }
+    );
+    assert_eq!(
+        up.commands[3],
+        Command::Modify {
+            time: 7_200_000,
+            id: 3,
+            price: Some(9_700),
+            qty: None,
+        }
+    );
+    assert_eq!(
+        up.commands[5],
+        Command::Protect {
+            time: 10_800_000,
+            stop: Some(9_500),
+            take: Some(11_000),
+            no_take: false,
+        }
+    );
+    // The same trade in finer ticks: R and money scale with them.
+    let (sim, up_sim) = (file.simulate().unwrap(), up.simulate().unwrap());
+    assert!(close(sim.trades[0].r, up_sim.trades[0].r));
+    assert_eq!(up_sim.trades[0].qty, 15_000);
+    // 90 quote gained minus 3.06 of fees: 86.94, which is 87 at 0 decimals and 8 694 at 2.
+    assert_eq!(up_sim.trades[0].pnl, 8_694);
+    assert_eq!(up.rescaled(0, 0).unwrap(), file);
+    // 5 quantity ticks at 1 decimal less: 0.5 rounds half away from zero to 1.
+    let mut q = file.clone();
+    q.instrument.qty_scale = 1;
+    let down = q.rescaled(0, 0).unwrap();
+    assert!(matches!(down.commands[2], Command::Order { qty: 1, .. }));
+    // Not representable: a balance of 10 000 at 18 decimals overflows.
+    assert_eq!(file.rescaled(18, 0), None);
+}
+
+/// A gap at an absurd price can move money past ±(2^53 - 1); the session is refused with
+/// the value named rather than shown cut off.
+#[test]
+fn money_outside_the_safe_range_is_refused() {
+    let m = 60_000;
+    let far = (1i64 << 52) + 1;
+    // A short of 1 000 at 10 with its stop at 20; the next candle opens at 2^52 + 1, so the
+    // stop fills there: a loss of 1 000 × (2^52 + 1 - 10), past 2^53.
+    let rows = [[m, 10, 10, 10, 10], [2 * m, far, far, far, far]];
+    let cmds = [Command::Order {
+        time: 2 * m,
+        id: 1,
+        side: OrderSide::Sell,
+        kind: OrderType::Market,
+        qty: 1_000,
+        price: None,
+        stop: Some(20),
+        take: None,
+    }];
+    let account = Account {
+        balance: 1_000_000,
+        fee_ppm: 0,
+    };
+    let err = simulate(
+        Timeframe::M1,
+        &candles(&rows),
+        2 * m,
+        3 * m,
+        (0, 0),
+        account,
+        &cmds,
+    )
+    .unwrap_err();
+    let loss = -1_000 * (far - 10);
+    assert_eq!(
+        err,
+        format!("the P&L of trade 1 ({loss}) is outside ±(2^53 - 1)")
+    );
 }

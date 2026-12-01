@@ -608,6 +608,7 @@ async fn a_position_resolves_over_the_candles_fetched_back_to_its_entry() {
 
 fn replay_file() -> String {
     let file = ReplayFile {
+        account: sandchart_core::replay::legacy_account(2),
         instrument: Instrument {
             id: InstrumentId {
                 source: "binance".into(),

@@ -21,9 +21,10 @@ use sandchart_core::aggregate::aggregate;
 use sandchart_core::alert::{Level, touches, zone_touch};
 use sandchart_core::drawing::Anchor;
 use sandchart_core::marks::{self, MarkBody, MarksView, Shape, ViewIndicator};
+use sandchart_core::orders::Account;
 use sandchart_core::replay::{
     Command, ExitReason, MAX_CANDLES, ReplayFile, Simulation, Stats, Trade, candle_hash,
-    check_candles, revealed, simulate,
+    check_candles, legacy_account, revealed, simulate,
 };
 use sandchart_core::{Candle, Instrument, InstrumentId, JS_SAFE_MAX, Timeframe};
 use sandchart_data::Provider;
@@ -431,9 +432,9 @@ fn js_safe(st: &ReplayState) -> Result<(), EngineError> {
             t.entry_price,
             t.initial_stop,
             t.stop,
-            t.take,
         ]
         .into_iter()
+        .chain(t.take)
         .chain(t.exit_time)
         .chain(t.exit_fill_time)
         .chain(t.exit_price)
@@ -543,8 +544,17 @@ impl Session {
     }
 
     fn simulate(&self, commands: &[Command]) -> Result<Simulation, EngineError> {
-        let sim = simulate(self.base, &self.candles, self.start, self.cut, commands)
-            .map_err(EngineError::Replay)?;
+        let (scales, account) = money(&self.instrument);
+        let sim = simulate(
+            self.base,
+            &self.candles,
+            self.start,
+            self.cut,
+            scales,
+            account,
+            commands,
+        )
+        .map_err(EngineError::Replay)?;
         Ok(if self.caught_up_at.is_some() {
             sim.at_real_time()
         } else {
@@ -1005,6 +1015,13 @@ impl Shared {
             .as_ref()
             .is_some_and(|s| s.instrument.id == *id && !s.caught_up())
     }
+}
+
+/// The instrument's scales and the session's account: the legacy account (10 000 quote, no
+/// fee) until sessions carry their own.
+fn money(instrument: &Instrument) -> ((u8, u8), Account) {
+    let scales = (instrument.price_scale, instrument.qty_scale);
+    (scales, legacy_account(instrument.price_scale))
 }
 
 /// What a re-base works from, copied out of the lock.
@@ -1503,7 +1520,9 @@ impl Engine {
             .map_or(snap.cut, close);
         let cannot =
             |e: String| EngineError::Replay(format!("the replay cannot step {new} candles: {e}"));
-        let sim = simulate(base, &candles, start, cut, &snap.commands).map_err(cannot)?;
+        let (scales, account) = money(&snap.instrument);
+        let sim = simulate(base, &candles, start, cut, scales, account, &snap.commands)
+            .map_err(cannot)?;
         // Marks keep their times: each must be a close time and its anchors open times there.
         marks::check_all(&snap.marks, base, &candles, start, cut).map_err(cannot)?;
         {
@@ -1735,6 +1754,7 @@ impl Engine {
                 commands: commands.clone(),
                 caught_up_at,
                 marks: marks.clone(),
+                account: money(&s.instrument).1,
             };
             Ok(file.to_json().into_bytes())
         })
@@ -2448,8 +2468,10 @@ mod tests {
 
         /// Opens a 1m session of `candles` from a file, at `start` and cut `cut`.
         fn open(engine: &Engine, candles: Vec<Candle>, start: i64, cut: i64) {
+            let inst = instrument("BTCUSDT");
             let file = ReplayFile {
-                instrument: instrument("BTCUSDT"),
+                account: sandchart_core::replay::legacy_account(inst.price_scale),
+                instrument: inst,
                 base: Timeframe::M1,
                 candles,
                 start,

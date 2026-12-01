@@ -6,7 +6,7 @@
 //! give ticks and, next to each, a decimal string (`price` and `priceDecimal`).
 
 use sandchart_core::alert::{Alert, AlertKind, Direction};
-use sandchart_core::replay::Trade;
+use sandchart_core::replay::{Stats, Trade};
 use sandchart_core::{
     Candle, Drawing, DrawingBody, Instrument, PositionBody, Style, format_scaled,
 };
@@ -220,14 +220,40 @@ pub fn drawing(d: &Drawing) -> Value {
     })
 }
 
+/// `v` without the money fields of replay orders: the agent's tools give results in R only,
+/// as before orders.
+fn without(mut v: Value, keys: &[&str]) -> Value {
+    if let Value::Object(m) = &mut v {
+        for k in keys {
+            m.remove(*k);
+        }
+    }
+    v
+}
+
 pub fn trade(t: &Trade, scale: u8) -> Value {
-    let mut v = json!(t);
+    let mut v = without(json!(t), &["qty", "fills", "risk", "pnl", "fees"]);
     add_decimals(
         &mut v,
         &["entryPrice", "initialStop", "stop", "take", "exitPrice"],
         scale,
     );
     v
+}
+
+/// Replay statistics in R.
+pub fn stats(s: &Stats) -> Value {
+    without(
+        json!(s),
+        &[
+            "netPnl",
+            "fees",
+            "returnPct",
+            "balance",
+            "maxDrawdown",
+            "maxDrawdownPct",
+        ],
+    )
 }
 
 pub fn alert(a: &Alert) -> Value {

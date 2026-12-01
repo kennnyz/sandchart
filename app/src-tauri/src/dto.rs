@@ -674,9 +674,9 @@ pub fn to_replay_state_dto(s: ReplayState) -> Result<ReplayStateDto, DtoError> {
             t.entry_price,
             t.initial_stop,
             t.stop,
-            t.take,
         ]
         .into_iter()
+        .chain(t.take)
         .chain(t.exit_time)
         .chain(t.exit_fill_time)
         .chain(t.exit_price)
@@ -1284,10 +1284,17 @@ mod tests {
             stop: 90,
             take: 140,
         }];
-        let simulation: Simulation =
-            simulate(Timeframe::M1, &candles, close(1), close(3), &commands)
-                .unwrap()
-                .at_real_time();
+        let simulation: Simulation = simulate(
+            Timeframe::M1,
+            &candles,
+            close(1),
+            close(3),
+            (0, 0),
+            sandchart_core::replay::legacy_account(0),
+            &commands,
+        )
+        .unwrap()
+        .at_real_time();
         let state = ReplayState {
             instrument: page(vec![]).instrument,
             base: Timeframe::M1,
@@ -1330,12 +1337,19 @@ mod tests {
                     "entryFillTime": 1_700_000_120_000i64,
                     "entryPrice": 111, "initialStop": 90, "stop": 90, "take": 140,
                     "exitTime": null, "exitFillTime": null, "exitPrice": null, "reason": "unfinished",
-                    "ambiguous": false, "r": 2.0 / 21.0
+                    "ambiguous": false, "qty": 90,
+                    "fills": [{
+                        "time": 1_700_000_060_000i64, "fillTime": 1_700_000_120_000i64,
+                        "side": "buy", "qty": 90, "price": 111, "fee": 0
+                    }],
+                    "risk": 1890, "pnl": 180, "fees": 0, "r": 2.0 / 21.0
                 }],
                 "stats": {
                     "count": 0, "wins": 0, "losses": 0, "winRate": 0.0, "totalR": 0.0,
                     "averageR": 0.0, "profitFactor": null,
-                    "maxDrawdownR": 0.0, "longestLosingStreak": 0
+                    "maxDrawdownR": 0.0, "longestLosingStreak": 0,
+                    "netPnl": 0, "fees": 0, "returnPct": 0.0, "balance": 10000,
+                    "maxDrawdown": 0, "maxDrawdownPct": 0.0
                 },
                 "marksVersion": "18446744073709551615"
             })

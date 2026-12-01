@@ -1,26 +1,37 @@
 //! Replay: paper trades over historical candles, their results and the `.replay` file.
 //!
 //! A session is base candles (context before the start, then the candles revealed one by
-//! one up to the cut, maybe more after it) and the trade commands the user gave. The cut
-//! is a time: the close time of the last revealed base candle. Commands carry the cut they
-//! were given at, so results depend on the base candles only, never on the timeframe the
-//! chart shows. [`simulate`] turns them into trades and [`Stats`]; nothing else computes
-//! results, so a file gives the same numbers everywhere. See ADR 0005 and ADR 0008. A session
-//! may also carry marks ([`crate::marks`]), which never change a result.
+//! one up to the cut, maybe more after it), an account and the order commands the user
+//! gave ([`crate::orders`]). The cut is a time: the close time of the last revealed base
+//! candle. Commands carry the cut they were given at, so results depend on the base candles
+//! only, never on the timeframe the chart shows. [`simulate`] turns them into trades and
+//! [`Stats`]; nothing else computes results, so a file gives the same numbers everywhere.
+//! See ADR 0005 and ADR 0008. A session may also carry marks ([`crate::marks`]), which never
+//! change a result.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::decimal::JS_SAFE_MAX;
-use crate::drawing::{Anchor, rescale_ticks};
+use crate::drawing::rescale_ticks;
 use crate::marks::{MAX_MARKS, Mark, MarkBody, check_all};
 use crate::model::{Candle, Instrument, InstrumentId};
-use crate::position::{Side, Status, resolve_iter};
+use crate::orders::{
+    Account, Book, Cancelled, NewOrder, OrderSide, OrderType, PendingOrder, PositionView, TakeEdit,
+};
+pub use crate::orders::{ExitReason, Trade};
+use crate::position::Side;
 use crate::timeframe::Timeframe;
 
-/// The newest file version this code reads and writes: version 3 adds marks to version 2.
-/// A session without marks is written as version 2; version 1 files are read too.
-pub const VERSION: u32 = 3;
+/// The newest file version this code reads and writes: version 4 adds the account and the
+/// order commands to version 3, which adds marks to version 2. A session is written in the
+/// oldest version that holds it, so older apps still open what they can; version 1 files are
+/// read too.
+pub const VERSION: u32 = 4;
+/// The starting balance of a new session, in whole quote units (× 10^price_scale ticks).
+pub const DEFAULT_ACCOUNT_BALANCE_QUOTE: i64 = 10_000;
+/// The fee of a new session: 0.1 %, Binance spot.
+pub const DEFAULT_FEE_PPM: u32 = 1_000;
 pub const MAX_CANDLES: usize = 200_000;
 pub const MAX_COMMANDS: usize = 10_000;
 pub const MAX_FILE_BYTES: usize = 32 * 1024 * 1024;
@@ -32,7 +43,8 @@ pub const MAX_NAME_BYTES: usize = 64;
 
 /// What the user did at a cut. `time` is that cut: the close time of the last revealed
 /// base candle when the command was given. JSON is `{ "kind": "open", ... }` with camelCase
-/// fields.
+/// fields. `open` and `edit` are the commands of versions 1 to 3, kept for their files:
+/// `open` is a market order of the whole legacy balance, `edit` is `protect`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -41,7 +53,8 @@ pub const MAX_NAME_BYTES: usize = 64;
     deny_unknown_fields
 )]
 pub enum Command {
-    /// A market trade, filled at the close of the base candle that closes at `time`.
+    /// A market order filled at the close of the base candle that closes at `time`, of
+    /// `max(1, floor(balance × 10^qty_scale / close))` quantity ticks.
     Open {
         time: i64,
         side: Side,
@@ -56,71 +69,82 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         take: Option<i64>,
     },
-    /// Closes the open trade at the close of the base candle that closes at `time`.
+    /// Closes the whole position at the close of the base candle that closes at `time`.
     Close { time: i64 },
+    /// A new order ([`Book::place`]); `id` must be the id the session gives it.
+    Order {
+        time: i64,
+        id: u32,
+        side: OrderSide,
+        #[serde(rename = "type")]
+        kind: OrderType,
+        qty: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        price: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stop: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        take: Option<i64>,
+    },
+    /// Cancels a pending order ([`Book::cancel`]).
+    Cancel { time: i64, id: u32 },
+    /// New price and/or quantity of a pending limit ([`Book::modify`]).
+    Modify {
+        time: i64,
+        id: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        price: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        qty: Option<i64>,
+    },
+    /// New stop and/or take of the position ([`Book::protect`]); `noTake` removes the take.
+    Protect {
+        time: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stop: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        take: Option<i64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_take: bool,
+    },
 }
 
 impl Command {
     pub fn time(&self) -> i64 {
         match *self {
-            Command::Open { time, .. } | Command::Edit { time, .. } | Command::Close { time } => {
-                time
-            }
+            Command::Open { time, .. }
+            | Command::Edit { time, .. }
+            | Command::Close { time }
+            | Command::Order { time, .. }
+            | Command::Cancel { time, .. }
+            | Command::Modify { time, .. }
+            | Command::Protect { time, .. } => time,
+        }
+    }
+
+    /// `open`, `edit` and `close`: the commands a file of version 1 to 3 may hold.
+    pub fn is_legacy(&self) -> bool {
+        matches!(
+            self,
+            Command::Open { .. } | Command::Edit { .. } | Command::Close { .. }
+        )
+    }
+
+    fn kind(&self) -> &'static str {
+        match self {
+            Command::Open { .. } => "open",
+            Command::Edit { .. } => "edit",
+            Command::Close { .. } => "close",
+            Command::Order { .. } => "order",
+            Command::Cancel { .. } => "cancel",
+            Command::Modify { .. } => "modify",
+            Command::Protect { .. } => "protect",
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ExitReason {
-    Take,
-    Stop,
-    Manual,
-    /// Still open at the cut.
-    Open,
-    /// Still open when the replay caught up with real time, where the backtest ends
-    /// (ADR 0008, decision 9). Like an open trade it has no exit and does not count in the
-    /// statistics.
-    Unfinished,
-}
-
-impl ExitReason {
-    /// Take, stop or manual: the trade has an exit and counts in the statistics.
-    pub fn is_closed(self) -> bool {
-        !matches!(self, ExitReason::Open | ExitReason::Unfinished)
-    }
-}
-
-/// One trade. Prices are ticks; `entry_time` and `exit_time` are the open times of the base
-/// candles it filled on, so a chart of any timeframe puts them in the bar that contains them;
-/// `entry_fill_time` and `exit_fill_time` are the close times of those candles, the time the
-/// fill is known (an open or a close is given at that time). An open trade has no exit and
-/// its `r` is marked to the close of the base candle at the cut.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Trade {
-    pub side: Side,
-    pub entry_time: i64,
-    /// Close time of the entry candle.
-    pub entry_fill_time: i64,
-    pub entry_price: i64,
-    /// The stop at entry; R is measured against it.
-    pub initial_stop: i64,
-    /// The levels in force at the exit (or now, while open).
-    pub stop: i64,
-    pub take: i64,
-    pub exit_time: Option<i64>,
-    /// Close time of the exit candle.
-    pub exit_fill_time: Option<i64>,
-    pub exit_price: Option<i64>,
-    pub reason: ExitReason,
-    /// The exit candle touched both stop and take; it counts as a stop.
-    pub ambiguous: bool,
-    /// (exit - entry) / (entry - initial stop); the same formula holds for shorts.
-    pub r: f64,
-}
-
-/// Statistics over the closed trades, in R. Open trades do not count.
+/// Statistics over the closed trades, in R and in quote price ticks. Open trades do not
+/// count.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Stats {
@@ -139,17 +163,42 @@ pub struct Stats {
     /// positive number.
     pub max_drawdown_r: f64,
     pub longest_losing_streak: u32,
+    /// Sum of the trades' net P&L.
+    pub net_pnl: i64,
+    /// Sum of the trades' fees.
+    pub fees: i64,
+    /// `net_pnl` in percent of the starting balance.
+    pub return_pct: f64,
+    /// Starting balance plus `net_pnl`.
+    pub balance: i64,
+    /// Deepest fall of the balance after each closed trade below its peak (which starts at
+    /// the starting balance), as a positive number.
+    pub max_drawdown: i64,
+    /// Deepest such fall in percent of its peak; it may come from another trade than
+    /// `max_drawdown`.
+    pub max_drawdown_pct: f64,
 }
 
+/// What a session comes to at its cut.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Simulation {
+    /// Closed trades, then the open one.
     pub trades: Vec<Trade>,
     pub stats: Stats,
+    pub position: Option<PositionView>,
+    /// Pending orders.
+    pub orders: Vec<PendingOrder>,
+    /// Orders the session cancelled by itself.
+    pub cancelled: Vec<Cancelled>,
+    /// Free funds for a new order that opens or adds ([`Book::free`]).
+    pub free: i64,
 }
 
 impl Simulation {
-    /// The backtest ended at real time: the trade still open there is unfinished. The
-    /// statistics do not change, since an open trade never counted in them.
+    /// The backtest ended at real time: the trade still open there is unfinished; pending
+    /// orders stay unfilled. The statistics do not change, since an open trade never counted
+    /// in them.
     pub fn at_real_time(mut self) -> Simulation {
         if let Some(t) = self.trades.last_mut()
             && t.reason == ExitReason::Open
@@ -157,6 +206,18 @@ impl Simulation {
             t.reason = ExitReason::Unfinished;
         }
         self
+    }
+}
+
+/// The account of a file of version 1 to 3: 10 000 in quote (at most 2^53 - 1 price ticks)
+/// and no fee, so R comes out as before orders.
+pub fn legacy_account(price_scale: u8) -> Account {
+    let balance = i128::from(DEFAULT_ACCOUNT_BALANCE_QUOTE)
+        .saturating_mul(10_i128.saturating_pow(u32::from(price_scale)))
+        .min(i128::from(JS_SAFE_MAX));
+    Account {
+        balance: balance as i64,
+        fee_ppm: 0,
     }
 }
 
@@ -174,114 +235,172 @@ pub(crate) fn closing_at(base: Timeframe, candles: &[Candle], t: i64) -> Option<
         .map(|_| i)
 }
 
-struct Running {
-    base: Timeframe,
-    side: Side,
-    /// Index of the candle the trade was filled on.
-    entry: usize,
-    entry_price: i64,
-    initial_stop: i64,
-    stop: i64,
-    take: i64,
-    /// The first candle not yet checked for a hit.
-    next: usize,
-}
-
-impl Running {
-    fn r_at(&self, exit: i64) -> f64 {
-        let (e, x, s) = (
-            i128::from(self.entry_price),
-            i128::from(exit),
-            i128::from(self.initial_stop),
-        );
-        (x - e) as f64 / (e - s) as f64
-    }
-
-    fn trade(&self, candles: &[Candle], exit: Option<(usize, i64)>, reason: ExitReason) -> Trade {
-        Trade {
-            side: self.side,
-            entry_time: candles[self.entry].open_time,
-            entry_fill_time: self.base.close_time(candles[self.entry].open_time),
-            entry_price: self.entry_price,
-            initial_stop: self.initial_stop,
-            stop: self.stop,
-            take: self.take,
-            exit_time: exit.map(|(i, _)| candles[i].open_time),
-            exit_fill_time: exit.map(|(i, _)| self.base.close_time(candles[i].open_time)),
-            exit_price: exit.map(|(_, p)| p),
-            reason,
-            ambiguous: false,
-            r: 0.0,
-        }
-    }
-
-    fn finish(
-        &self,
-        candles: &[Candle],
-        exit: usize,
-        exit_price: i64,
-        reason: ExitReason,
-        ambiguous: bool,
-    ) -> Trade {
-        Trade {
-            ambiguous,
-            r: self.r_at(exit_price),
-            ..self.trade(candles, Some((exit, exit_price)), reason)
-        }
-    }
-
-    /// Checks candles `next..=to` for a hit with [`resolve_iter`]; returns the closed trade.
-    fn advance(&mut self, candles: &[Candle], to: usize) -> Option<Trade> {
-        if self.next > to {
-            return None;
-        }
-        let from = self.next;
-        self.next = to + 1;
-        let entry = Anchor {
-            t: candles[from - 1].open_time,
-            p: self.entry_price,
-        };
-        let end_t = candles[to].open_time;
-        let out = resolve_iter(
-            self.side,
-            entry,
-            self.stop,
-            self.take,
-            end_t,
-            candles[from..=to].iter().copied(),
-        );
-        let exit_time = out.exit_time?;
-        let at = from + candles[from..=to].partition_point(|c| c.open_time < exit_time);
-        // A candle that opens beyond the level (a gap) fills at its open, not at the level.
-        let open = candles[at].open;
-        let long = self.side == Side::Long;
-        let (price, reason) = match out.status {
-            Status::Stop if long => (self.stop.min(open), ExitReason::Stop),
-            Status::Stop => (self.stop.max(open), ExitReason::Stop),
-            Status::Take if long => (self.take.max(open), ExitReason::Take),
-            Status::Take => (self.take.min(open), ExitReason::Take),
-            Status::Open => return None,
-        };
-        Some(self.finish(candles, at, price, reason, out.ambiguous))
-    }
-}
-
-/// Long: stop < price < take; short: take < price < stop.
-fn check_levels(side: Side, price: i64, stop: i64, take: i64) -> Result<(), String> {
-    for (name, v) in [("stop", stop), ("take", take)] {
-        if v.unsigned_abs() > JS_SAFE_MAX.unsigned_abs() {
+/// The legacy levels check, with its messages: long stop < price < take, short mirrored.
+fn check_levels(side: Side, price: i64, stop: i64, take: Option<i64>) -> Result<(), String> {
+    for (name, v) in [("stop", Some(stop)), ("take", take)] {
+        if let Some(v) = v
+            && v.unsigned_abs() > JS_SAFE_MAX.unsigned_abs()
+        {
             return Err(format!("{name} {v} is outside ±(2^53 - 1)"));
         }
     }
+    let take_ok = |above: bool| take.is_none_or(|k| if above { price < k } else { k < price });
+    let shown = take.map_or("none".to_string(), |k| k.to_string());
     match side {
-        Side::Long if !(stop < price && price < take) => Err(format!(
-            "a long trade needs stop < price < take (stop {stop}, price {price}, take {take})"
+        Side::Long if !(stop < price && take_ok(true)) => Err(format!(
+            "a long trade needs stop < price < take (stop {stop}, price {price}, take {shown})"
         )),
-        Side::Short if !(take < price && price < stop) => Err(format!(
-            "a short trade needs take < price < stop (take {take}, price {price}, stop {stop})"
+        Side::Short if !(price < stop && take_ok(false)) => Err(format!(
+            "a short trade needs take < price < stop (take {shown}, price {price}, stop {stop})"
         )),
         _ => Ok(()),
     }
+}
+
+/// Quantity ticks of a legacy `open`: the whole starting balance at `close`, at least one.
+fn legacy_qty(account: Account, qty_scale: u8, close: i64) -> i64 {
+    if close <= 0 {
+        // `Book::place` refuses the price.
+        return 1;
+    }
+    let q = i128::from(account.balance)
+        .saturating_mul(10_i128.saturating_pow(u32::from(qty_scale)))
+        / i128::from(close);
+    q.clamp(1, i128::from(JS_SAFE_MAX)) as i64
+}
+
+/// One command at the close `close` of its candle.
+fn apply(
+    book: &mut Book,
+    cmd: &Command,
+    close: i64,
+    account: Account,
+    qty_scale: u8,
+) -> Result<(), String> {
+    let levels = |b: &Book| b.position(close).map(|p| (p.side, p.stop, p.take));
+    match *cmd {
+        Command::Open {
+            time,
+            side: s,
+            stop,
+            take,
+        } => {
+            if book.position(close).is_some() {
+                return Err("a trade is already open".into());
+            }
+            check_levels(s, close, stop, Some(take))?;
+            let order = NewOrder {
+                side: match s {
+                    Side::Long => OrderSide::Buy,
+                    Side::Short => OrderSide::Sell,
+                },
+                kind: OrderType::Market,
+                qty: legacy_qty(account, qty_scale, close),
+                price: None,
+                stop: Some(stop),
+                take: Some(take),
+            };
+            book.place(time, close, order).map(|_| ())
+        }
+        Command::Edit { time, stop, take } => {
+            let Some((s, cur_stop, cur_take)) = levels(book) else {
+                return Err("no open trade to edit".into());
+            };
+            if stop.is_none() && take.is_none() {
+                return Err("an edit must set the stop or the take".into());
+            }
+            check_levels(s, close, stop.unwrap_or(cur_stop), take.or(cur_take))?;
+            let edit = take.map_or(TakeEdit::Keep, TakeEdit::Set);
+            book.protect(time, close, stop, edit)
+        }
+        Command::Close { time } => {
+            if book.position(close).is_none() {
+                return Err("no open trade to close".into());
+            }
+            book.close_all(time, close)
+        }
+        Command::Order {
+            time,
+            id,
+            side,
+            kind,
+            qty,
+            price,
+            stop,
+            take,
+        } => {
+            let next = book.next_id();
+            if id != next {
+                return Err(format!("the order id {id} is not the next id {next}"));
+            }
+            let order = NewOrder {
+                side,
+                kind,
+                qty,
+                price,
+                stop,
+                take,
+            };
+            book.place(time, close, order).map(|_| ())
+        }
+        Command::Cancel { time, id } => book.cancel(time, id),
+        Command::Modify {
+            time,
+            id,
+            price,
+            qty,
+        } => book.modify(time, close, id, price, qty),
+        Command::Protect {
+            time,
+            stop,
+            take,
+            no_take,
+        } => {
+            let edit = match (take, no_take) {
+                (Some(_), true) => {
+                    return Err("a protect cannot both set and clear the take".into());
+                }
+                (Some(k), false) => TakeEdit::Set(k),
+                (None, true) => TakeEdit::Clear,
+                (None, false) => TakeEdit::Keep,
+            };
+            book.protect(time, close, stop, edit)
+        }
+    }
+}
+
+/// Every money value a simulation gives out must fit ±(2^53 - 1), the range JSON numbers
+/// keep exact: a gap at an absurd price could move one past it, and the book clamps rather
+/// than fails.
+fn check_money(sim: &Simulation) -> Result<(), String> {
+    // The name is built only for the value that fails.
+    let fits = |v: i64, name: &dyn Fn() -> String| {
+        if v.unsigned_abs() > JS_SAFE_MAX.unsigned_abs() {
+            return Err(format!("{} ({v}) is outside ±(2^53 - 1)", name()));
+        }
+        Ok(())
+    };
+    for (i, t) in sim.trades.iter().enumerate() {
+        let n = i + 1;
+        fits(t.risk, &|| format!("the risk of trade {n}"))?;
+        fits(t.pnl, &|| format!("the P&L of trade {n}"))?;
+        fits(t.fees, &|| format!("the fees of trade {n}"))?;
+        for (j, f) in t.fills.iter().enumerate() {
+            fits(f.fee, &|| format!("the fee of fill {} of trade {n}", j + 1))?;
+        }
+    }
+    if let Some(p) = &sim.position {
+        fits(p.risk, &|| "the risk of the position".into())?;
+        fits(p.unrealized, &|| {
+            "the unrealized P&L of the position".into()
+        })?;
+    }
+    let s = &sim.stats;
+    fits(sim.free, &|| "the free funds".into())?;
+    fits(s.net_pnl, &|| "the net P&L".into())?;
+    fits(s.fees, &|| "the fees".into())?;
+    fits(s.balance, &|| "the balance".into())?;
+    fits(s.max_drawdown, &|| "the largest drawdown".into())
 }
 
 /// Plays `commands` over the `base` candles (ascending by `open_time`) from the cut
@@ -289,28 +408,32 @@ fn check_levels(side: Side, price: i64, stop: i64, take: i64) -> Result<(), Stri
 /// Both cuts and every command time must be the close time of a candle
 /// ([`Timeframe::close_time`]). Commands must be in time order, inside `start..=cut`, and
 /// valid at the close of their candle; the first one that is not is reported (numbered
-/// from 1).
+/// from 1). `instrument_scales` is `(price_scale, qty_scale)`; money is in quote price
+/// ticks of `account`.
 ///
-/// Rules (ADR 0005, ADR 0008): one trade at a time; open and close fill at the close of
-/// the candle ending at their time; stop and take are checked on the candles after it,
-/// like a position drawing, and fill at their level, or at the candle's open when it opens
-/// beyond the level; an edit applies from the next candle. Commands at a time come after
-/// that candle's hit check.
+/// Rules (ADR 0005, ADR 0008, [`crate::orders`]): orders net into one position; market
+/// orders and closes fill at the close of the candle ending at their time; limits, stop and
+/// take are checked on the candles after it, and fill at their level, or at the candle's
+/// open when it opens beyond the level; a protect applies from the next candle. Commands at
+/// a time come after that candle's check. A legacy `open` buys or sells the whole starting
+/// balance; with the legacy account (no fee) its R is that of the version 1 to 3 rules.
 pub fn simulate(
     base: Timeframe,
     candles: &[Candle],
     start: i64,
     cut: i64,
+    instrument_scales: (u8, u8),
+    account: Account,
     commands: &[Command],
 ) -> Result<Simulation, String> {
     if start > cut {
         return Err(format!("the start {start} is after the cut {cut}"));
     }
-    if closing_at(base, candles, start).is_none() {
+    let Some(start_i) = closing_at(base, candles, start) else {
         return Err(format!(
             "the start {start} is not the close time of a candle"
         ));
-    }
+    };
     let Some(cut_i) = closing_at(base, candles, cut) else {
         return Err(format!("the cut {cut} is not the close time of a candle"));
     };
@@ -320,8 +443,12 @@ pub fn simulate(
             commands.len()
         ));
     }
-    let mut trades = Vec::new();
-    let mut open: Option<Running> = None;
+    account.check()?;
+    let (price_scale, qty_scale) = instrument_scales;
+    let mut book = Book::new(base, account, price_scale, qty_scale);
+    // The candle closing at the start is checked too: nothing is pending there yet, but the
+    // book learns its open time for a market order at the start.
+    let mut next = start_i;
     let mut last = start;
     for (i, cmd) in commands.iter().enumerate() {
         let n = i + 1;
@@ -342,73 +469,40 @@ pub fn simulate(
                 "command {n}: time {t} is not the close time of a candle"
             ));
         };
-        if let Some(r) = open.as_mut()
-            && let Some(done) = r.advance(candles, b)
-        {
-            trades.push(done);
-            open = None;
+        if next <= b {
+            candles[next..=b].iter().for_each(|c| book.on_candle(c));
+            next = b + 1;
         }
-        let close = candles[b].close;
-        match *cmd {
-            Command::Open {
-                side, stop, take, ..
-            } => {
-                if open.is_some() {
-                    return Err(format!("command {n}: a trade is already open"));
-                }
-                check_levels(side, close, stop, take).map_err(|e| format!("command {n}: {e}"))?;
-                open = Some(Running {
-                    base,
-                    side,
-                    entry: b,
-                    entry_price: close,
-                    initial_stop: stop,
-                    stop,
-                    take,
-                    next: b + 1,
-                });
-            }
-            Command::Edit { stop, take, .. } => {
-                let Some(r) = open.as_mut() else {
-                    return Err(format!("command {n}: no open trade to edit"));
-                };
-                if stop.is_none() && take.is_none() {
-                    return Err(format!(
-                        "command {n}: an edit must set the stop or the take"
-                    ));
-                }
-                let (s, k) = (stop.unwrap_or(r.stop), take.unwrap_or(r.take));
-                check_levels(r.side, close, s, k).map_err(|e| format!("command {n}: {e}"))?;
-                r.stop = s;
-                r.take = k;
-            }
-            Command::Close { .. } => {
-                let Some(r) = open.take() else {
-                    return Err(format!("command {n}: no open trade to close"));
-                };
-                trades.push(r.finish(candles, b, close, ExitReason::Manual, false));
-            }
-        }
+        apply(&mut book, cmd, candles[b].close, account, qty_scale)
+            .map_err(|e| format!("command {n}: {e}"))?;
     }
-    if let Some(mut r) = open {
-        match r.advance(candles, cut_i) {
-            Some(done) => trades.push(done),
-            None => trades.push(Trade {
-                r: r.r_at(candles[cut_i].close),
-                ..r.trade(candles, None, ExitReason::Open)
-            }),
-        }
+    if next <= cut_i {
+        candles[next..=cut_i].iter().for_each(|c| book.on_candle(c));
     }
-    let stats = stats(&trades);
-    Ok(Simulation { trades, stats })
+    let out = book.finish(candles[cut_i].close);
+    let stats = stats(&out.trades, account.balance);
+    let sim = Simulation {
+        trades: out.trades,
+        stats,
+        position: out.position,
+        orders: out.orders,
+        cancelled: out.cancelled,
+        free: out.free,
+    };
+    check_money(&sim)?;
+    Ok(sim)
 }
 
-/// Statistics over the closed trades, summed in trade order.
-pub fn stats(trades: &[Trade]) -> Stats {
+/// Statistics over the closed trades, summed in trade order; `balance` is the starting
+/// balance.
+pub fn stats(trades: &[Trade], balance: i64) -> Stats {
     let (mut count, mut wins, mut losses) = (0u32, 0u32, 0u32);
     let (mut total, mut gross_win, mut gross_loss) = (0.0f64, 0.0f64, 0.0f64);
     let (mut peak, mut max_dd) = (0.0f64, 0.0f64);
     let (mut streak, mut longest) = (0u32, 0u32);
+    let start = i128::from(balance);
+    let (mut net, mut fees) = (0i128, 0i128);
+    let (mut top, mut max_down, mut max_down_pct) = (start, 0i128, 0.0f64);
     for t in trades.iter().filter(|t| t.reason.is_closed()) {
         count += 1;
         total += t.r;
@@ -426,8 +520,18 @@ pub fn stats(trades: &[Trade]) -> Stats {
         }
         peak = peak.max(total);
         max_dd = max_dd.max(peak - total);
+        net += i128::from(t.pnl);
+        fees += i128::from(t.fees);
+        let equity = start + net;
+        top = top.max(equity);
+        let down = top - equity;
+        max_down = max_down.max(down);
+        if top > 0 {
+            max_down_pct = max_down_pct.max(down as f64 * 100.0 / top as f64);
+        }
     }
     let ratio = |a: f64, b: u32| if b == 0 { 0.0 } else { a / f64::from(b) };
+    let clamp = |v: i128| v.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
     Stats {
         count,
         wins,
@@ -438,6 +542,16 @@ pub fn stats(trades: &[Trade]) -> Stats {
         profit_factor: (losses > 0).then(|| gross_win / -gross_loss),
         max_drawdown_r: max_dd,
         longest_losing_streak: longest,
+        net_pnl: clamp(net),
+        fees: clamp(fees),
+        return_pct: if balance > 0 {
+            net as f64 * 100.0 / balance as f64
+        } else {
+            0.0
+        },
+        balance: clamp(start + net),
+        max_drawdown: clamp(max_down),
+        max_drawdown_pct: max_down_pct,
     }
 }
 
@@ -472,6 +586,8 @@ pub struct ReplayFile {
     /// Drawings, notes and indicators made during the session, in the order they were made
     /// ([`crate::marks`]); written as version 3, and only when there are any.
     pub marks: Vec<Mark>,
+    /// Balance and fee; a file of version 1 to 3 has the [`legacy_account`].
+    pub account: Account,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -503,9 +619,12 @@ struct Body {
     #[serde(default)]
     caught_up_at: Option<i64>,
     sha256: String,
+    /// Present only in version 4.
+    #[serde(default)]
+    account: Option<Account>,
     #[serde(deserialize_with = "capped_commands")]
     commands: Vec<Command>,
-    /// Present only in version 3; `None` when the field is missing.
+    /// Present only in version 3 and 4; `None` when the field is missing.
     #[serde(default, deserialize_with = "capped_marks")]
     marks: Option<Vec<Mark>>,
     #[serde(deserialize_with = "capped_candles")]
@@ -722,8 +841,9 @@ fn timeframe(code: &str) -> Result<Timeframe, String> {
 }
 
 impl ReplayFile {
-    /// The session with every price at `price_scale` and every volume at `qty_scale`
-    /// decimals (rounded half away from zero); `None` when a value overflows. The result
+    /// The session with every price (levels, order prices and the balance too) at
+    /// `price_scale` and every volume and order quantity at `qty_scale` decimals (rounded
+    /// half away from zero); `None` when a value overflows. The result
     /// may break a rule after rounding: check its candles and marks and simulate it again.
     pub fn rescaled(&self, price_scale: u8, qty_scale: u8) -> Option<ReplayFile> {
         let (pf, qf) = (self.instrument.price_scale, self.instrument.qty_scale);
@@ -742,6 +862,7 @@ impl ReplayFile {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
+        let qx = |v: i64| rescale_ticks(v, qf, qty_scale);
         // `Some(None)`: no level to move; `None`: it overflowed.
         let level = |v: Option<i64>| match v {
             None => Some(None),
@@ -769,6 +890,51 @@ impl ReplayFile {
                         take: level(take)?,
                     },
                     Command::Close { time } => Command::Close { time },
+                    Command::Order {
+                        time,
+                        id,
+                        side,
+                        kind,
+                        qty,
+                        price,
+                        stop,
+                        take,
+                    } => Command::Order {
+                        time,
+                        id,
+                        side,
+                        kind,
+                        qty: qx(qty)?,
+                        price: level(price)?,
+                        stop: level(stop)?,
+                        take: level(take)?,
+                    },
+                    Command::Cancel { time, id } => Command::Cancel { time, id },
+                    Command::Modify {
+                        time,
+                        id,
+                        price,
+                        qty,
+                    } => Command::Modify {
+                        time,
+                        id,
+                        price: level(price)?,
+                        qty: match qty {
+                            None => None,
+                            Some(q) => Some(qx(q)?),
+                        },
+                    },
+                    Command::Protect {
+                        time,
+                        stop,
+                        take,
+                        no_take,
+                    } => Command::Protect {
+                        time,
+                        stop: level(stop)?,
+                        take: level(take)?,
+                        no_take,
+                    },
                 })
             })
             .collect::<Option<Vec<_>>>()?;
@@ -787,6 +953,10 @@ impl ReplayFile {
                 Some(Mark { time: m.time, body })
             })
             .collect::<Option<Vec<_>>>()?;
+        let account = Account {
+            balance: px(self.account.balance)?,
+            ..self.account
+        };
         let mut instrument = self.instrument.clone();
         instrument.price_scale = price_scale;
         instrument.qty_scale = qty_scale;
@@ -795,6 +965,7 @@ impl ReplayFile {
             candles,
             commands,
             marks,
+            account,
             ..self.clone()
         })
     }
@@ -813,11 +984,14 @@ impl ReplayFile {
                 return Err("a replay that caught up has no candle after its cut".into());
             }
         }
+        let i = &self.instrument;
         let sim = simulate(
             self.base,
             &self.candles,
             self.start,
             self.cut,
+            (i.price_scale, i.qty_scale),
+            self.account,
             &self.commands,
         )?;
         Ok(if self.caught_up_at.is_some() {
@@ -828,9 +1002,11 @@ impl ReplayFile {
     }
 
     /// The file text: JSON with one command, one mark and one candle
-    /// (`[time, open, high, low, close, volume]`) per line, so two files diff well. A session
-    /// with marks is version 3, with `"marks"` after the commands; one without is version 2,
-    /// the same bytes as before marks existed.
+    /// (`[time, open, high, low, close, volume]`) per line, so two files diff well. The
+    /// version is the oldest that holds the session: 4, with `"account"` after the
+    /// instrument, for an account other than the [`legacy_account`] or an order command;
+    /// otherwise 3 with marks (`"marks"` after the commands) and 2 without, the same bytes as
+    /// before.
     pub fn to_json(&self) -> String {
         let i = &self.instrument;
         let instrument = FileInstrument {
@@ -849,11 +1025,21 @@ impl ReplayFile {
             }
         };
         let commands = lines(self.commands.iter().map(line).collect());
+        let v4 = self.account != legacy_account(i.price_scale)
+            || !self.commands.iter().all(Command::is_legacy);
         let (version, marks) = if self.marks.is_empty() {
             (2, String::new())
         } else {
             let marks = lines(self.marks.iter().map(line).collect());
-            (VERSION, format!("  \"marks\": {marks},\n"))
+            (3, format!("  \"marks\": {marks},\n"))
+        };
+        let (version, account) = if v4 {
+            (
+                VERSION,
+                format!("  \"account\": {},\n", line(&self.account)),
+            )
+        } else {
+            (version, String::new())
         };
         let candles = lines(
             self.candles
@@ -870,7 +1056,7 @@ impl ReplayFile {
             .caught_up_at
             .map_or(String::new(), |t| format!("  \"caughtUpAt\": {t},\n"));
         format!(
-            "{{\n  \"version\": {version},\n  \"instrument\": {},\n  \"base\": {},\n  \"start\": {},\n  \"cut\": {},\n{caught_up}  \"sha256\": \"{}\",\n  \"commands\": {commands},\n{marks}  \"candles\": {candles}\n}}\n",
+            "{{\n  \"version\": {version},\n  \"instrument\": {},\n{account}  \"base\": {},\n  \"start\": {},\n  \"cut\": {},\n{caught_up}  \"sha256\": \"{}\",\n  \"commands\": {commands},\n{marks}  \"candles\": {candles}\n}}\n",
             line(&instrument),
             line(&self.base.code()),
             self.start,
@@ -879,11 +1065,13 @@ impl ReplayFile {
         )
     }
 
-    /// Reads a file of version 1, 2 or 3 and checks everything: size, version, limits, candle
-    /// order and range, the hash, that the commands simulate and, for version 3, the marks
-    /// ([`check_all`]). Only version 3 may hold `marks`; a missing or empty list is no marks.
-    /// A version 1 file comes back in times ([`from_v1`]), so saving it again writes version
-    /// 2. Returns the file and its simulation.
+    /// Reads a file of version 1 to 4 and checks everything: size, version, limits, candle
+    /// order and range, the hash, the account, that the commands simulate and, for version 3
+    /// and 4, the marks ([`check_all`]). Only version 3 and 4 may hold `marks`; a missing or
+    /// empty list is no marks. Only version 4 holds the account (required there) and the
+    /// order commands; older files get the [`legacy_account`]. A version 1 file comes back in
+    /// times ([`from_v1`]), so saving it again writes version 2. Returns the file and its
+    /// simulation.
     pub fn from_json(bytes: &[u8]) -> Result<(ReplayFile, Simulation), String> {
         if bytes.len() > MAX_FILE_BYTES {
             return Err(format!(
@@ -910,6 +1098,7 @@ impl ReplayFile {
                 let (start, cut, commands) =
                     from_v1(base, &candles, body.start, body.current, &body.commands)?;
                 ReplayFile {
+                    account: legacy_account(instrument.price_scale),
                     instrument,
                     base,
                     candles,
@@ -920,11 +1109,31 @@ impl ReplayFile {
                     marks: Vec::new(),
                 }
             }
-            v @ (2 | VERSION) => {
+            v @ 2..=VERSION => {
                 let body: Body = serde_json::from_slice(bytes).map_err(not_a_file)?;
                 if v == 2 && body.marks.is_some() {
                     return Err(no_marks(2));
                 }
+                let account = match (v, body.account) {
+                    (VERSION, Some(a)) => a,
+                    (VERSION, None) => return Err("a version 4 file needs an account".into()),
+                    (v, Some(_)) => {
+                        return Err(format!(
+                            "a version {v} file has no account; an account needs version 4"
+                        ));
+                    }
+                    (_, None) => legacy_account(body.instrument.price_scale),
+                };
+                if v < VERSION
+                    && let Some(i) = body.commands.iter().position(|c| !c.is_legacy())
+                {
+                    return Err(format!(
+                        "command {}: a version {v} file has only open, edit and close commands; {} needs version 4",
+                        i + 1,
+                        body.commands[i].kind()
+                    ));
+                }
+                account.check()?;
                 let base = timeframe(&body.base)?;
                 let (instrument, candles) =
                     checked(base, body.instrument, &body.candles, &body.sha256)?;
@@ -937,6 +1146,7 @@ impl ReplayFile {
                     commands: body.commands,
                     caught_up_at: body.caught_up_at,
                     marks: body.marks.unwrap_or_default(),
+                    account,
                 }
             }
             v => {

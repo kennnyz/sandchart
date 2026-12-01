@@ -537,7 +537,7 @@ impl View {
         self.put_price(&mut m, "entryPrice", Some(t.entry_price));
         self.put_price(&mut m, "initialStop", Some(t.initial_stop));
         self.put_price(&mut m, "stop", Some(t.stop));
-        self.put_price(&mut m, "take", Some(t.take));
+        self.put_price(&mut m, "take", t.take);
         m.insert(
             "exit".into(),
             t.exit_time.map_or(Value::Null, |e| self.bar(e)),
@@ -566,7 +566,7 @@ impl View {
             open.map_or(Value::Null, |t| self.trade(t)),
         );
         m.insert("closedTrades".into(), closed.into());
-        m.insert("stats".into(), json!(st.stats));
+        m.insert("stats".into(), wire::stats(&st.stats));
         m.insert("caughtUp".into(), st.caught_up.into());
         m.insert(
             "marks".into(),

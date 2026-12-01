@@ -17,7 +17,6 @@ use serde::{Deserialize, Serialize};
 use crate::decimal::JS_SAFE_MAX;
 use crate::model::Candle;
 use crate::position::Side;
-use crate::replay::ExitReason;
 use crate::timeframe::Timeframe;
 
 /// Fees are in parts per million; money keeps this factor so a fee is exact.
@@ -61,6 +60,9 @@ pub enum OrderType {
     Limit,
 }
 
+/// Largest fee: 10 % of a fill's value.
+pub const MAX_FEE_PPM: u32 = 100_000;
+
 /// Session money settings. `balance` in quote price ticks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -68,6 +70,52 @@ pub struct Account {
     pub balance: i64,
     /// Fee of every fill, in parts per million of its value (0.1 % = 1 000).
     pub fee_ppm: u32,
+}
+
+impl Account {
+    /// A balance above 0 and at most 2^53 - 1, a fee of at most [`MAX_FEE_PPM`].
+    pub fn check(&self) -> Result<(), String> {
+        if self.balance <= 0 {
+            return Err(format!(
+                "the account balance must be above 0, not {}",
+                self.balance
+            ));
+        }
+        if self.balance > JS_SAFE_MAX {
+            return Err(format!(
+                "the account balance {} is above 2^53 - 1",
+                self.balance
+            ));
+        }
+        if self.fee_ppm > MAX_FEE_PPM {
+            return Err(format!(
+                "the account fee {} ppm is above {MAX_FEE_PPM} ppm (10 %)",
+                self.fee_ppm
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExitReason {
+    Take,
+    Stop,
+    Manual,
+    /// Still open at the cut.
+    Open,
+    /// Still open when the replay caught up with real time, where the backtest ends
+    /// (ADR 0008, decision 9). Like an open trade it has no exit and does not count in the
+    /// statistics.
+    Unfinished,
+}
+
+impl ExitReason {
+    /// Take, stop or manual: the trade has an exit and counts in the statistics.
+    pub fn is_closed(self) -> bool {
+        !matches!(self, ExitReason::Open | ExitReason::Unfinished)
+    }
 }
 
 /// One execution.
@@ -165,6 +213,8 @@ pub struct Trade {
     pub risk: i64,
     /// Net of fees; while open, the rest is marked to the close at the cut.
     pub pnl: i64,
+    /// All fees of the trade, rounded once: the sum of the rounded fees of its fills may
+    /// differ from it by a tick or so.
     pub fees: i64,
     /// `pnl / risk` on the exact values.
     pub r: f64,
@@ -264,6 +314,15 @@ fn clamp_i64(v: i128) -> i64 {
 fn check_range(name: &str, v: i64) -> Result<(), String> {
     if v.unsigned_abs() > JS_SAFE_MAX.unsigned_abs() {
         return Err(format!("{name} {v} is outside ±(2^53 - 1)"));
+    }
+    Ok(())
+}
+
+/// A price, stop or take: inside ±(2^53 − 1) and above 0.
+fn check_price(name: &str, v: i64) -> Result<(), String> {
+    check_range(name, v)?;
+    if v <= 0 {
+        return Err(format!("the {name} must be above 0, not {v}"));
     }
     Ok(())
 }
@@ -398,6 +457,8 @@ pub struct Book {
     next_id: u32,
     trades: Vec<Trade>,
     cancelled: Vec<Cancelled>,
+    /// Open and close time of the last candle given to [`Book::on_candle`].
+    last: Option<(i64, i64)>,
 }
 
 impl Book {
@@ -417,6 +478,17 @@ impl Book {
             next_id: 1,
             trades: Vec::new(),
             cancelled: Vec::new(),
+            last: None,
+        }
+    }
+
+    /// Open and close time of the candle that closes at `time`, which a market fill at
+    /// `time` fills on: the last candle checked when it closes then, else the `base`
+    /// bucket that ends at `time`.
+    fn candle_at(&self, time: i64) -> (i64, i64) {
+        match self.last {
+            Some((open, close)) if close == time => (open, time),
+            _ => (self.base.bucket_start(time - 1), time),
         }
     }
 
@@ -456,11 +528,15 @@ impl Book {
     ///    take and sell limits the high reached fill at `max(price, open)`, lowest first.
     ///    A stop candle that also touched the take or a sell limit (and had no fill in 1) is
     ///    `ambiguous`. Orders given at or after the candle's open are not checked on it.
+    ///
+    /// A market order given at the candle's close fills on it (its open time dates the fill),
+    /// so give the book every candle, even while nothing is pending.
     pub fn on_candle(&mut self, c: &Candle) {
+        let at = (c.open_time, self.base.close_time(c.open_time));
+        self.last = Some(at);
         let Some(side) = self.entry_side() else {
             return;
         };
-        let at = (c.open_time, self.base.close_time(c.open_time));
         let d = dir(side);
         let entry = OrderSide::of(side);
         let live = |o: &PendingOrder| o.placed <= c.open_time;
@@ -753,7 +829,7 @@ impl Book {
         check_range("quantity", o.qty)?;
         for (name, v) in [("price", o.price), ("stop", o.stop), ("take", o.take)] {
             if let Some(v) = v {
-                check_range(name, v)?;
+                check_price(name, v)?;
             }
         }
         check_range("close", close)?;
@@ -763,6 +839,7 @@ impl Book {
             (OrderType::Market, Some(_)) => return Err("a market order has no price".into()),
             (OrderType::Limit, None) => return Err("a limit order needs a price".into()),
         };
+        check_price("price", price)?;
         let side = o.side.opens();
         let adds = match &self.pos {
             None => {
@@ -814,7 +891,7 @@ impl Book {
             });
             return Ok(id);
         }
-        let at = (self.base.bucket_start(time - 1), time);
+        let at = self.candle_at(time);
         if adds {
             self.fill_entry(at, side, o.qty, close, None, o.stop, o.take);
         } else {
@@ -860,7 +937,7 @@ impl Book {
             o.qty = q;
         }
         if let Some(p) = price {
-            check_range("price", p)?;
+            check_price("price", p)?;
             o.price = p;
         }
         let side = o.side.opens();
@@ -904,9 +981,9 @@ impl Book {
             TakeEdit::Set(k) => Some(k),
             TakeEdit::Clear => None,
         };
-        check_range("stop", s)?;
+        check_price("stop", s)?;
         if let Some(k) = k {
-            check_range("take", k)?;
+            check_price("take", k)?;
         }
         check_levels(pos.side, close, s, k)?;
         let risk = pos.risk_to(s);
@@ -927,7 +1004,7 @@ impl Book {
         };
         check_range("close", close)?;
         let qty = pos.qty;
-        let at = (self.base.bucket_start(time - 1), time);
+        let at = self.candle_at(time);
         self.fill_exit(at, qty, close, ExitReason::Manual);
         Ok(())
     }
@@ -946,25 +1023,34 @@ impl Book {
         clamp_i64((self.cash - locked).div_euclid(self.unit))
     }
 
+    /// The id the next order gets.
+    pub fn next_id(&self) -> u32 {
+        self.next_id
+    }
+
+    /// The open position, its remaining quantity marked to `mark`.
+    pub fn position(&self, mark: i64) -> Option<PositionView> {
+        self.pos.as_ref().map(|pos| PositionView {
+            side: pos.side,
+            qty: pos.qty,
+            avg_entry: clamp_i64(round_div(pos.cost, i128::from(pos.qty) * PPM)),
+            stop: pos.stop,
+            take: pos.take,
+            risk: self.ticks(pos.one_r),
+            unrealized: self.ticks(pos.unrealized(mark)),
+        })
+    }
+
     /// The trades (the open one marked to `cut_close`), pending orders, position,
     /// automatic cancellations and money at the end.
     pub fn finish(mut self, cut_close: i64) -> Outcome {
         let free = self.free();
         let cash = self.ticks(self.cash);
         let mut trades = std::mem::take(&mut self.trades);
-        let position = self.pos.take().map(|pos| {
-            let view = PositionView {
-                side: pos.side,
-                qty: pos.qty,
-                avg_entry: clamp_i64(round_div(pos.cost, i128::from(pos.qty) * PPM)),
-                stop: pos.stop,
-                take: pos.take,
-                risk: self.ticks(pos.one_r),
-                unrealized: self.ticks(pos.unrealized(cut_close)),
-            };
+        let position = self.position(cut_close);
+        if let Some(pos) = self.pos.take() {
             trades.push(self.trade(pos, ExitReason::Open, Some(cut_close)));
-            view
-        });
+        }
         Outcome {
             trades,
             orders: self.pending,

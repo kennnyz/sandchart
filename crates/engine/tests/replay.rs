@@ -242,14 +242,14 @@ async fn commands_are_checked_against_the_revealed_bars() {
         )
     );
     let st = engine.replay_state(TF, u32::MAX, 0).unwrap();
-    let t = st.trades[0];
+    let t = &st.trades[0];
     // Bar 555 closes at 10 555 with a high of 10 605: still open, marked to the close.
     assert_eq!((t.reason, t.entry_price), (ExitReason::Open, 10_550));
     assert!((t.r - 5.0 / 150.0).abs() < 1e-12);
 
     engine.replay_step(5).await.unwrap();
     // Bar 560 reaches 10 610: the take.
-    let t = engine.replay_state(TF, u32::MAX, 0).unwrap().trades[0];
+    let t = engine.replay_state(TF, u32::MAX, 0).unwrap().trades[0].clone();
     assert_eq!(
         (t.reason, t.exit_time),
         (ExitReason::Take, Some(bar(560).open_time))
@@ -371,6 +371,7 @@ fn file_at(price_scale: u8, n: i64) -> sandchart_core::replay::ReplayFile {
         cut: T0 + (550 + n) * H,
         caught_up_at: None,
         marks: Vec::new(),
+        account: sandchart_core::replay::legacy_account(price_scale),
         commands: vec![Command::Open {
             time: T0 + 551 * H,
             side: Side::Long,
@@ -389,8 +390,11 @@ async fn a_file_at_another_tick_size_is_rescaled_to_the_stored_one() {
     // The store has the pair at 2 price and 5 quantity decimals: the file follows it.
     assert_eq!((st.instrument.price_scale, st.instrument.qty_scale), (2, 5));
     assert_eq!(st.bars, (550..555).map(bar).collect::<Vec<_>>());
-    let t = st.trades[0];
-    assert_eq!((t.entry_price, t.stop, t.take), (10_550, 10_400, 10_610));
+    let t = &st.trades[0];
+    assert_eq!(
+        (t.entry_price, t.stop, t.take),
+        (10_550, 10_400, Some(10_610))
+    );
     // Saved again, it is at the stored scale.
     let text = String::from_utf8(engine.replay_export().unwrap()).unwrap();
     assert!(text.contains("\"priceScale\":2"), "{text}");
@@ -540,7 +544,7 @@ async fn re_basing_down_keeps_the_cut_and_the_commands_and_steps_the_lower_candl
     assert_eq!(again.bars, hourly.bars);
     // The same fill: the close at the same cut. Its time is the open of the base candle
     // it filled on, the last quarter of bar 550, in the same hourly bar.
-    let (t, h) = (again.trades[0], hourly.trades[0]);
+    let (t, h) = (&again.trades[0], &hourly.trades[0]);
     assert_eq!(
         (t.entry_price, t.r, again.stats),
         (h.entry_price, h.r, hourly.stats)

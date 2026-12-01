@@ -367,6 +367,7 @@ fn file_at(price_scale: u8) -> ReplayFile {
         })
         .collect();
     ReplayFile {
+        account: sandchart_core::replay::legacy_account(price_scale),
         instrument: instrument(price_scale),
         base: TF,
         candles,

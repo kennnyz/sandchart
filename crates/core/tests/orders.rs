@@ -455,6 +455,61 @@ fn stop_required_when_flat() {
     );
 }
 
+/// A market fill is dated by the candle that closes at its time: the last one checked, even
+/// off the base grid (as the candles of a session may be), else the grid's bucket.
+#[test]
+fn market_fill_dates_by_the_checked_candle() {
+    let mut b = book(1_000_000, 0);
+    // A 1m candle that opens 10 s after a minute boundary closes at 70 s.
+    let off = Candle {
+        open_time: 10_000,
+        ..c(0, 100, 101, 99, 100)
+    };
+    b.on_candle(&off);
+    b.place(70_000, 100, market(Buy, 1, Some(90), None))
+        .unwrap();
+    // No candle closes at 180 s here: the bucket 120 s..180 s.
+    b.close_all(180_000, 100).unwrap();
+    let fills = &b.finish(100).trades[0].fills;
+    assert_eq!((fills[0].time, fills[0].fill_time), (10_000, 70_000));
+    assert_eq!((fills[1].time, fills[1].fill_time), (120_000, 180_000));
+}
+
+/// A price, stop or take at or below 0 is refused: it would credit fees and break R.
+#[test]
+fn prices_at_or_below_zero_refused() {
+    let mut b = book(1_000_000, 0);
+    let err = |r: Result<u32, String>| r.unwrap_err();
+    // A short at 10 with its take at 0.
+    assert_eq!(
+        err(b.place(t(0), 10, market(Sell, 1, Some(20), Some(0)))),
+        "the take must be above 0, not 0"
+    );
+    assert_eq!(
+        err(b.place(t(0), 10, limit(Buy, 1, -1, Some(-5), None))),
+        "the price must be above 0, not -1"
+    );
+    // A market order fills at the close, which must be above 0 too.
+    assert_eq!(
+        err(b.place(t(0), 0, market(Buy, 1, Some(-5), None))),
+        "the stop must be above 0, not -5"
+    );
+    assert_eq!(
+        err(b.place(t(0), 0, market(Buy, 1, Some(5), None))),
+        "the price must be above 0, not 0"
+    );
+    assert_eq!(b.place(t(0), 10, limit(Buy, 1, 9, Some(5), None)), Ok(1));
+    assert_eq!(
+        b.modify(t(0), 10, 1, Some(0), None).unwrap_err(),
+        "the price must be above 0, not 0"
+    );
+    b.place(t(0), 10, market(Buy, 1, Some(5), None)).unwrap();
+    assert_eq!(
+        b.protect(t(0), 10, Some(0), TakeEdit::Keep).unwrap_err(),
+        "the stop must be above 0, not 0"
+    );
+}
+
 #[test]
 fn flat_orders_stay_on_one_side() {
     let mut b = book(1_000_000, 0);
