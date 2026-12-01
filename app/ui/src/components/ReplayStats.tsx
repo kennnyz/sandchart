@@ -348,11 +348,12 @@ export function ReplayStats({ replay: r, onNote }: { replay: ReplayController; o
             />
           )}
           <Stat id="return" label={t("replay.stats.return")} value={signedPct(s.returnPct)} tone={moneyTone(s.returnPct)} />
-          <Stat id="fees" label={t("replay.stats.fees")} value={money(s.fees)} />
+          <Stat id="fees" label={t("replay.stats.fees")} value={formatPrice(s.fees, ps)} />
+          <Stat id="balance" label={t("replay.stats.balance")} value={money(s.balance)} />
           <Stat
             id="money-drawdown"
             label={t("replay.stats.moneyDrawdown")}
-            value={`${money(s.maxDrawdown)} (${s.maxDrawdownPct.toFixed(2)}%)`}
+            value={`${formatPrice(s.maxDrawdown, ps)} (${s.maxDrawdownPct.toFixed(2)}%)`}
           />
           <AccountFields
             account={view.account}

@@ -40,8 +40,9 @@ describe("replay results in money", () => {
   it("shows the money block of the ladder fixture", () => {
     expect(text("replay-stat-net-pnl")).toBe("+1 300 USDT");
     expect(text("replay-stat-return")).toBe("+1.30%");
-    expect(text("replay-stat-fees")).toBe("0 USDT");
-    expect(text("replay-stat-money-drawdown")).toBe("0 USDT (0.00%)");
+    expect(text("replay-stat-fees")).toBe("0");
+    expect(text("replay-stat-balance")).toBe("101 300 USDT");
+    expect(text("replay-stat-money-drawdown")).toBe("0 (0.00%)");
   });
 
   it("has the session's balance and fee as fields in the money strip, locked once an order was given", () => {

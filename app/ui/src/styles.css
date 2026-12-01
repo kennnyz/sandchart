@@ -1842,6 +1842,7 @@ button:disabled {
   scrollbar-width: none;
 }
 .replay-money-row {
+  gap: 8px;
   height: 28px;
   padding: 0 8px;
   border-top: 1px solid var(--line);
