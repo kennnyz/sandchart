@@ -23,7 +23,7 @@ describe("formatTimeLabel", () => {
   const t = (s: string) => Date.parse(s);
   it("time labels switch to date at midnight", () => {
     expect(formatTimeLabel(t("2026-11-27T10:15:00Z"), "15m", t("2026-11-27T10:00:00Z"))).toBe("10:15");
-    expect(formatTimeLabel(t("2026-11-28T00:00:00Z"), "1h", t("2026-11-27T23:00:00Z"))).toBe("28 Nov");
+    expect(formatTimeLabel(t("2026-11-28T00:00:00Z"), "1h", t("2026-11-27T23:00:00Z"))).toBe("Sat 28 Nov");
   });
   it("shows the year when it changes", () => {
     expect(formatTimeLabel(t("2027-01-01T00:00:00Z"), "1h", t("2026-12-31T23:00:00Z"))).toBe("2027");
@@ -42,8 +42,11 @@ describe("formatTimeLabel", () => {
 describe("formatCrosshairTime", () => {
   it("shows date and UTC time below a day, only the date from 1d up", () => {
     const t = Date.UTC(2026, 10, 27, 14, 5);
-    expect(formatCrosshairTime(t, "1h")).toBe("27 Nov 2026 14:05");
-    expect(formatCrosshairTime(t, "1d")).toBe("27 Nov 2026");
+    expect(formatCrosshairTime(t, "1h")).toBe("Fri 27 Nov 2026 14:05");
+    expect(formatCrosshairTime(t, "1d")).toBe("Fri 27 Nov 2026");
+    // A week bar always opens on a Monday and a month bar spans many days: no weekday.
+    expect(formatCrosshairTime(Date.parse("2026-11-23T00:00:00Z"), "1w")).toBe("23 Nov 2026");
+    expect(formatCrosshairTime(Date.parse("2026-11-01T00:00:00Z"), "1M")).toBe("1 Nov 2026");
   });
 });
 
