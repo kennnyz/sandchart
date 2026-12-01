@@ -15,7 +15,7 @@ use url::Url;
 
 use crate::{LiveCandle, ProviderError};
 
-use super::{Binance, wire::WsEvent};
+use super::{Binance, Hosts, wire::WsEvent};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Binance pings about every 20 s; silence for 3x that means a dead link.
@@ -53,7 +53,11 @@ impl Backoff {
 }
 
 struct State {
-    url: Url,
+    /// The stream's URL on each host, in host order.
+    urls: Vec<Url>,
+    /// The host connected to (or to connect to next).
+    host: usize,
+    hosts: Hosts,
     inst: Instrument,
     backoff: Backoff,
     idle: Duration,
@@ -63,9 +67,15 @@ struct State {
 }
 
 impl State {
-    fn dropped(&mut self, err: impl std::fmt::Display) -> ProviderError {
+    /// The connection is gone. `next_host`: the host failed (could not connect, froze,
+    /// broke the link), so the next connect tries the following one; a close by the
+    /// server is routine and keeps the host.
+    fn dropped(&mut self, err: impl std::fmt::Display, next_host: bool) -> ProviderError {
         self.socket = None;
         self.delay = Some(self.backoff.advance());
+        if next_host && self.urls.len() > 1 {
+            self.host = (self.host + 1) % self.urls.len();
+        }
         ProviderError::Network(format!("live stream dropped: {err}"))
     }
 }
@@ -81,15 +91,20 @@ impl Binance {
             inst.id.symbol.to_ascii_lowercase(),
             tf.code()
         );
-        let url = match self.ws_base.join(&path) {
-            Ok(url) => url,
+        let urls = match (0..self.ws.len())
+            .map(|i| self.ws.url(i).join(&path))
+            .collect::<Result<Vec<_>, _>>()
+        {
+            Ok(urls) => urls,
             Err(e) => {
                 let err = ProviderError::Network(format!("bad WebSocket URL: {e}"));
                 return stream::once(async { Err(err) }).boxed();
             }
         };
         let state = State {
-            url,
+            host: self.ws.order().next().unwrap_or(0),
+            urls,
+            hosts: self.ws.clone(),
             inst: inst.clone(),
             backoff: self.backoff,
             idle: self.idle,
@@ -106,15 +121,16 @@ async fn next_item(mut st: State) -> Option<(Result<LiveCandle, ProviderError>, 
             if let Some(delay) = st.delay.take() {
                 time::sleep(delay).await;
             }
-            let connected = time::timeout(CONNECT_TIMEOUT, connect_async(st.url.as_str())).await;
+            let connected =
+                time::timeout(CONNECT_TIMEOUT, connect_async(st.urls[st.host].as_str())).await;
             match connected {
                 Ok(Ok((socket, _))) => st.socket = Some(socket),
                 Ok(Err(e)) => {
-                    let err = st.dropped(e);
+                    let err = st.dropped(e, true);
                     return Some((Err(err), st));
                 }
                 Err(_) => {
-                    let err = st.dropped("connect timed out");
+                    let err = st.dropped("connect timed out", true);
                     return Some((Err(err), st));
                 }
             }
@@ -124,7 +140,7 @@ async fn next_item(mut st: State) -> Option<(Result<LiveCandle, ProviderError>, 
         let read = match time::timeout(st.idle, socket.next()).await {
             Ok(read) => read,
             Err(_) => {
-                let err = st.dropped("idle timeout");
+                let err = st.dropped("idle timeout", true);
                 return Some((Err(err), st));
             }
         };
@@ -132,6 +148,7 @@ async fn next_item(mut st: State) -> Option<(Result<LiveCandle, ProviderError>, 
             Some(Ok(Message::Text(text))) => match WsEvent::parse(text.as_str(), &st.inst) {
                 Ok(Some(live)) => {
                     st.backoff.reset();
+                    st.hosts.worked(st.host);
                     return Some((Ok(live), st));
                 }
                 // Not a kline (e.g. a subscription reply).
@@ -140,16 +157,16 @@ async fn next_item(mut st: State) -> Option<(Result<LiveCandle, ProviderError>, 
             },
             // Pings are answered by tungstenite on the next read/write.
             Some(Ok(Message::Close(_))) => {
-                let err = st.dropped("closed by server");
+                let err = st.dropped("closed by server", false);
                 return Some((Err(err), st));
             }
             Some(Ok(_)) => {}
             Some(Err(e)) => {
-                let err = st.dropped(e);
+                let err = st.dropped(e, true);
                 return Some((Err(err), st));
             }
             None => {
-                let err = st.dropped("connection ended");
+                let err = st.dropped("connection ended", true);
                 return Some((Err(err), st));
             }
         }

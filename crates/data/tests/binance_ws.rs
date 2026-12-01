@@ -205,3 +205,31 @@ async fn silent_connection_is_dropped_and_reconnected() {
     assert!(matches!(next(&mut s).await, Err(ProviderError::Network(_))));
     assert_eq!(next(&mut s).await.unwrap().candle.open_time, 120_000);
 }
+
+#[tokio::test]
+async fn an_unreachable_host_is_left_for_the_next_one() {
+    use futures::SinkExt;
+    let mut server = serve(|_, mut ws| async move {
+        ws.send(Message::text(kline(60_000, "101.25", false)))
+            .await
+            .unwrap();
+        ws
+    })
+    .await;
+    let p = Binance::with_hosts(
+        vec![Url::parse("http://127.0.0.1:1").unwrap()],
+        vec![Url::parse("ws://127.0.0.1:1").unwrap(), server.url.clone()],
+    )
+    .with_reconnect_backoff(Duration::from_millis(10), Duration::from_millis(40));
+    let mut s = p.live(&instrument(), Timeframe::M1);
+
+    // The first host refuses: one drop is reported, then the second host serves.
+    assert!(matches!(next(&mut s).await, Err(ProviderError::Network(_))));
+    let live = next(&mut s).await.unwrap();
+    assert_eq!(live.candle.open_time, 60_000);
+    assert_eq!(server.paths.recv().await.unwrap(), "/ws/btcusdt@kline_1m");
+
+    // A new stream of the provider starts on the host that worked.
+    let mut again = p.live(&instrument(), Timeframe::M1);
+    assert!(next(&mut again).await.is_ok());
+}
