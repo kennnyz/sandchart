@@ -239,39 +239,78 @@ export interface PositionOutcome {
 // the close time of the last revealed base candle. A chart of any timeframe that builds from the
 // base shows bars aggregated from the revealed base candles; bar indices count that chart's bars.
 // Commands carry a time: the cut when they were given.
-/** Open fills at the close of the bar ending at `time`; an edit is in force from the next bar; close fills at the close of that bar. */
+export type OrderSide = "buy" | "sell";
+export type OrderType = "market" | "limit";
+/** A session's money settings: `balance` in quote price ticks, the fee of every fill in parts per million (0.1 % = 1000). */
+export interface Account {
+  balance: number;
+  feePpm: number;
+}
+/**
+ * Open fills at the close of the bar ending at `time`; an edit is in force from the next bar; close
+ * fills at the close of that bar. `open` and `edit` are the commands of version 1 to 3 files: `open`
+ * is a market order of the whole legacy balance, `edit` a protect that never raises 1R.
+ * `order`: market orders fill at the close of that bar, limits are checked from the next one; while
+ * flat it needs a stop (the take is optional), into a position it takes neither. The engine sets
+ * `id` to the next one. `modify` changes a pending limit; `protect` moves the position's stop and/or
+ * take (`noTake` removes the take), in force from the next bar.
+ */
 export type ReplayCommand =
   | { kind: "open"; time: number; side: Side; stop: number; take: number }
   | { kind: "edit"; time: number; stop?: number; take?: number }
-  | { kind: "close"; time: number };
+  | { kind: "close"; time: number }
+  | { kind: "order"; time: number; id: number; side: OrderSide; type: OrderType; qty: number; price?: number; stop?: number; take?: number }
+  | { kind: "cancel"; time: number; id: number }
+  | { kind: "modify"; time: number; id: number; price?: number; qty?: number }
+  | { kind: "protect"; time: number; stop?: number; take?: number; noTake?: boolean };
 /** `unfinished`: still open when the replay caught up with real time, where its backtest ended. */
 export type ExitReason = "take" | "stop" | "manual" | "open" | "unfinished";
-/** One trade; its times are the open times of the bars it filled on. An open trade has no exit; its `r` is marked to the close of the current bar. */
+/** One execution; money in quote price ticks. `time` / `fillTime`: open and close time of the base candle it filled on. */
+export interface ReplayFill {
+  time: number;
+  fillTime: number;
+  side: OrderSide;
+  qty: number;
+  price: number;
+  fee: number;
+}
 /**
- * One replay trade. `entryTime` / `exitTime` are the open times of the base candles it filled on
- * (they place it on a chart of any timeframe); `entryFillTime` / `exitFillTime` are their close
- * times, when the fill is known (the time an open or close command was given).
+ * One replay trade, from a flat position to flat again. `entryTime` / `exitTime` are the open
+ * times of the base candles it filled on (they place it on a chart of any timeframe);
+ * `entryFillTime` / `exitFillTime` are their close times. An open trade has no exit; its `r` and
+ * `pnl` are marked to the close of the current bar.
  */
 export interface ReplayTrade {
   side: Side;
   entryTime: number;
   entryFillTime: number;
+  /** Average price of all opening and adding fills. */
   entryPrice: number;
-  /** The stop at entry; R is measured against it. */
+  /** The stop when the position opened. */
   initialStop: number;
   /** The levels in force at the exit (or now, while open). */
   stop: number;
-  take: number;
+  take: number | null;
   exitTime: number | null;
   exitFillTime: number | null;
+  /** Average price of the reducing fills; null while open. */
   exitPrice: number | null;
   reason: ExitReason;
-  /** The exit bar touched both stop and take; it counts as a stop. */
+  /** The stop bar also touched the take or a reducing limit; it counts as a stop. */
   ambiguous: boolean;
-  /** (exit - entry) / (entry - initialStop), for longs and shorts alike. */
+  /** Largest quantity held, in quantity ticks. */
+  qty: number;
+  fills: ReplayFill[];
+  /** 1R: the largest risk the position held, in quote price ticks. */
+  risk: number;
+  /** Net of fees, in quote price ticks; while open the rest is marked to the close at the cut. */
+  pnl: number;
+  /** All fees of the trade, rounded once. */
+  fees: number;
+  /** pnl / risk. */
   r: number;
 }
-/** Over closed trades only, in R. Wins have R > 0, losses R < 0. */
+/** Over closed trades only: the R figures (wins have R > 0, losses R < 0) and the money in quote price ticks. */
 export interface ReplayStats {
   count: number;
   wins: number;
@@ -284,6 +323,47 @@ export interface ReplayStats {
   /** Deepest fall of the running R total below its peak, as a positive number. */
   maxDrawdownR: number;
   longestLosingStreak: number;
+  /** Sum of the trades' net P&L, in quote price ticks. */
+  netPnl: number;
+  fees: number;
+  /** `netPnl` in percent of the starting balance. */
+  returnPct: number;
+  /** Starting balance plus `netPnl`. */
+  balance: number;
+  /** Deepest fall of the balance after each closed trade below its peak, as a positive number. */
+  maxDrawdown: number;
+  /** Deepest such fall in percent of its peak. */
+  maxDrawdownPct: number;
+}
+/** The open position; money in quote price ticks. */
+export interface ReplayPosition {
+  side: Side;
+  qty: number;
+  avgEntry: number;
+  stop: number;
+  take: number | null;
+  /** 1R so far: the largest risk the position held. */
+  risk: number;
+  /** The remaining quantity marked to the close at the cut, before fees. */
+  unrealized: number;
+}
+/** A limit order waiting to fill. `stop` / `take` only on an order given while flat; `placed`: the time it was given. */
+export interface ReplayPendingOrder {
+  id: number;
+  side: OrderSide;
+  qty: number;
+  price: number;
+  stop: number | null;
+  take: number | null;
+  placed: number;
+}
+/** `position_closed`: the position went flat; `below_stop`: the stop reached the price of an adding limit. */
+export type CancelReason = "position_closed" | "below_stop";
+/** A pending order the session cancelled by itself; `time` is the command time or the close time of the candle that caused it. */
+export interface ReplayCancelled {
+  id: number;
+  time: number;
+  reason: CancelReason;
 }
 /** The session as a chart of `tf` shows it: bars of `tf` from index `from` to `current`, never data after the cut. */
 export interface ReplayState {
@@ -315,6 +395,18 @@ export interface ReplayState {
   tradesFrom: number;
   trades: ReplayTrade[];
   stats: ReplayStats;
+  /** The session's balance and fee; fixed once the first order is given. */
+  account: Account;
+  /** The balance and fee can no longer change: an order was given (the engine refuses `replaySetAccount`). */
+  accountLocked: boolean;
+  /** The open position at the cut, null when flat. */
+  position: ReplayPosition | null;
+  /** Pending orders. */
+  orders: ReplayPendingOrder[];
+  /** Orders the session cancelled by itself. */
+  cancelled: ReplayCancelled[];
+  /** Free funds for an order that opens or adds, in quote price ticks. */
+  free: number;
   /** A hash of the session's marks at the cut (a decimal string: a u64): read `replayMarks` only when it changed. */
   marksVersion: string;
 }
@@ -490,8 +582,13 @@ export interface Backend {
    * a higher one needs the cut on its boundary. Resolves to the state of `base` with every revealed bar.
    */
   replaySetBase(base: TimeframeCode): Promise<ReplayState>;
-  /** Appends a command; rejects one that breaks a rule (bar order, unrevealed bar, levels, one trade at a time). */
+  /**
+   * Appends a command; rejects one that breaks a rule (bar order, unrevealed bar, levels, funds). An
+   * order gets the next id whatever id it carries.
+   */
   replayCommand(command: ReplayCommand): Promise<void>;
+  /** Sets the session's balance (quote price ticks) and fee (ppm); refused once an order was given. */
+  replaySetAccount(account: Account): Promise<void>;
   /**
    * The session as a chart of `tf` shows it, with the bars from index `cursor` on and the trades from
    * index `tradesFrom` on (pass how many bars and closed trades the UI has; an index past the closed

@@ -11,6 +11,7 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use sandchart_core::aggregate::aggregate;
+use sandchart_core::orders::{Account, OrderSide, OrderType};
 use sandchart_core::replay::{Command, ExitReason, MAX_FILE_BYTES};
 use sandchart_core::{Candle, Instrument, InstrumentId, Side, Timeframe};
 use sandchart_data::{LiveCandle, Provider, ProviderError};
@@ -196,6 +197,10 @@ async fn commands_are_checked_against_the_revealed_bars() {
         .replay_start(&id(), Timeframe::H1, T0 + 550 * H)
         .await
         .unwrap();
+    // R as before orders: no fee.
+    engine
+        .replay_set_account(sandchart_core::replay::legacy_account(2))
+        .unwrap();
     // The start bar (550) closes at 10 550; the next bars rise by 1 a bar with a ±50 range.
     // Commands carry the cut, the close time of the current bar.
     assert_eq!(st.cut, T0 + 551 * H);
@@ -242,14 +247,14 @@ async fn commands_are_checked_against_the_revealed_bars() {
         )
     );
     let st = engine.replay_state(TF, u32::MAX, 0).unwrap();
-    let t = st.trades[0];
+    let t = &st.trades[0];
     // Bar 555 closes at 10 555 with a high of 10 605: still open, marked to the close.
     assert_eq!((t.reason, t.entry_price), (ExitReason::Open, 10_550));
     assert!((t.r - 5.0 / 150.0).abs() < 1e-12);
 
     engine.replay_step(5).await.unwrap();
     // Bar 560 reaches 10 610: the take.
-    let t = engine.replay_state(TF, u32::MAX, 0).unwrap().trades[0];
+    let t = engine.replay_state(TF, u32::MAX, 0).unwrap().trades[0].clone();
     assert_eq!(
         (t.reason, t.exit_time),
         (ExitReason::Take, Some(bar(560).open_time))
@@ -371,6 +376,7 @@ fn file_at(price_scale: u8, n: i64) -> sandchart_core::replay::ReplayFile {
         cut: T0 + (550 + n) * H,
         caught_up_at: None,
         marks: Vec::new(),
+        account: sandchart_core::replay::legacy_account(price_scale),
         commands: vec![Command::Open {
             time: T0 + 551 * H,
             side: Side::Long,
@@ -389,8 +395,11 @@ async fn a_file_at_another_tick_size_is_rescaled_to_the_stored_one() {
     // The store has the pair at 2 price and 5 quantity decimals: the file follows it.
     assert_eq!((st.instrument.price_scale, st.instrument.qty_scale), (2, 5));
     assert_eq!(st.bars, (550..555).map(bar).collect::<Vec<_>>());
-    let t = st.trades[0];
-    assert_eq!((t.entry_price, t.stop, t.take), (10_550, 10_400, 10_610));
+    let t = &st.trades[0];
+    assert_eq!(
+        (t.entry_price, t.stop, t.take),
+        (10_550, 10_400, Some(10_610))
+    );
     // Saved again, it is at the stored scale.
     let text = String::from_utf8(engine.replay_export().unwrap()).unwrap();
     assert!(text.contains("\"priceScale\":2"), "{text}");
@@ -540,7 +549,7 @@ async fn re_basing_down_keeps_the_cut_and_the_commands_and_steps_the_lower_candl
     assert_eq!(again.bars, hourly.bars);
     // The same fill: the close at the same cut. Its time is the open of the base candle
     // it filled on, the last quarter of bar 550, in the same hourly bar.
-    let (t, h) = (again.trades[0], hourly.trades[0]);
+    let (t, h) = (&again.trades[0], &hourly.trades[0]);
     assert_eq!(
         (t.entry_price, t.r, again.stats),
         (h.entry_price, h.r, hourly.stats)
@@ -846,6 +855,14 @@ async fn stepping_reads_newer_candles_then_catches_up_and_the_backtest_ends_ther
         high: 10_660,
         ..bar(BARS)
     };
+    // The chart's stream is opened by a spawned task: wait for it, or the candle is lost.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while f.provider.open(TF) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the chart's stream opens");
     f.provider.send(TF, take, true);
     let event = tokio::time::timeout(Duration::from_secs(5), chart.receiver().recv())
         .await
@@ -1295,4 +1312,335 @@ async fn a_step_whose_session_was_replaced_during_its_load_is_dropped() {
     );
     assert_eq!(f.engine.replay_state(TF, 0, 0).unwrap(), opened);
     assert_eq!(opened.cut, T0 + 552 * H);
+}
+
+/// The account a new session starts with at price scale 2: 10 000.00 quote, fee 0.1 %.
+fn default_account() -> Account {
+    Account {
+        balance: 1_000_000,
+        fee_ppm: 1_000,
+    }
+}
+
+/// An order at the cut; the engine sets the id.
+fn order(
+    time: i64,
+    side: OrderSide,
+    qty: i64,
+    price: Option<i64>,
+    stop: Option<i64>,
+    take: Option<i64>,
+) -> Command {
+    Command::Order {
+        time,
+        id: 0,
+        side,
+        kind: if price.is_some() {
+            OrderType::Limit
+        } else {
+            OrderType::Market
+        },
+        qty,
+        price,
+        stop,
+        take,
+    }
+}
+
+#[tokio::test]
+async fn order_ids_are_given_by_the_engine() {
+    let (engine, _dir) = engine();
+    let st = engine.replay_start(&id(), TF, T0 + 550 * H).await.unwrap();
+    let mut first = order(st.cut, OrderSide::Buy, 100_000, None, Some(10_400), None);
+    if let Command::Order { id, .. } = &mut first {
+        *id = 99;
+    }
+    engine.replay_command(first).unwrap();
+    // One unit more at 10 500: the id passed is ignored again.
+    let mut add = order(st.cut, OrderSide::Buy, 100_000, Some(10_500), None, None);
+    if let Command::Order { id, .. } = &mut add {
+        *id = 1;
+    }
+    engine.replay_command(add).unwrap();
+    let st = engine.replay_state(TF, u32::MAX, 0).unwrap();
+    assert_eq!(st.orders.len(), 1);
+    assert_eq!((st.orders[0].id, st.orders[0].price), (2, 10_500));
+    // The file holds the ids the engine gave.
+    let text = String::from_utf8(engine.replay_export().unwrap()).unwrap();
+    assert!(text.contains("\"kind\":\"order\",\"time\""), "{text}");
+    assert!(text.contains("\"id\":1,"), "{text}");
+    assert!(text.contains("\"id\":2,"), "{text}");
+    assert!(!text.contains("\"id\":99"), "{text}");
+}
+
+#[tokio::test]
+async fn order_refused_without_funds() {
+    let (engine, _dir) = engine();
+    let st = engine.replay_start(&id(), TF, T0 + 550 * H).await.unwrap();
+    let cut = st.cut;
+    assert_eq!(st.free, 1_000_000);
+    // 100 units at the close 105.50 with 0.1 % fee: 10 550.00 + 10.55.
+    let big = order(cut, OrderSide::Buy, 10_000_000, None, Some(10_400), None);
+    let msg = replay_err(engine.replay_command(big));
+    assert_eq!(
+        msg,
+        "not enough funds: the order needs 10560.55, 10000.00 is free"
+    );
+    // A limit is costed at its own price: 100 units at 99.00 fit.
+    let limit = order(
+        cut,
+        OrderSide::Buy,
+        10_000_000,
+        Some(9_900),
+        Some(9_800),
+        None,
+    );
+    engine.replay_command(limit).unwrap();
+    let st = engine.replay_state(TF, u32::MAX, 0).unwrap();
+    // 9 900.00 + 9.90 reserved.
+    assert_eq!(st.free, 1_000_000 - 990_990);
+    let more = order(cut, OrderSide::Buy, 100_000, Some(9_950), Some(9_800), None);
+    let msg = replay_err(engine.replay_command(more));
+    assert_eq!(
+        msg,
+        "not enough funds: the order needs 99.60, 90.10 is free"
+    );
+    engine
+        .replay_command(Command::Cancel { time: cut, id: 1 })
+        .unwrap();
+
+    // 90 units at the close: 9 495.00 + 9.50 (rounded up) of the 10 000.00.
+    let open = order(cut, OrderSide::Buy, 9_000_000, None, Some(10_400), None);
+    engine.replay_command(open).unwrap();
+    let st = engine.replay_state(TF, u32::MAX, 0).unwrap();
+    let free = st.free;
+    assert!(free < 1_000_000 - 949_500, "{free}");
+    let add = order(cut, OrderSide::Buy, 500_000, None, None, None);
+    let msg = replay_err(engine.replay_command(add));
+    assert_eq!(
+        msg,
+        format!(
+            "not enough funds: the order needs 528.03, {} is free",
+            sandchart_core::format_scaled(free, 2)
+        )
+    );
+    // Reducing orders reserve nothing: the whole position closes.
+    let close = order(cut, OrderSide::Sell, 9_000_000, None, None, None);
+    engine.replay_command(close).unwrap();
+    let st = engine.replay_state(TF, u32::MAX, 0).unwrap();
+    assert_eq!(st.position, None);
+    assert_eq!(st.trades[0].reason, ExitReason::Manual);
+}
+
+#[tokio::test]
+async fn account_fixed_after_first_order() {
+    let (engine, _dir) = engine();
+    let st = engine.replay_start(&id(), TF, T0 + 550 * H).await.unwrap();
+    assert_eq!(st.account, default_account());
+    assert!(!st.account_locked);
+    let half = Account {
+        balance: 500_000,
+        fee_ppm: 0,
+    };
+    engine.replay_set_account(half).unwrap();
+    let st = engine.replay_state(TF, u32::MAX, 0).unwrap();
+    assert_eq!(
+        (st.account, st.free, st.stats.balance),
+        (half, 500_000, 500_000)
+    );
+    let msg = replay_err(engine.replay_set_account(Account {
+        balance: 0,
+        fee_ppm: 0,
+    }));
+    assert_eq!(msg, "the account balance must be above 0, not 0");
+    engine.replay_set_account(default_account()).unwrap();
+
+    let buy = order(
+        st.cut,
+        OrderSide::Buy,
+        100_000,
+        Some(10_500),
+        Some(10_400),
+        None,
+    );
+    engine.replay_command(buy).unwrap();
+    let msg = replay_err(engine.replay_set_account(half));
+    assert_eq!(msg, "the balance and fee are fixed after the first order");
+    let st = engine.replay_state(TF, 0, 0).unwrap();
+    assert_eq!(st.account, default_account());
+    assert!(st.account_locked);
+
+    // A legacy open fixes it too.
+    let st = engine.replay_start(&id(), TF, T0 + 550 * H).await.unwrap();
+    engine
+        .replay_command(Command::Open {
+            time: st.cut,
+            side: Side::Long,
+            stop: 10_400,
+            take: 10_610,
+        })
+        .unwrap();
+    let msg = replay_err(engine.replay_set_account(half));
+    assert_eq!(msg, "the balance and fee are fixed after the first order");
+}
+
+#[tokio::test]
+async fn state_shows_position_and_orders() {
+    let (engine, _dir) = engine();
+    let st = engine.replay_start(&id(), TF, T0 + 550 * H).await.unwrap();
+    let cut = st.cut;
+    assert_eq!(
+        (st.position, st.orders.len(), st.cancelled.len()),
+        (None, 0, 0)
+    );
+    let open = order(
+        cut,
+        OrderSide::Buy,
+        100_000,
+        None,
+        Some(10_400),
+        Some(10_700),
+    );
+    engine.replay_command(open).unwrap();
+    let add = order(cut, OrderSide::Buy, 100_000, Some(10_500), None, None);
+    engine.replay_command(add).unwrap();
+    let st = engine.replay_state(TF, u32::MAX, 0).unwrap();
+    let p = st.position.unwrap();
+    assert_eq!(
+        (p.side, p.qty, p.avg_entry, p.stop, p.take),
+        (Side::Long, 100_000, 10_550, 10_400, Some(10_700))
+    );
+    assert_eq!(st.orders.len(), 1);
+    let o = st.orders[0];
+    assert_eq!(
+        (o.id, o.side, o.qty, o.price, o.placed),
+        (2, OrderSide::Buy, 100_000, 10_500, cut)
+    );
+    // 10 000.00 less the position's 105.50 and its fee of 0.1055, less the limit's 105.00
+    // and its fee of 0.105, rounded down.
+    assert_eq!(st.free, 978_928);
+    assert!(st.cancelled.is_empty());
+
+    // A stop just under the close: bar 551 (low 105.01) stops the position out, and the
+    // pending add goes with it.
+    engine
+        .replay_command(Command::Protect {
+            time: cut,
+            stop: Some(10_549),
+            take: None,
+            no_take: false,
+        })
+        .unwrap();
+    engine.replay_step(1).await.unwrap();
+    let st = engine.replay_state(TF, u32::MAX, 0).unwrap();
+    assert_eq!(st.position, None);
+    assert!(st.orders.is_empty());
+    assert_eq!(st.cancelled.len(), 1);
+    assert_eq!(st.cancelled[0].id, 2);
+    assert_eq!(st.trades[0].reason, ExitReason::Stop);
+}
+
+#[tokio::test]
+async fn export_writes_v4_with_account() {
+    let (engine, _dir) = engine();
+    let st = engine.replay_start(&id(), TF, T0 + 550 * H).await.unwrap();
+    let buy = order(st.cut, OrderSide::Buy, 100_000, None, Some(10_400), None);
+    engine.replay_command(buy).unwrap();
+    engine.replay_step(3).await.unwrap();
+    let before = engine.replay_state(TF, 0, 0).unwrap();
+    let text = String::from_utf8(engine.replay_export().unwrap()).unwrap();
+    assert!(text.contains("\"version\": 4,"), "{text}");
+    assert!(
+        text.contains("\"account\": {\"balance\":1000000,\"feePpm\":1000},"),
+        "{text}"
+    );
+    engine.replay_exit();
+    let opened = engine.replay_open(text.as_bytes()).unwrap();
+    assert_eq!(
+        opened,
+        sandchart_engine::ReplayState {
+            at_end: true,
+            ..before
+        }
+    );
+    assert!(opened.trades[0].fees > 0);
+}
+
+#[tokio::test]
+async fn v4_file_account_is_used() {
+    let (engine, _dir) = engine();
+    // A file of version 1 to 3 plays at the legacy account.
+    let st = engine
+        .replay_open(file_at(2, 5).to_json().as_bytes())
+        .unwrap();
+    assert_eq!(st.account, sandchart_core::replay::legacy_account(2));
+    assert_eq!(st.trades[0].fees, 0);
+
+    let mut file = file_at(2, 5);
+    file.account.fee_ppm = 1_000;
+    let text = file.to_json();
+    assert!(text.contains("\"version\": 4,"), "{text}");
+    let st = engine.replay_open(text.as_bytes()).unwrap();
+    assert_eq!(st.account.fee_ppm, 1_000);
+    assert!(st.trades[0].fees > 0);
+    let saved = String::from_utf8(engine.replay_export().unwrap()).unwrap();
+    assert!(saved.contains("\"version\": 4,"), "{saved}");
+    assert!(saved.contains("\"feePpm\":1000"), "{saved}");
+    // The account is fixed: the file has an order.
+    let msg = replay_err(engine.replay_set_account(default_account()));
+    assert_eq!(msg, "the balance and fee are fixed after the first order");
+}
+
+#[tokio::test]
+async fn modify_of_an_entry_must_fit_the_free_funds() {
+    let (engine, _dir) = engine();
+    let st = engine.replay_start(&id(), TF, T0 + 550 * H).await.unwrap();
+    let cut = st.cut;
+    // 1 unit at 100.00: 100.00 + 0.10 reserved of the 10 000.00.
+    let buy = order(
+        cut,
+        OrderSide::Buy,
+        100_000,
+        Some(10_000),
+        Some(9_900),
+        None,
+    );
+    engine.replay_command(buy).unwrap();
+    assert_eq!(engine.replay_state(TF, 0, 0).unwrap().free, 989_990);
+    // 1000 units would need 99 900.00 + 99.90 more.
+    let msg = replay_err(engine.replay_command(Command::Modify {
+        time: cut,
+        id: 1,
+        price: None,
+        qty: Some(100_000_000),
+    }));
+    assert_eq!(
+        msg,
+        "not enough funds: the order needs 99999.90, 9899.90 is free"
+    );
+    // A higher price costs more too: 1 unit at 10 000.00 needs 9 909.90 more.
+    let msg = replay_err(engine.replay_command(Command::Modify {
+        time: cut,
+        id: 1,
+        price: Some(1_000_000),
+        qty: None,
+    }));
+    assert_eq!(
+        msg,
+        "not enough funds: the order needs 9909.90, 9899.90 is free"
+    );
+    // 90 units fit: 8 900.00 + 8.90 more.
+    engine
+        .replay_command(Command::Modify {
+            time: cut,
+            id: 1,
+            price: None,
+            qty: Some(9_000_000),
+        })
+        .unwrap();
+    let st = engine.replay_state(TF, 0, 0).unwrap();
+    assert_eq!(
+        (st.orders[0].qty, st.free),
+        (9_000_000, 1_000_000 - 900_900)
+    );
 }

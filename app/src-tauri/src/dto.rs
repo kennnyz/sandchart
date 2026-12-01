@@ -3,6 +3,7 @@
 
 use sandchart_core::alert::{Alert, AlertKind, Direction};
 use sandchart_core::marks::{self, MarksView, Shape};
+use sandchart_core::orders::{Account, Cancelled, PendingOrder, PositionView};
 use sandchart_core::replay::{Stats, Trade};
 use sandchart_core::{
     Candle, Drawing, DrawingBody, Instrument, InstrumentId, JS_SAFE_MAX, Outcome, PositionBody,
@@ -657,6 +658,18 @@ pub struct ReplayStateDto {
     pub trades_from: u32,
     pub trades: Vec<Trade>,
     pub stats: Stats,
+    /// The session's balance (quote price ticks) and fee (ppm): `{balance, feePpm}`.
+    pub account: Account,
+    /// The balance and fee can no longer change (an order was given).
+    pub account_locked: bool,
+    /// The open position at the cut, null when flat.
+    pub position: Option<PositionView>,
+    /// Pending orders.
+    pub orders: Vec<PendingOrder>,
+    /// Orders the session cancelled by itself.
+    pub cancelled: Vec<Cancelled>,
+    /// Free funds for an order that opens or adds, in quote price ticks.
+    pub free: i64,
     /// [`ReplayState::marks_version`] as a decimal string (a u64 does not fit a JS number):
     /// the UI reads the marks with `replay_marks` only when it changed.
     pub marks_version: String,
@@ -674,15 +687,37 @@ pub fn to_replay_state_dto(s: ReplayState) -> Result<ReplayStateDto, DtoError> {
             t.entry_price,
             t.initial_stop,
             t.stop,
-            t.take,
         ]
         .into_iter()
+        .chain(t.take)
         .chain(t.exit_time)
         .chain(t.exit_fill_time)
         .chain(t.exit_price)
         {
             safe(v)?;
         }
+    }
+    safe(s.account.balance)?;
+    safe(s.free)?;
+    if let Some(p) = &s.position {
+        for v in [p.qty, p.avg_entry, p.stop, p.risk, p.unrealized]
+            .into_iter()
+            .chain(p.take)
+        {
+            safe(v)?;
+        }
+    }
+    for o in &s.orders {
+        for v in [o.qty, o.price, o.placed]
+            .into_iter()
+            .chain(o.stop)
+            .chain(o.take)
+        {
+            safe(v)?;
+        }
+    }
+    for c in &s.cancelled {
+        safe(c.time)?;
     }
     Ok(ReplayStateDto {
         bars: ColumnsDto::from_candles(&s.bars)?,
@@ -701,6 +736,12 @@ pub fn to_replay_state_dto(s: ReplayState) -> Result<ReplayStateDto, DtoError> {
         trades_from: s.trades_from,
         trades: s.trades,
         stats: s.stats,
+        account: s.account,
+        account_locked: s.account_locked,
+        position: s.position,
+        orders: s.orders,
+        cancelled: s.cancelled,
+        free: s.free,
         marks_version: s.marks_version.to_string(),
     })
 }
@@ -1284,10 +1325,17 @@ mod tests {
             stop: 90,
             take: 140,
         }];
-        let simulation: Simulation =
-            simulate(Timeframe::M1, &candles, close(1), close(3), &commands)
-                .unwrap()
-                .at_real_time();
+        let simulation: Simulation = simulate(
+            Timeframe::M1,
+            &candles,
+            close(1),
+            close(3),
+            (0, 0),
+            sandchart_core::replay::legacy_account(0),
+            &commands,
+        )
+        .unwrap()
+        .at_real_time();
         let state = ReplayState {
             instrument: page(vec![]).instrument,
             base: Timeframe::M1,
@@ -1305,6 +1353,25 @@ mod tests {
             trades_from: 0,
             trades: simulation.trades,
             stats: simulation.stats,
+            account: sandchart_core::replay::legacy_account(0),
+            account_locked: true,
+            position: simulation.position,
+            // Written by hand: only their shape matters here.
+            orders: vec![PendingOrder {
+                id: 2,
+                side: sandchart_core::orders::OrderSide::Buy,
+                qty: 30,
+                price: 100,
+                stop: None,
+                take: None,
+                placed: close(3),
+            }],
+            cancelled: vec![Cancelled {
+                id: 1,
+                time: close(2),
+                reason: sandchart_core::orders::CancelReason::BelowStop,
+            }],
+            free: simulation.free,
             marks: Default::default(),
             marks_version: u64::MAX,
         };
@@ -1330,13 +1397,32 @@ mod tests {
                     "entryFillTime": 1_700_000_120_000i64,
                     "entryPrice": 111, "initialStop": 90, "stop": 90, "take": 140,
                     "exitTime": null, "exitFillTime": null, "exitPrice": null, "reason": "unfinished",
-                    "ambiguous": false, "r": 2.0 / 21.0
+                    "ambiguous": false, "qty": 90,
+                    "fills": [{
+                        "time": 1_700_000_060_000i64, "fillTime": 1_700_000_120_000i64,
+                        "side": "buy", "qty": 90, "price": 111, "fee": 0
+                    }],
+                    "risk": 1890, "pnl": 180, "fees": 0, "r": 2.0 / 21.0
                 }],
                 "stats": {
                     "count": 0, "wins": 0, "losses": 0, "winRate": 0.0, "totalR": 0.0,
                     "averageR": 0.0, "profitFactor": null,
-                    "maxDrawdownR": 0.0, "longestLosingStreak": 0
+                    "maxDrawdownR": 0.0, "longestLosingStreak": 0,
+                    "netPnl": 0, "fees": 0, "returnPct": 0.0, "balance": 10000,
+                    "maxDrawdown": 0, "maxDrawdownPct": 0.0
                 },
+                "account": { "balance": 10000, "feePpm": 0 },
+                "accountLocked": true,
+                "position": {
+                    "side": "long", "qty": 90, "avgEntry": 111, "stop": 90, "take": 140,
+                    "risk": 1890, "unrealized": 180
+                },
+                "orders": [{
+                    "id": 2, "side": "buy", "qty": 30, "price": 100, "stop": null,
+                    "take": null, "placed": 1_700_000_240_000i64
+                }],
+                "cancelled": [{ "id": 1, "time": 1_700_000_180_000i64, "reason": "below_stop" }],
+                "free": 10,
                 "marksVersion": "18446744073709551615"
             })
         );

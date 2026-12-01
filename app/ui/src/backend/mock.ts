@@ -21,6 +21,7 @@ import {
   type ParamValue,
   type PositionBody,
   type PositionOutcome,
+  type Account,
   type ReplayCommand,
   type ReplayState,
   type SeriesData,
@@ -39,7 +40,10 @@ import {
   mockAtRealTime,
   mockBucketStart,
   mockBuildsFrom,
+  mockCheckAccount,
   mockCloseTime,
+  mockDefaultAccount,
+  mockLegacyAccount,
   mockHigher,
   mockReadReplay,
   mockRevealed,
@@ -674,6 +678,13 @@ interface MockSession {
   agentOwned?: boolean;
   /** The session's marks, in order (a followed one: the agent's up to the shown cut). */
   marks: MockMark[];
+  /** The session's balance and fee, fixed once the first order is given. */
+  account: Account;
+}
+
+/** An order or a legacy open was given: the account is fixed (the engine's `account_locked`). */
+function accountLockedOf(s: MockSession): boolean {
+  return s.commands.some((c) => c.kind === "order" || c.kind === "open");
 }
 
 /** TEST-ONLY: what a reviewed session moves within: its own full state when the review began. */
@@ -713,6 +724,24 @@ interface MockAgent {
   updatedAt: number;
   /** The newest row cannot be shown, until the next step. */
   bad: boolean;
+}
+
+/** The engine's `order_cost`: what `qty` at `price` ties up with its fee, in quote price ticks rounded up. */
+function mockOrderCost(account: Account, qtyScale: number, qty: number, price: number): bigint {
+  const unit = 10n ** BigInt(qtyScale) * 1_000_000n;
+  const m = BigInt(qty) * BigInt(price) * (1_000_000n + BigInt(account.feePpm));
+  return m / unit + (m % unit !== 0n ? 1n : 0n);
+}
+
+/** `format_scaled` from Rust: `v` ticks as a decimal of `scale` places (an i64; a larger cost shows as i64::MAX, as the engine). */
+function mockFormatScaled(v: bigint, scale: number): string {
+  const I64_MAX = 2n ** 63n - 1n;
+  const x = v > I64_MAX ? I64_MAX : v;
+  const sign = x < 0n ? "-" : "";
+  const digits = (x < 0n ? -x : x).toString();
+  if (scale === 0) return `${sign}${digits}`;
+  const padded = digits.padStart(scale + 1, "0");
+  return `${sign}${padded.slice(0, -scale)}.${padded.slice(-scale)}`;
 }
 
 export function createMockBackend(opts: MockOptions): MockBackend {
@@ -991,19 +1020,51 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     if (s.live && s.caughtUpAt === null && s.current + 1 >= s.total) s.caughtUpAt = cutOf(s);
   };
 
+  const scalesOf = (s: MockSession) => [s.instrument.priceScale, s.instrument.qtyScale] as const;
+
   function simulateOrThrow(s: MockSession, commands: ReplayCommand[]) {
     try {
-      return mockSimulate(s.base, reveal(s), s.start, cutOf(s), commands);
+      return mockSimulate(s.base, reveal(s), s.start, cutOf(s), scalesOf(s), s.account, commands);
     } catch (e) {
       throw problem(message(e));
     }
+  }
+
+  /**
+   * `Session::numbered` from the engine: `cmd` with the id the next order gets (every order and legacy
+   * open took one), if it is an order. An order that opens or adds is refused when its cost (with the
+   * fee, rounded up) is more than the free funds; a modify of such a pending order, when its extra cost is.
+   */
+  function numbered(s: MockSession, cmd: ReplayCommand): ReplayCommand {
+    const close = mockRevealed(s.base, reveal(s), cutOf(s)).at(-1)?.close ?? 0;
+    const [priceScale, qtyScale] = scalesOf(s);
+    const given = s.commands.filter((c) => c.kind === "order" || c.kind === "open").length;
+    const sim = simulateOrThrow(s, s.commands);
+    const entry = (side: "buy" | "sell") => !sim.position || sim.position.side === (side === "buy" ? "long" : "short");
+    const cost = (qty: number, price: number) => (qty > 0 && price > 0 ? mockOrderCost(s.account, qtyScale, qty, price) : null);
+    let extra: bigint | null = null;
+    if (cmd.kind === "order") {
+      cmd.id = Math.min(given + 1, 2 ** 32 - 1);
+      if (entry(cmd.side)) extra = cost(cmd.qty, cmd.price ?? close);
+    } else if (cmd.kind === "modify") {
+      const o = sim.orders.find((o) => o.id === cmd.id && entry(o.side));
+      if (o) {
+        const now = cost(cmd.qty ?? o.qty, cmd.price ?? o.price);
+        const was = cost(o.qty, o.price);
+        extra = now !== null && was !== null ? now - was : null;
+      }
+    }
+    if (extra !== null && extra > BigInt(sim.free)) {
+      throw problem(`not enough funds: the order needs ${mockFormatScaled(extra, priceScale)}, ${mockFormatScaled(BigInt(sim.free), priceScale)} is free`);
+    }
+    return cmd;
   }
 
   function replayStateOf(s: MockSession, tf: TimeframeCode, cursor: number, tradesFrom: number): ReplayState {
     const bad = mockViewError(s.base, tf);
     if (bad) throw problem(bad);
     const sim = simulateOrThrow(s, s.commands);
-    const { trades, stats } = s.caughtUpAt === null ? sim : mockAtRealTime(sim);
+    const { trades, stats, position, orders, cancelled, free } = s.caughtUpAt === null ? sim : mockAtRealTime(sim);
     const closed = trades.length - (trades.at(-1)?.reason === "open" ? 1 : 0);
     const tfrom = Math.min(tradesFrom, closed);
     const cut = cutOf(s);
@@ -1040,6 +1101,12 @@ export function createMockBackend(opts: MockOptions): MockBackend {
       tradesFrom: tfrom,
       trades: trades.slice(tfrom),
       stats,
+      account: { ...s.account },
+      accountLocked: accountLockedOf(s),
+      position,
+      orders,
+      cancelled,
+      free,
       marksVersion: mockMarksVersion(mockMarksView(s.marks, cut)),
     };
   }
@@ -1081,7 +1148,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     const shown = closes.filter((t) => t <= cut).length;
     const newCut = shown > 0 ? closes[shown - 1]! : cut;
     try {
-      mockSimulate(base, candles, start, newCut, s.commands);
+      mockSimulate(base, candles, start, newCut, scalesOf(s), s.account, s.commands);
     } catch (e) {
       throw problem(`the replay cannot step ${base} candles: ${message(e)}`);
     }
@@ -1304,7 +1371,8 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     const a = lastAgentOrThrow();
     const candles = Array.from({ length: a.current + 1 }, (_, k) => a.make(k));
     const next = [...a.commands, cmd];
-    mockSimulate(a.base, candles, a.start, agentCut(a), next);
+    const scales = [a.instrument.priceScale, a.instrument.qtyScale] as const;
+    mockSimulate(a.base, candles, a.start, agentCut(a), scales, mockLegacyAccount(a.instrument.priceScale), next);
     a.commands = next;
     agentChanged(a);
   }
@@ -1429,6 +1497,8 @@ export function createMockBackend(opts: MockOptions): MockBackend {
         caughtUpAt: null,
         follows: a.id,
         marks: [...a.marks],
+        // An agent's session plays at the legacy account.
+        account: mockLegacyAccount(a.instrument.priceScale),
       };
       session = s;
       // As the engine's follow_started: 5 bars a second, not paused.
@@ -1575,8 +1645,9 @@ export function createMockBackend(opts: MockOptions): MockBackend {
       if (!Number.isInteger(i) || i < first || i >= opts.candles) throw problem(`no cached ${base} bar opens at ${startTime}`);
       const ctx = Math.max(first, i - REPLAY_CONTEXT);
       const make = (k: number) => candleAt(ctx + k, timeOf(ctx + k));
+      const priceScale = opts.priceScale ?? instrument.priceScale;
       const s: MockSession = {
-        instrument: { ...instrument, priceScale: opts.priceScale ?? instrument.priceScale },
+        instrument: { ...instrument, priceScale },
         base,
         candles: [],
         total: Math.min(opts.candles - ctx, MOCK_MAX_REPLAY_CANDLES),
@@ -1587,6 +1658,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
         live: true,
         caughtUpAt: null,
         marks: [],
+        account: mockDefaultAccount(priceScale),
       };
       catchUp(s);
       session = s;
@@ -1618,9 +1690,29 @@ export function createMockBackend(opts: MockOptions): MockBackend {
       if (s.caughtUpAt !== null) throw caughtUp("commands");
       const cut = cutOf(s);
       if (command.time !== cut) throw problem(`a command is given at the cut ${cut}, not at ${command.time}`);
-      const next = [...s.commands, structuredClone(command)];
+      const next = [...s.commands, numbered(s, structuredClone(command))];
       simulateOrThrow(s, next);
       s.commands = next;
+    },
+
+    async replaySetAccount(account) {
+      await delay();
+      const s = openSession();
+      checkOwn(s);
+      try {
+        mockCheckAccount(account);
+      } catch (e) {
+        throw problem(message(e));
+      }
+      if (accountLockedOf(s)) throw problem("the balance and fee are fixed after the first order");
+      const old = s.account;
+      s.account = { balance: account.balance, feePpm: account.feePpm };
+      try {
+        simulateOrThrow(s, s.commands);
+      } catch (e) {
+        s.account = old;
+        throw e;
+      }
     },
 
     async replayState(tf, cursor, tradesFrom) {
@@ -1640,6 +1732,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
         commands: s.commands,
         caughtUpAt: s.caughtUpAt,
         marks: s.marks.filter((m) => m.time <= cutOf(s)),
+        account: s.account,
       });
       return `${s.instrument.id.symbol}-${s.base}.replay`;
     },
@@ -1665,6 +1758,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
         live: false,
         caughtUpAt: f.caughtUpAt,
         marks: f.marks ?? [],
+        account: f.account,
       };
       session = s;
       return replayStateOf(s, f.base, 0, 0);

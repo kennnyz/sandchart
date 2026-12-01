@@ -55,5 +55,5 @@ function subscribe(cb: () => void): () => void {
 
 /** The current language; the component re-renders when it changes. */
 export function useLanguage(): Language {
-  return useSyncExternalStore(subscribe, getLanguage);
+  return useSyncExternalStore(subscribe, getLanguage, getLanguage);
 }

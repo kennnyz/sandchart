@@ -118,6 +118,7 @@ export const tauriBackend: Backend = {
   replayStep: (n) => invoke("replay_step", { n }),
   replaySetBase: (base) => invoke("replay_set_base", { base }),
   replayCommand: (command) => invoke("replay_command", { command }),
+  replaySetAccount: (account) => invoke("replay_set_account", { account }),
   replayState: (tf, cursor, tradesFrom) => invoke("replay_state", { tf, cursor, tradesFrom }),
   replaySave: () => invoke("replay_save"),
   // A typed array goes as the raw request body: up to 32 MiB without a JSON array of numbers.

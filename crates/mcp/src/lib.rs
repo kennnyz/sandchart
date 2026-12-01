@@ -658,7 +658,7 @@ impl Sandchart {
             "cut": file.cut,
             "caughtUpAt": file.caught_up_at,
             "trades": sim.trades.iter().map(|t| wire::trade(t, scale)).collect::<Vec<_>>(),
-            "stats": sim.stats,
+            "stats": wire::stats(&sim.stats),
         }))
     }
 

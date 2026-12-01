@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
+use sandchart_core::orders::Account;
 use sandchart_core::replay::Command;
 use sandchart_core::{InstrumentId, Timeframe};
 use sandchart_engine::{Engine, EngineError};
@@ -424,6 +425,13 @@ pub async fn replay_set_base(
 #[tauri::command]
 pub async fn replay_command(state: State<'_, AppState>, command: Command) -> CmdResult<()> {
     blocking(&state, move |e| e.replay_command(command)).await
+}
+
+/// Sets the session's balance (quote price ticks) and fee (ppm); refused after the first
+/// order.
+#[tauri::command]
+pub async fn replay_set_account(state: State<'_, AppState>, account: Account) -> CmdResult<()> {
+    blocking(&state, move |e| e.replay_set_account(account)).await
 }
 
 /// The session as a chart of `tf` shows it: the revealed bars from index `cursor` on and

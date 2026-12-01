@@ -50,15 +50,14 @@ export interface PriceMenuEntry {
 
 /**
  * The items of the "+" menu: an alert and a horizontal line on the live chart; in a replay
- * (whose prices are from the past) Buy and Sell at the current close instead of the alert,
- * off while a trade is open or once the backtest reached real time, and none in a replay that
+ * (whose prices are from the past) a buy and a sell limit at the price instead of the alert (they
+ * open the order ticket), off once the backtest reached real time, and none in a replay that
  * follows an agent.
  */
-export function priceMenuEntries(replay: { finished: boolean; hasOpen: boolean; readOnly?: boolean } | null): PriceMenuEntry[] {
+export function priceMenuEntries(replay: { finished: boolean; readOnly?: boolean } | null): PriceMenuEntry[] {
   if (!replay) return [{ id: "alert" }, { id: "hline" }];
   // An agent's replay takes no trades from here.
   if (replay.readOnly) return [{ id: "hline" }];
-  const off = (id: "buy" | "sell"): PriceMenuEntry =>
-    replay.finished ? { id, disabled: true, realTime: true } : replay.hasOpen ? { id, disabled: true } : { id };
+  const off = (id: "buy" | "sell"): PriceMenuEntry => (replay.finished ? { id, disabled: true, realTime: true } : { id });
   return [off("buy"), off("sell"), { id: "hline" }];
 }

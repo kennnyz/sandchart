@@ -1,6 +1,6 @@
 # ADR 0005: Replay
 
-Date: 2026-11-28. Status: accepted. Decision 1 and the bar-index commands are superseded by [ADR 0008](0008-replay-timeframes.md).
+Date: 2026-11-28. Status: accepted. Decision 1 and the bar-index commands are superseded by [ADR 0008](0008-replay-timeframes.md). The «one open trade at a time» in decision 2 is superseded by [ADR 0011](0011-replay-orders.md).
 
 ## Context
 

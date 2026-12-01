@@ -1,5 +1,5 @@
 {
-  "about": "Replay cases, written by hand from the rules in ADR 0005 and ADR 0008. Read by crates/core/tests/replay.rs and aggregate.rs (Rust) and app/ui/src/backend/mockReplay.test.ts (the TEST-ONLY copy in the mock). Times are Unix ms; a command's time is the cut it was given at, the close time of a base candle (its open time plus the base length). Candle rows of cases are [openTime, open, high, low, close] (volume 0); rows of files, aggregates and views are [openTime, open, high, low, close, volume]. File sha256 values were computed with Python's hashlib over six little-endian int64 per candle. Fractional numbers compare within 1e-9.",
+  "about": "Replay cases, written by hand from the rules in ADR 0005 and ADR 0008. Read by crates/core/tests/replay.rs and aggregate.rs (Rust) and app/ui/src/backend/mockReplay.test.ts (the TEST-ONLY copy in the mock). Times are Unix ms; a command's time is the cut it was given at, the close time of a base candle (its open time plus the base length). Candle rows of cases are [openTime, open, high, low, close] (volume 0); rows of files, aggregates and views are [openTime, open, high, low, close, volume]. Order cases carry \"scales\": [priceScale, qtyScale] and an \"account\" in quote price ticks; cases without them are legacy commands at scales [0, 0] with the legacy account (10 000 quote, fee 0). An expectation with \"free\" lists every field of the simulation; the legacy ones list the fields a trade and the statistics had before orders. File sha256 values were computed with Python's hashlib over six little-endian int64 per candle. Fractional numbers compare within 1e-9.",
   "cases": [
     {
       "name": "long take: hit on a later bar, filled at the take",
@@ -341,6 +341,212 @@
         ],
         "stats": {"count": 0, "wins": 0, "losses": 0, "winRate": 0, "totalR": 0, "averageR": 0, "profitFactor": null, "maxDrawdownR": 0, "longestLosingStreak": 0}
       }
+    },
+    {
+      "name": "a legacy edit that moves the stop away keeps R against the stop at entry",
+      "base": "1m",
+      "candles": [[60000, 100, 101, 99, 100], [120000, 100, 105, 95, 102], [180000, 102, 121, 101, 118]],
+      "start": 120000,
+      "cut": 240000,
+      "commands": [
+        {"kind": "open", "time": 120000, "side": "long", "stop": 90, "take": 120},
+        {"kind": "edit", "time": 180000, "stop": 80}
+      ],
+      "expect": {
+        "trades": [
+          {"side": "long", "entryTime": 60000, "entryFillTime": 120000, "entryPrice": 100, "initialStop": 90, "stop": 80, "take": 120, "exitTime": 180000, "exitFillTime": 240000, "exitPrice": 120, "reason": "take", "ambiguous": false, "r": 2}
+        ],
+        "stats": {"count": 1, "wins": 1, "losses": 0, "winRate": 1, "totalR": 2, "averageR": 2, "profitFactor": null, "maxDrawdownR": 0, "longestLosingStreak": 0}
+      }
+    },
+    {
+      "name": "orders: a protect that moves the stop away raises 1R to the new risk",
+      "base": "1m",
+      "scales": [0, 0],
+      "account": {"balance": 10000, "feePpm": 0},
+      "candles": [[60000, 100, 101, 99, 100], [120000, 100, 105, 95, 102], [180000, 102, 121, 101, 118]],
+      "start": 120000,
+      "cut": 240000,
+      "commands": [
+        {"kind": "order", "time": 120000, "id": 1, "side": "buy", "type": "market", "qty": 10, "stop": 90, "take": 120},
+        {"kind": "protect", "time": 180000, "stop": 80}
+      ],
+      "expect": {
+        "trades": [
+          {"side": "long", "entryTime": 60000, "entryFillTime": 120000, "entryPrice": 100, "initialStop": 90, "stop": 80, "take": 120, "exitTime": 180000, "exitFillTime": 240000, "exitPrice": 120, "reason": "take", "ambiguous": false, "qty": 10,
+           "fills": [{"time": 60000, "fillTime": 120000, "side": "buy", "qty": 10, "price": 100, "fee": 0}, {"time": 180000, "fillTime": 240000, "side": "sell", "qty": 10, "price": 120, "fee": 0}],
+           "risk": 200, "pnl": 200, "fees": 0, "r": 1}
+        ],
+        "stats": {"count": 1, "wins": 1, "losses": 0, "winRate": 1, "totalR": 1, "averageR": 1, "profitFactor": null, "maxDrawdownR": 0, "longestLosingStreak": 0, "netPnl": 200, "fees": 0, "returnPct": 2, "balance": 10200, "maxDrawdown": 0, "maxDrawdownPct": 0},
+        "position": null, "orders": [], "cancelled": [], "free": 10200
+      }
+    },
+    {
+      "name": "orders: the owner's ladder, 1 BTC at 77 200 stop 76 000, add 1 at 76 300: average 76 750, 1R 1 500; a stop at breakeven keeps 1R",
+      "base": "1m",
+      "scales": [0, 3],
+      "account": {"balance": 100000, "feePpm": 0},
+      "candles": [[60000, 77200, 77300, 77100, 77200], [120000, 77200, 77250, 76800, 76900], [180000, 76900, 77000, 76200, 76900], [240000, 76900, 77500, 76800, 77400]],
+      "start": 120000,
+      "cut": 300000,
+      "commands": [
+        {"kind": "order", "time": 120000, "id": 1, "side": "buy", "type": "market", "qty": 1000, "stop": 76000},
+        {"kind": "order", "time": 120000, "id": 2, "side": "buy", "type": "limit", "qty": 1000, "price": 76300},
+        {"kind": "protect", "time": 240000, "stop": 76750},
+        {"kind": "close", "time": 300000}
+      ],
+      "expect": {
+        "trades": [
+          {"side": "long", "entryTime": 60000, "entryFillTime": 120000, "entryPrice": 76750, "initialStop": 76000, "stop": 76750, "take": null, "exitTime": 240000, "exitFillTime": 300000, "exitPrice": 77400, "reason": "manual", "ambiguous": false, "qty": 2000,
+           "fills": [{"time": 60000, "fillTime": 120000, "side": "buy", "qty": 1000, "price": 77200, "fee": 0}, {"time": 180000, "fillTime": 240000, "side": "buy", "qty": 1000, "price": 76300, "fee": 0}, {"time": 240000, "fillTime": 300000, "side": "sell", "qty": 2000, "price": 77400, "fee": 0}],
+           "risk": 1500, "pnl": 1300, "fees": 0, "r": 0.8666666666666667}
+        ],
+        "stats": {"count": 1, "wins": 1, "losses": 0, "winRate": 1, "totalR": 0.8666666666666667, "averageR": 0.8666666666666667, "profitFactor": null, "maxDrawdownR": 0, "longestLosingStreak": 0, "netPnl": 1300, "fees": 0, "returnPct": 1.3, "balance": 101300, "maxDrawdown": 0, "maxDrawdownPct": 0},
+        "position": null, "orders": [], "cancelled": [], "free": 101300
+      }
+    },
+    {
+      "name": "orders: a ladder of two limits, half closed by a sell limit, the rest by the take; 1R is the largest risk",
+      "base": "1m",
+      "scales": [0, 0],
+      "account": {"balance": 10000, "feePpm": 0},
+      "candles": [[60000, 100, 101, 99, 100], [120000, 100, 100, 97, 99], [180000, 99, 99, 94, 96], [240000, 96, 106, 95, 104], [300000, 104, 121, 103, 118]],
+      "start": 120000,
+      "cut": 360000,
+      "commands": [
+        {"kind": "order", "time": 120000, "id": 1, "side": "buy", "type": "limit", "qty": 10, "price": 98, "stop": 90, "take": 120},
+        {"kind": "order", "time": 120000, "id": 2, "side": "buy", "type": "limit", "qty": 10, "price": 95, "stop": 88},
+        {"kind": "order", "time": 240000, "id": 3, "side": "sell", "type": "limit", "qty": 10, "price": 105}
+      ],
+      "expect": {
+        "trades": [
+          {"side": "long", "entryTime": 120000, "entryFillTime": 180000, "entryPrice": 97, "initialStop": 90, "stop": 90, "take": 120, "exitTime": 300000, "exitFillTime": 360000, "exitPrice": 113, "reason": "take", "ambiguous": false, "qty": 20,
+           "fills": [{"time": 120000, "fillTime": 180000, "side": "buy", "qty": 10, "price": 98, "fee": 0}, {"time": 180000, "fillTime": 240000, "side": "buy", "qty": 10, "price": 95, "fee": 0}, {"time": 240000, "fillTime": 300000, "side": "sell", "qty": 10, "price": 105, "fee": 0}, {"time": 300000, "fillTime": 360000, "side": "sell", "qty": 10, "price": 120, "fee": 0}],
+           "risk": 130, "pnl": 320, "fees": 0, "r": 2.4615384615384617}
+        ],
+        "stats": {"count": 1, "wins": 1, "losses": 0, "winRate": 1, "totalR": 2.4615384615384617, "averageR": 2.4615384615384617, "profitFactor": null, "maxDrawdownR": 0, "longestLosingStreak": 0, "netPnl": 320, "fees": 0, "returnPct": 3.2, "balance": 10320, "maxDrawdown": 0, "maxDrawdownPct": 0},
+        "position": null, "orders": [], "cancelled": [], "free": 10320
+      }
+    },
+    {
+      "name": "orders: a gap through the limit and its stop fills both at the open; 1R counts the limit price, R is minus the fees",
+      "base": "1m",
+      "scales": [0, 0],
+      "account": {"balance": 100000, "feePpm": 1000},
+      "candles": [[60000, 78000, 78100, 77900, 78000], [120000, 75500, 75800, 75000, 75600]],
+      "start": 120000,
+      "cut": 180000,
+      "commands": [
+        {"kind": "order", "time": 120000, "id": 1, "side": "buy", "type": "limit", "qty": 1, "price": 77000, "stop": 76000}
+      ],
+      "expect": {
+        "trades": [
+          {"side": "long", "entryTime": 120000, "entryFillTime": 180000, "entryPrice": 75500, "initialStop": 76000, "stop": 76000, "take": null, "exitTime": 120000, "exitFillTime": 180000, "exitPrice": 75500, "reason": "stop", "ambiguous": false, "qty": 1,
+           "fills": [{"time": 120000, "fillTime": 180000, "side": "buy", "qty": 1, "price": 75500, "fee": 76}, {"time": 120000, "fillTime": 180000, "side": "sell", "qty": 1, "price": 75500, "fee": 76}],
+           "risk": 1000, "pnl": -151, "fees": 151, "r": -0.151}
+        ],
+        "stats": {"count": 1, "wins": 0, "losses": 1, "winRate": 0, "totalR": -0.151, "averageR": -0.151, "profitFactor": 0, "maxDrawdownR": 0.151, "longestLosingStreak": 1, "netPnl": -151, "fees": 151, "returnPct": -0.151, "balance": 99849, "maxDrawdown": 151, "maxDrawdownPct": 0.151},
+        "position": null, "orders": [], "cancelled": [], "free": 99849
+      }
+    },
+    {
+      "name": "orders: fees of 0.1 % on every fill, a short closed by hand and a long stopped; money in ticks of a 0.1 quantity",
+      "base": "1m",
+      "scales": [0, 1],
+      "account": {"balance": 10000, "feePpm": 1000},
+      "candles": [[60000, 2000, 2010, 1990, 2000], [120000, 2000, 2050, 1950, 1960], [180000, 1960, 1970, 1890, 1900]],
+      "start": 120000,
+      "cut": 240000,
+      "commands": [
+        {"kind": "order", "time": 120000, "id": 1, "side": "sell", "type": "market", "qty": 15, "stop": 2100, "take": 1800},
+        {"kind": "close", "time": 180000},
+        {"kind": "order", "time": 180000, "id": 2, "side": "buy", "type": "market", "qty": 10, "stop": 1900, "take": 2100}
+      ],
+      "expect": {
+        "trades": [
+          {"side": "short", "entryTime": 60000, "entryFillTime": 120000, "entryPrice": 2000, "initialStop": 2100, "stop": 2100, "take": 1800, "exitTime": 120000, "exitFillTime": 180000, "exitPrice": 1960, "reason": "manual", "ambiguous": false, "qty": 15,
+           "fills": [{"time": 60000, "fillTime": 120000, "side": "sell", "qty": 15, "price": 2000, "fee": 3}, {"time": 120000, "fillTime": 180000, "side": "buy", "qty": 15, "price": 1960, "fee": 3}],
+           "risk": 150, "pnl": 54, "fees": 6, "r": 0.3604},
+          {"side": "long", "entryTime": 120000, "entryFillTime": 180000, "entryPrice": 1960, "initialStop": 1900, "stop": 1900, "take": 2100, "exitTime": 180000, "exitFillTime": 240000, "exitPrice": 1900, "reason": "stop", "ambiguous": false, "qty": 10,
+           "fills": [{"time": 120000, "fillTime": 180000, "side": "buy", "qty": 10, "price": 1960, "fee": 2}, {"time": 180000, "fillTime": 240000, "side": "sell", "qty": 10, "price": 1900, "fee": 2}],
+           "risk": 60, "pnl": -64, "fees": 4, "r": -1.0643333333333334}
+        ],
+        "stats": {"count": 2, "wins": 1, "losses": 1, "winRate": 0.5, "totalR": -0.7039333333333333, "averageR": -0.35196666666666665, "profitFactor": 0.33861572189163797, "maxDrawdownR": 1.0643333333333334, "longestLosingStreak": 1, "netPnl": -10, "fees": 10, "returnPct": -0.1, "balance": 9990, "maxDrawdown": 64, "maxDrawdownPct": 0.6365625621643127},
+        "position": null, "orders": [], "cancelled": [], "free": 9990
+      }
+    },
+    {
+      "name": "orders: a candle that reaches the stop and a sell limit counts as the stop, ambiguous; the limit is cancelled with the position",
+      "base": "1m",
+      "scales": [0, 0],
+      "account": {"balance": 10000, "feePpm": 0},
+      "candles": [[60000, 100, 101, 99, 100], [120000, 100, 112, 89, 95]],
+      "start": 120000,
+      "cut": 180000,
+      "commands": [
+        {"kind": "order", "time": 120000, "id": 1, "side": "buy", "type": "market", "qty": 10, "stop": 90, "take": 130},
+        {"kind": "order", "time": 120000, "id": 2, "side": "sell", "type": "limit", "qty": 5, "price": 110}
+      ],
+      "expect": {
+        "trades": [
+          {"side": "long", "entryTime": 60000, "entryFillTime": 120000, "entryPrice": 100, "initialStop": 90, "stop": 90, "take": 130, "exitTime": 120000, "exitFillTime": 180000, "exitPrice": 90, "reason": "stop", "ambiguous": true, "qty": 10,
+           "fills": [{"time": 60000, "fillTime": 120000, "side": "buy", "qty": 10, "price": 100, "fee": 0}, {"time": 120000, "fillTime": 180000, "side": "sell", "qty": 10, "price": 90, "fee": 0}],
+           "risk": 100, "pnl": -100, "fees": 0, "r": -1}
+        ],
+        "stats": {"count": 1, "wins": 0, "losses": 1, "winRate": 0, "totalR": -1, "averageR": -1, "profitFactor": 0, "maxDrawdownR": 1, "longestLosingStreak": 1, "netPnl": -100, "fees": 0, "returnPct": -1, "balance": 9900, "maxDrawdown": 100, "maxDrawdownPct": 1},
+        "position": null, "orders": [], "cancelled": [{"id": 2, "time": 180000, "reason": "position_closed"}], "free": 9900
+      }
+    },
+    {
+      "name": "a legacy open with the legacy account (10 000 quote, fee 0) buys the whole balance at the close; R is as before",
+      "base": "1m",
+      "scales": [2, 3],
+      "candles": [[60000, 10000, 10010, 9990, 10000], [120000, 10000, 10250, 9950, 10200]],
+      "start": 120000,
+      "cut": 180000,
+      "commands": [{"kind": "open", "time": 120000, "side": "long", "stop": 9900, "take": 10200}],
+      "expect": {
+        "trades": [
+          {"side": "long", "entryTime": 60000, "entryFillTime": 120000, "entryPrice": 10000, "initialStop": 9900, "stop": 9900, "take": 10200, "exitTime": 120000, "exitFillTime": 180000, "exitPrice": 10200, "reason": "take", "ambiguous": false, "qty": 100000,
+           "fills": [{"time": 60000, "fillTime": 120000, "side": "buy", "qty": 100000, "price": 10000, "fee": 0}, {"time": 120000, "fillTime": 180000, "side": "sell", "qty": 100000, "price": 10200, "fee": 0}],
+           "risk": 10000, "pnl": 20000, "fees": 0, "r": 2}
+        ],
+        "stats": {"count": 1, "wins": 1, "losses": 0, "winRate": 1, "totalR": 2, "averageR": 2, "profitFactor": null, "maxDrawdownR": 0, "longestLosingStreak": 0, "netPnl": 20000, "fees": 0, "returnPct": 2, "balance": 1020000, "maxDrawdown": 0, "maxDrawdownPct": 0},
+        "position": null, "orders": [], "cancelled": [], "free": 1020000
+      }
+    },
+    {
+      "name": "an order's id must be the next one the session gives",
+      "base": "1m",
+      "scales": [0, 0],
+      "account": {"balance": 10000, "feePpm": 0},
+      "candles": [[60000, 100, 101, 99, 100], [120000, 100, 101, 99, 100]],
+      "start": 120000,
+      "cut": 180000,
+      "commands": [{"kind": "order", "time": 120000, "id": 2, "side": "buy", "type": "market", "qty": 10, "stop": 90}],
+      "error": "command 1: the order id 2 is not the next id 1"
+    },
+    {
+      "name": "an account needs a balance above 0",
+      "base": "1m",
+      "scales": [0, 0],
+      "account": {"balance": 0, "feePpm": 0},
+      "candles": [[60000, 100, 101, 99, 100], [120000, 100, 101, 99, 100]],
+      "start": 120000,
+      "cut": 180000,
+      "commands": [],
+      "error": "the account balance must be above 0, not 0"
+    },
+    {
+      "name": "an account fee is at most 10 % (100 000 ppm)",
+      "base": "1m",
+      "scales": [0, 0],
+      "account": {"balance": 10000, "feePpm": 100001},
+      "candles": [[60000, 100, 101, 99, 100], [120000, 100, 101, 99, 100]],
+      "start": 120000,
+      "cut": 180000,
+      "commands": [],
+      "error": "the account fee 100001 ppm is above 100000 ppm (10 %)"
     }
   ],
   "files": [
@@ -606,7 +812,7 @@
     {
       "name": "a newer version is refused",
       "file": {
-        "version": 4,
+        "version": 5,
         "instrument": {"source": "binance", "symbol": "BTCUSDT", "base": "BTC", "quote": "USDT", "priceScale": 2, "qtyScale": 5},
         "timeframe": "1h",
         "start": 1,
@@ -621,7 +827,7 @@
           [18000000, 118, 119, 110, 115, 7]
         ]
       },
-      "error": "replay file version 4 is not supported"
+      "error": "replay file version 5 is not supported"
     },
     {
       "name": "a file without a version is not a replay file",
@@ -1001,6 +1207,68 @@
         ]
       },
       "error": "candle 2: open time 18000000 is not on the 4h grid"
+    },
+    {
+      "name": "a version 4 file: an account and orders, modified, cancelled and protected, the take cleared, closed by hand",
+      "file": {
+        "version": 4,
+        "instrument": {"source": "binance", "symbol": "BTCUSDT", "base": "BTC", "quote": "USDT", "priceScale": 0, "qtyScale": 0},
+        "account": {"balance": 10000, "feePpm": 1000},
+        "base": "1h",
+        "start": 3600000,
+        "cut": 18000000,
+        "sha256": "a80776d7145c164bd72e288e4355b2c0ee27add7e5c64c0207058aabf2d2433e",
+        "commands": [
+          {"kind": "order", "time": 3600000, "id": 1, "side": "buy", "type": "market", "qty": 10, "stop": 90},
+          {"kind": "order", "time": 3600000, "id": 2, "side": "buy", "type": "limit", "qty": 10, "price": 95},
+          {"kind": "order", "time": 3600000, "id": 3, "side": "buy", "type": "limit", "qty": 5, "price": 92},
+          {"kind": "modify", "time": 7200000, "id": 3, "price": 97},
+          {"kind": "cancel", "time": 10800000, "id": 2},
+          {"kind": "protect", "time": 10800000, "stop": 95, "take": 110},
+          {"kind": "protect", "time": 14400000, "noTake": true},
+          {"kind": "close", "time": 18000000}
+        ],
+        "candles": [
+          [0, 100, 101, 99, 100, 5],
+          [3600000, 100, 102, 97, 99, 5],
+          [7200000, 99, 100, 96, 98, 5],
+          [10800000, 98, 104, 97, 103, 5],
+          [14400000, 103, 106, 102, 105, 5]
+        ]
+      },
+      "expect": {
+        "trades": [
+          {"side": "long", "entryTime": 0, "entryFillTime": 3600000, "entryPrice": 99, "initialStop": 90, "stop": 95, "take": null, "exitTime": 14400000, "exitFillTime": 18000000, "exitPrice": 105, "reason": "manual", "ambiguous": false, "qty": 15,
+           "fills": [{"time": 0, "fillTime": 3600000, "side": "buy", "qty": 10, "price": 100, "fee": 1}, {"time": 7200000, "fillTime": 10800000, "side": "buy", "qty": 5, "price": 97, "fee": 0}, {"time": 14400000, "fillTime": 18000000, "side": "sell", "qty": 15, "price": 105, "fee": 2}],
+           "risk": 135, "pnl": 87, "fees": 3, "r": 0.644}
+        ],
+        "stats": {"count": 1, "wins": 1, "losses": 0, "winRate": 1, "totalR": 0.644, "averageR": 0.644, "profitFactor": null, "maxDrawdownR": 0, "longestLosingStreak": 0, "netPnl": 87, "fees": 3, "returnPct": 0.87, "balance": 10087, "maxDrawdown": 0, "maxDrawdownPct": 0},
+        "position": null, "orders": [], "cancelled": [], "free": 10086
+      }
+    },
+    {
+      "name": "a version 4 file with an order id that is not the next one is refused",
+      "file": {
+        "version": 4,
+        "instrument": {"source": "binance", "symbol": "BTCUSDT", "base": "BTC", "quote": "USDT", "priceScale": 0, "qtyScale": 0},
+        "account": {"balance": 10000, "feePpm": 1000},
+        "base": "1h",
+        "start": 3600000,
+        "cut": 18000000,
+        "sha256": "a80776d7145c164bd72e288e4355b2c0ee27add7e5c64c0207058aabf2d2433e",
+        "commands": [
+          {"kind": "order", "time": 3600000, "id": 1, "side": "buy", "type": "market", "qty": 10, "stop": 90},
+          {"kind": "order", "time": 3600000, "id": 3, "side": "buy", "type": "limit", "qty": 10, "price": 95}
+        ],
+        "candles": [
+          [0, 100, 101, 99, 100, 5],
+          [3600000, 100, 102, 97, 99, 5],
+          [7200000, 99, 100, 96, 98, 5],
+          [10800000, 98, 104, 97, 103, 5],
+          [14400000, 103, 106, 102, 105, 5]
+        ]
+      },
+      "error": "command 2: the order id 3 is not the next id 2"
     }
   ],
   "aggregates": [
@@ -1304,7 +1572,7 @@
       {"name": "an anchor with an unknown field is refused", "change": {"marks": [{"kind": "draw", "time": 10800000, "id": "d1", "shape": {"shape": "trend", "a": {"t": 3600000, "p": 100, "x": 1}, "b": {"t": 7200000, "p": 101}, "extendRight": false}}]}, "error": "not a replay file: unknown field `x`"},
       {"name": "a parameter that is not a number, true or false, or a string is refused", "change": {"marks": [{"kind": "indicator_on", "time": 10800000, "id": "i1", "module": "builtin.ema", "params": [["period", null]]}]}, "error": "not a replay file: invalid type: null, expected a number, true or false, or a string"},
       {"name": "an integer parameter outside the 64-bit range is refused", "change": {"marks": [{"kind": "indicator_on", "time": 10800000, "id": "i1", "module": "builtin.ema", "params": [["period", 9223372036854775808]]}]}, "error": "not a replay file: the integer parameter 9223372036854775808 is outside the 64-bit range"},
-      {"name": "a newer version is refused, naming the versions this app reads", "change": {"version": 4}, "error": "replay file version 4 is not supported (this app reads versions 1 to 3)"}
+      {"name": "a newer version is refused, naming the versions this app reads", "change": {"version": 5}, "error": "replay file version 5 is not supported (this app reads versions 1 to 4)"}
     ],
     "v1WithMarks": {"name": "a version 1 file with marks is refused", "case": "a version 1 file opens: bars become their close times on its timeframe", "error": "a version 1 file has no marks; marks need version 3"}
   }

@@ -2,6 +2,7 @@ import { Bell, BellOff, ChevronsDown, ChevronsUp, EyeOff, Lock, LockOpen, Settin
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Backend, ConnectionState, Drawing, InstrumentId, MarkNote, TimeframeCode } from "../backend/types";
 import { Chart, type AlertMenuAt, type PriceMenuAt } from "../chart/chart";
+import type { LineText, ReplayAction } from "../chart/replay";
 import { formatDate, formatPrice, formatUtcClock } from "../chart/format";
 import { priceMenuEntries } from "../chart/plus";
 import { HorizontalLevelIcon } from "../icons";
@@ -16,7 +17,7 @@ import type { DrawingPatch } from "../chart/drawings/state";
 import type { AlertStore } from "../state/alerts";
 import type { DrawingStore } from "../state/drawings";
 import type { IndicatorStore } from "../state/indicators";
-import { MAX_REPLAY_FILE_MIB, REPLAY_KEYS, type ReplayController, type ReplayStore } from "../state/replay";
+import { MAX_REPLAY_FILE_MIB, type ReplayController, type ReplayStore, type ReplayView } from "../state/replay";
 import { Banner } from "./Banner";
 import { DrawingStyle, type LineAlert } from "./DrawingStyle";
 import { IndicatorLegend } from "./IndicatorLegend";
@@ -175,6 +176,41 @@ function MarksTip({ hover, width, height }: { hover: MarksHover; width: number; 
       )}
     </div>
   );
+}
+
+/** The words and number formats of the replay's lines, in the pair's scales. */
+function lineText(v: ReplayView): LineText {
+  const { priceScale, qtyScale, quote } = v.instrument;
+  return {
+    qty: (q) => formatPrice(q, qtyScale),
+    money: (m) => `${m > 0 ? "+" : m < 0 ? "−" : ""}${formatPrice(Math.abs(m), priceScale)} ${quote}`,
+    order: (side) => `${t(`ticket.order.${side}`)} ${t("ticket.order.limit")}`,
+    stop: t("ticket.stop"),
+    take: t("ticket.take"),
+  };
+}
+
+/** A replay line's × or drag, sent as the session's command. */
+function replayAction(r: ReplayController, a: ReplayAction): Promise<void> {
+  switch (a.kind) {
+    case "close":
+      return r.closeTrade();
+    case "cancel":
+      return r.cancelOrder(a.id);
+    case "modify":
+      return r.modifyOrder(a.id, { price: a.price });
+    case "protect":
+      return r.protect(a);
+  }
+}
+
+/** «Buy limit #3 cancelled: below the stop». */
+function cancelNoticeText(n: NonNullable<ReplayController["cancelNotice"]>): string {
+  const orders = n.orders
+    .map((o) => (o.side ? `${t(`ticket.order.${o.side}`)} ${t("ticket.order.limit")} #${o.id}` : `${t("replay.cancelled.order")} #${o.id}`))
+    .join(", ");
+  const side = n.orders.at(-1)?.side === "sell" ? "sell" : "buy";
+  return t(n.reason === "below_stop" ? `replay.cancelled.below_stop.${side}` : "replay.cancelled.position_closed", { orders });
 }
 
 /**
@@ -338,8 +374,9 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
   useLayoutEffect(() => {
     const host = hostRef.current;
     if (!chart || !host) return;
-    // Only labels need it; and with none, no layout read on every render (a crosshair move).
-    if (!marks?.drawings.length) {
+    // Only labels need it (the agent's drawings, the replay's lines); and with none, no layout
+    // read on every render (a crosshair move).
+    if (!marks?.drawings.length && !replayView?.position && !replayView?.orders.length) {
       legendKey.current = "";
       chart.setMarksLegend(null);
       return;
@@ -372,15 +409,19 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
             cut: replayView.cut,
             label: t("replay.marker"),
             caughtUp: replayView.caughtUp,
-            readOnly: rp.readOnly,
+            // Watching an agent, or a backtest that ended at real time: lines without a × or a drag.
+            readOnly: rp.readOnly || rp.finished,
+            position: replayView.position,
+            orders: replayView.orders,
+            text: lineText(replayView),
           }
         : null,
     );
-  }, [chart, replayView, rp.readOnly, lang]);
+  }, [chart, replayView, rp.readOnly, rp.finished, lang]);
   useEffect(() => {
     if (!chart) return;
-    chart.onReplayEdit((stop, take) => void rp.edit(stop, take));
-    return () => chart.onReplayEdit(null);
+    chart.onReplayAction((a) => void replayAction(rp, a));
+    return () => chart.onReplayAction(null);
   }, [chart, rp]);
   // Stable, so the notes list's rows do not render again with every change of the replay.
   // A note picked in the list or on the chart: while watching or reviewing, the session is shown at
@@ -598,10 +639,8 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
       setChartMenu(null);
       run();
     };
-    // A replay's prices are from the past: no alert there, a paper trade at the current close instead.
-    const entries = priceMenuEntries(
-      rp.phase !== "off" ? { finished: rp.finished, hasOpen: rp.view?.open != null, readOnly: rp.readOnly } : null,
-    );
+    // A replay's prices are from the past: no alert there, a buy or sell limit at the price instead.
+    const entries = priceMenuEntries(rp.phase !== "off" ? { finished: rp.finished, readOnly: rp.readOnly } : null);
     chartItems = entries.map((e): MenuItem => {
       const off = { disabled: e.disabled, title: e.realTime ? t("replay.realTime.title") : undefined };
       switch (e.id) {
@@ -622,9 +661,9 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
             onSelect: pick(() => drawings.state.addLevel(at)),
           };
         case "buy":
-          return { id: "buy", label: t("replay.buy"), icon: ChevronsUp, shortcut: REPLAY_KEYS.buy, ...off, onSelect: pick(() => void rp.buy()) };
+          return { id: "buy", label: t("priceMenu.buyLimit", { price }), icon: ChevronsUp, ...off, onSelect: pick(() => rp.openTicket("buy", at)) };
         case "sell":
-          return { id: "sell", label: t("replay.sell"), icon: ChevronsDown, shortcut: REPLAY_KEYS.sell, ...off, onSelect: pick(() => void rp.sell()) };
+          return { id: "sell", label: t("priceMenu.sellLimit", { price }), icon: ChevronsDown, ...off, onSelect: pick(() => rp.openTicket("sell", at)) };
       }
     });
   }
@@ -718,6 +757,15 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
           retryAt={null}
           retryLabel={() => ""}
           detail={rp.error}
+        />
+      ) : rp.cancelNotice !== null ? (
+        <Banner
+          testId="replay-cancel-notice"
+          tone="info"
+          text={cancelNoticeText(rp.cancelNotice)}
+          retryAt={null}
+          retryLabel={() => ""}
+          dismiss={{ label: t("replay.cancelled.close"), onDismiss: () => rp.dismissCancelNotice() }}
         />
       ) : rp.notice !== null ? (
         <Banner
@@ -857,7 +905,7 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
       </div>
       {replayView && rp.noteLine && <NoteLine note={rp.noteLine} />}
       {replayView && <PastStrip replay={rp} />}
-      {rp.phase !== "off" && <ReplayBar replay={rp} range={range} onDate={pickByDate} />}
+      {rp.phase !== "off" && <ReplayBar replay={rp} range={range} onDate={pickByDate} instrument={state?.instrument ?? null} />}
       {replayView && <ReplayStats replay={rp} onNote={showNote} />}
     </>
   );

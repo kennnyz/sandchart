@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatBp, formatChange, formatCrosshairTime, formatPrice, formatTimeLabel, formatUtcClock, formatValue, parseUtcDateTime } from "./format";
+import { formatBp, formatChange, formatCrosshairTime, formatPrice, formatTimeLabel, formatUtcClock, formatValue, parseTicks, parseUtcDateTime } from "./format";
 
 describe("formatPrice", () => {
   it("formats_tiny_tick_prices", () => {
@@ -96,5 +96,25 @@ describe("parseUtcDateTime", () => {
     for (const bad of ["", "20.11.2026", "2026-11-31", "2025-02-29", "2026-13-01", "2026-11-20 24:00", "2026-11-20 12:60", "2026-11-20 7:00", "2026-11-20x"]) {
       expect(parseUtcDateTime(bad), bad).toBeNull();
     }
+  });
+});
+
+describe("parseTicks", () => {
+  it("reads a decimal as whole ticks of the scale, exactly", () => {
+    expect(parseTicks("76306.9", 2)).toBe(7_630_690);
+    expect(parseTicks("76\u2009306.90", 2)).toBe(7_630_690);
+    expect(parseTicks(" 0,013 ", 5)).toBe(1_300);
+    expect(parseTicks("12", 0)).toBe(12);
+    expect(parseTicks(".5", 1)).toBe(5);
+  });
+
+  it("refuses what is not a non-negative number of whole ticks", () => {
+    expect(parseTicks("", 2)).toBeNull();
+    expect(parseTicks("1.234", 2)).toBeNull();
+    expect(parseTicks("-1", 2)).toBeNull();
+    expect(parseTicks("1e3", 2)).toBeNull();
+    expect(parseTicks("abc", 2)).toBeNull();
+    expect(parseTicks("1.", 0)).toBeNull();
+    expect(parseTicks("99999999999999999", 2)).toBeNull();
   });
 });

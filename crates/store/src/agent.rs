@@ -309,6 +309,34 @@ mod tests {
     }
 
     #[test]
+    fn order_commands_round_trip_next_to_legacy_ones() {
+        use sandchart_core::orders::{OrderSide, OrderType};
+
+        let mut store = Store::open_in_memory().unwrap();
+        let mut a = row("a", 10);
+        a.commands.extend([
+            Command::Order {
+                time: 1_700_014_400_000,
+                id: 2,
+                side: OrderSide::Buy,
+                kind: OrderType::Limit,
+                qty: 150_000,
+                price: Some(9_800_000),
+                stop: Some(9_000_000),
+                take: None,
+            },
+            Command::Protect {
+                time: 1_700_018_000_000,
+                stop: None,
+                take: None,
+                no_take: true,
+            },
+        ]);
+        store.put_agent_session(&a).unwrap();
+        assert_eq!(store.agent_session("a").unwrap(), Some(a));
+    }
+
+    #[test]
     fn put_twice_updates_in_place() {
         let mut store = Store::open_in_memory().unwrap();
         store.put_agent_session(&row("a", 10)).unwrap();

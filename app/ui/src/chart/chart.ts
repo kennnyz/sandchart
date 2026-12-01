@@ -21,7 +21,7 @@ import { onPlus, paintPlus, plusX } from "./plus";
 import type { IndicatorFrame } from "./renderIndicators";
 import { recordPills } from "./drawings/label";
 import { AGENT_SLOT, MarksLayer, type ChartMarks, type MarksHover } from "./marks";
-import { drawingCut, ReplayLayer, snapStart, type Level, type ReplayMarks } from "./replay";
+import { drawingCut, ReplayLayer, snapStart, type ReplayAction, type ReplayMarks } from "./replay";
 import { autoscale, PriceScale, type PriceScaleMode } from "./scale";
 import { AXIS_FONT, PRICE_AXIS_WIDTH, type ChartTheme } from "./theme";
 import { gestureZoomFactor, indexToX, panBy, visibleRange, xToIndex, zoomAt, type Viewport } from "./viewport";
@@ -181,7 +181,7 @@ export class Chart {
   private drawingMenuCb: ((edit: MenuEdit | null) => void) | null = null;
   private drawingConfirmDeleteCb: ((ids: readonly string[], go: () => void) => boolean) | null = null;
   private drawingSelectionCb: ((count: number) => void) | null = null;
-  /** A replay's trades and cut; its stop and take handles come before drawings for input. */
+  /** A replay's trades, lines and cut; its lines' × and drags come before drawings for input. */
   private readonly replay = new ReplayLayer();
   /** A replay's marks (the agent's drawings and notes): painted only, never input. */
   private readonly marks = new MarksLayer();
@@ -189,7 +189,7 @@ export class Chart {
   private marksHoverKey = "";
   private noteClickCb: ((time: number) => void) | null = null;
   private replayOn = false;
-  private replayEditCb: ((stop: number, take: number) => void) | null = null;
+  private replayActionCb: ((a: ReplayAction) => void) | null = null;
   /** While a replay start is picked: called with the open time of the clicked bar. */
   private pickCb: ((time: number) => void) | null = null;
   /** Active price alerts of the pair, on the base layer; a press on one selects it. */
@@ -630,9 +630,9 @@ export class Chart {
     this.afterViewChange();
   }
 
-  /** The stop or take of the open replay trade was dragged and dropped. */
-  onReplayEdit(cb: ((stop: number, take: number) => void) | null): void {
-    this.replayEditCb = cb;
+  /** A replay line's × was pressed, or a line was dragged and dropped: what the session is asked to do. */
+  onReplayAction(cb: ((a: ReplayAction) => void) | null): void {
+    this.replayActionCb = cb;
   }
 
   /**
@@ -708,7 +708,7 @@ export class Chart {
     this.drawingMenuCb = null;
     this.drawingConfirmDeleteCb = null;
     this.drawingSelectionCb = null;
-    this.replayEditCb = null;
+    this.replayActionCb = null;
     this.pickCb = null;
     this.alertClickCb = null;
     this.alertMenuCb = null;
@@ -832,7 +832,7 @@ export class Chart {
     const range = visibleRange(this.view, plotW, s.count);
     const ind = this.ind;
     let extra = ind.layers.length > 0 ? overlayRange(ind.layers, ind.offsets, range[0], range[1], ind.tickMul) : null;
-    // The open replay trade's stop and take stay in view: they are what the user drags.
+    // The replay position's entry, stop and take stay in view: the stop and take are what the user drags.
     const levels = this.replay.scalePrices();
     if (levels.length > 0) {
       const lo = Math.min(...levels);
@@ -946,7 +946,7 @@ export class Chart {
     const taken: Box[] = [];
     recordPills(taken);
     try {
-      this.replay.paintBase(this.ctx, coords, this.dpr, this.theme);
+      this.replay.paintBase(this.ctx, coords, this.dpr, this.theme, this.marks.legendBox());
     } finally {
       recordPills(null);
     }
@@ -960,7 +960,7 @@ export class Chart {
       dbgMarks.marksLegend = this.marks.legendBox();
       dbgMarks.priceHeight = coords.priceH;
     }
-    for (const p of this.replay.axisPrices()) drawingTag(this.ctx, f, this.buffers, p, this.theme.muted);
+    for (const { price, color } of this.replay.axisTags()) drawingTag(this.ctx, f, this.buffers, price, color);
     this.lastFrame = f;
     // The marks under a still pointer may have changed with this frame (a step, a seek).
     const mm = this.mouse;
@@ -1061,9 +1061,16 @@ export class Chart {
       if (price !== null && this.instrument) this.priceMenuCb?.({ instrument: this.instrument, price, x: p.x, y: p.y });
       return;
     }
-    // The open replay trade's stop and take come first, then drawings: a tool places, a press on a drawing selects it.
-    const level: Level | null = this.inPricePlot(p) ? this.replay.handleAt(p.x, p.y) : null;
-    if (level) this.replay.startDrag(level);
+    // The replay's lines come first, then drawings: a tool places, a press on a drawing selects it.
+    // A × acts at once (as the "+" does); a line starts a drag.
+    const hit = this.inPricePlot(p) && this.replayActionCb ? this.replay.hitAt(p.x, p.y) : null;
+    if (hit?.on === "x") {
+      e.preventDefault();
+      this.replayActionCb?.(this.replay.press(hit.line));
+      return;
+    }
+    const level = hit !== null;
+    if (hit) this.replay.startDrag(hit.line);
     const onDrawing =
       !level && this.inPricePlot(p) && this.drawings.pointerDown(p.x, p.y, e.shiftKey, cmdHeld(e));
     // An alert level selects its alert, and a drag moves it to another price.
@@ -1093,7 +1100,12 @@ export class Chart {
       return;
     }
     const onPriceAxis = p.x >= this.plot().plotW && p.y < this.priceH();
-    const onLevel = this.replay.dragging || (this.inPricePlot(p) && this.replay.handleAt(p.x, p.y) !== null);
+    const hit = !this.drag && this.inPricePlot(p) && this.replayActionCb ? this.replay.hitAt(p.x, p.y) : null;
+    if (hit?.on === "x") {
+      this.canvas.style.cursor = "pointer";
+      return;
+    }
+    const onLevel = this.replay.dragging || hit !== null;
     const onAlert = this.alertLevels.dragging || (!this.drag && this.alertLevels.hit(p.x, p.y) !== null);
     const alertCursor = this.alertMoveCb ? "ns-resize" : "pointer";
     this.canvas.style.cursor =
@@ -1106,7 +1118,8 @@ export class Chart {
     const priceH = this.priceH();
     const d = this.drag;
     if (d?.kind === "replay" && d.pointerId === e.pointerId) {
-      this.replay.moveDrag(p.y);
+      const price = this.priceAt(p.y);
+      if (price !== null) this.replay.moveDrag(price);
       this.updateCrosshair();
       this.invalidate();
       return;
@@ -1191,9 +1204,9 @@ export class Chart {
       if (h?.kind === "notes") this.noteClickCb(h.notes.at(-1)!.time);
     }
     if (kind === "replay") {
-      // A cancelled pointer leaves the levels as they were.
-      const levels = e.type === "pointercancel" ? (this.replay.endDrag(), null) : this.replay.endDrag();
-      if (levels) this.replayEditCb?.(levels.stop, levels.take);
+      // A cancelled pointer leaves the lines as they were.
+      const action = e.type === "pointercancel" ? (this.replay.endDrag(), null) : this.replay.endDrag();
+      if (action) this.replayActionCb?.(action);
       this.invalidate();
     }
     if (kind === "alert") {
@@ -1290,6 +1303,14 @@ export class Chart {
     if (alert) {
       e.preventDefault();
       this.alertMenuCb?.({ id: alert, x: p.x, y: p.y });
+      return;
+    }
+    // In a replay a right click on a price opens the "+" menu there (a buy or sell limit at it).
+    if (this.replayOn && this.priceMenuCb && this.instrument) {
+      const price = this.priceAt(p.y);
+      if (price === null) return;
+      e.preventDefault();
+      this.priceMenuCb({ instrument: this.instrument, price, x: p.x, y: p.y });
     }
   };
 

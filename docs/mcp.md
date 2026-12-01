@@ -270,7 +270,7 @@ Only an absolute path to a regular file ending in `.replay`, at most 32 MiB, is 
              "profitFactor": null, "maxDrawdownR": 0.0, "longestLosingStreak": 0 } }
 ```
 
-`base` is the timeframe the replay stepped; `start` and `cut` are times (Unix ms), not bar numbers: the close time of the first replayed candle and of the last revealed one. `caughtUpAt` is the cut at which the replay caught up with real time and its backtest ended (a trade still open there has `reason: "unfinished"`), null for one that had not. A trade's `entryTime` and `exitTime` are the open times of the candles it filled on, `entryFillTime` and `exitFillTime` their close times (when the fill is known). Version 1 files are read too and come back the same way.
+`base` is the timeframe the replay stepped; `start` and `cut` are times (Unix ms), not bar numbers: the close time of the first replayed candle and of the last revealed one. `caughtUpAt` is the cut at which the replay caught up with real time and its backtest ended (a trade still open there has `reason: "unfinished"`), null for one that had not. A trade's `entryTime` and `exitTime` are the open times of the candles it filled on, `entryFillTime` and `exitFillTime` their close times (when the fill is known). Version 1 files are read too and come back the same way. For a version 4 file a trade's `take` can be null (no `takeDecimal` then), and the money fields (fills, P&L, fees, the account) are left out on purpose: the answer stays in R.
 
 ### list_alerts
 
@@ -332,6 +332,8 @@ Start it with the same program, and `--data-dir` if the data folder is not the a
 sandchart-mcp --replay-agent
 sandchart-mcp --replay-agent --data-dir <folder>
 ```
+
+**Orders and money.** A manual [replay](replay.md#orders-and-the-position) has orders, a position that can be added to, a starting balance and a fee. An agent session keeps the older model on top of them: the starting balance (10 000 in the quote asset) and a **fee of 0**, so its R is computed exactly as before orders existed and earlier runs stay comparable. The tool contracts do not change: `replay_open_trade` places a market order with a stop and a take, `replay_edit_trade` moves them, and `replay_close_trade` closes the position. The size is the starting balance divided by the entry price, never the current balance, so results do not compound. **The agent sees R only.** Money (P&L, fees, balance) is not in any answer, since in an anonymized session it would give the price level away. The app shows the session read-only with its money. Order tools for the agent (limit orders, adding to a position) are not part of this mode.
 
 **In this mode only the fourteen session tools exist.** The tools above (`get_candles`, `compute_indicator`, `run_replay` and the rest) are not registered, so there is no way to ask for a bar after the cut: a call to one of them is answered as not found. The server's instructions tell the agent the rules of the session (results in R, index prices, longs only, mark prices as levels instead of quoting numbers in notes). A refusal is an error result with a sentence that says what to change.
 

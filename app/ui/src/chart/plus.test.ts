@@ -23,18 +23,13 @@ describe("the price menu", () => {
     expect(priceMenuEntries(null)).toEqual([{ id: "alert" }, { id: "hline" }]);
   });
 
-  it("offers buy, sell and a horizontal line in a replay, no alert", () => {
-    expect(priceMenuEntries({ finished: false, hasOpen: false, readOnly: true })).toEqual([{ id: "hline" }]);
-    expect(priceMenuEntries({ finished: false, hasOpen: false })).toEqual([{ id: "buy" }, { id: "sell" }, { id: "hline" }]);
+  it("offers a buy and a sell limit and a horizontal line in a replay, no alert", () => {
+    expect(priceMenuEntries({ finished: false, readOnly: true })).toEqual([{ id: "hline" }]);
+    expect(priceMenuEntries({ finished: false })).toEqual([{ id: "buy" }, { id: "sell" }, { id: "hline" }]);
   });
 
-  it("turns buy and sell off while a trade is open, and once real time is reached", () => {
-    expect(priceMenuEntries({ finished: false, hasOpen: true })).toEqual([
-      { id: "buy", disabled: true },
-      { id: "sell", disabled: true },
-      { id: "hline" },
-    ]);
-    expect(priceMenuEntries({ finished: true, hasOpen: false })).toEqual([
+  it("turns the limits off once real time is reached", () => {
+    expect(priceMenuEntries({ finished: true })).toEqual([
       { id: "buy", disabled: true, realTime: true },
       { id: "sell", disabled: true, realTime: true },
       { id: "hline" },
