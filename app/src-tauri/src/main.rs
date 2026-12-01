@@ -159,6 +159,7 @@ fn main() {
             commands::replay_step,
             commands::replay_set_base,
             commands::replay_command,
+            commands::replay_set_account,
             commands::replay_state,
             commands::replay_save,
             commands::replay_open,

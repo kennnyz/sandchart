@@ -38,7 +38,7 @@ impl OrderSide {
     }
 
     /// The position an order of this side opens.
-    fn opens(self) -> Side {
+    pub fn opens(self) -> Side {
         match self {
             OrderSide::Buy => Side::Long,
             OrderSide::Sell => Side::Short,

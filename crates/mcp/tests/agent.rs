@@ -3682,3 +3682,37 @@ async fn a_module_id_naming_the_pair_gets_ordinary_answers() {
     let off = h.call("replay_indicator_off", json!({ "id": "i1" })).await;
     assert_eq!(off, json!({ "active": [] }));
 }
+
+/// An agent's session plays at the legacy account (10 000, no fee), so its R is the price
+/// move over the risk to the stop, exactly as before orders.
+#[tokio::test]
+async fn agent_session_has_no_fee() {
+    let candles = history(40);
+    let h = harness(candles.clone(), now_after(40)).await;
+    let st = h.begin(false).await["state"].clone();
+    h.call("replay_open_trade", open_args(&st, "buy", 900, 1100))
+        .await;
+    h.call("replay_step", json!({ "bars": 3 })).await;
+    h.call("replay_close_trade", json!({})).await;
+    let engine_state = h
+        .engine
+        .replay_state(sandchart_core::Timeframe::H1, 0, 0)
+        .unwrap();
+    assert_eq!(
+        engine_state.account,
+        sandchart_core::replay::legacy_account(2)
+    );
+    assert_eq!(engine_state.trades[0].fees, 0);
+    let ended = h.call("replay_end", json!({})).await;
+    let entry = candles[CONTEXT].close;
+    let stop = entry * 900 / 1000;
+    let exit = candles[CONTEXT + 3].close;
+    let r = ended["trades"][0]["r"].as_f64().unwrap();
+    let want = (exit - entry) as f64 / (entry - stop) as f64;
+    assert!((r - want).abs() < 1e-9, "{r} vs {want}");
+    // No money field reaches the agent.
+    let text = ended.to_string();
+    for field in ["fees", "pnl", "netPnl", "balance", "feePpm", "free"] {
+        assert!(!text.contains(&format!("\"{field}\"")), "{field} in {text}");
+    }
+}

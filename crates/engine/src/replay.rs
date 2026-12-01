@@ -21,12 +21,12 @@ use sandchart_core::aggregate::aggregate;
 use sandchart_core::alert::{Level, touches, zone_touch};
 use sandchart_core::drawing::Anchor;
 use sandchart_core::marks::{self, MarkBody, MarksView, Shape, ViewIndicator};
-use sandchart_core::orders::Account;
+use sandchart_core::orders::{Account, Cancelled, PendingOrder, PositionView};
 use sandchart_core::replay::{
-    Command, ExitReason, MAX_CANDLES, ReplayFile, Simulation, Stats, Trade, candle_hash,
-    check_candles, legacy_account, revealed, simulate,
+    Command, DEFAULT_FEE_PPM, ExitReason, MAX_CANDLES, ReplayFile, Simulation, Stats, Trade,
+    candle_hash, check_candles, legacy_account, revealed, simulate,
 };
-use sandchart_core::{Candle, Instrument, InstrumentId, JS_SAFE_MAX, Timeframe};
+use sandchart_core::{Candle, Instrument, InstrumentId, JS_SAFE_MAX, Timeframe, format_scaled};
 use sandchart_data::Provider;
 use sandchart_indicators::{MarkerShape, ParamValue, SeriesData};
 use sandchart_store::AgentSessionRow;
@@ -58,6 +58,8 @@ pub(crate) struct Session {
     /// The close time of the last revealed base candle.
     cut: i64,
     commands: Vec<Command>,
+    /// The session's balance and fee, fixed once the first order is given.
+    account: Account,
     /// The simulation of `commands` up to the cut, until a step or a command changes it.
     sim: Option<Simulation>,
     /// Started from the cache of a pair with a provider: it reads newer candles and can
@@ -232,6 +234,16 @@ pub struct ReplayState {
     pub trades_from: u32,
     pub trades: Vec<Trade>,
     pub stats: Stats,
+    /// The session's balance and fee.
+    pub account: Account,
+    /// The open position at the cut, marked to its close.
+    pub position: Option<PositionView>,
+    /// Pending orders.
+    pub orders: Vec<PendingOrder>,
+    /// Orders the session cancelled by itself.
+    pub cancelled: Vec<Cancelled>,
+    /// Free funds for an order that opens or adds, in quote price ticks.
+    pub free: i64,
     /// What the session's marks leave on the chart at the cut.
     pub marks: MarksView,
     /// A hash of `marks`: it changes when they do (not on every step), barring a 64-bit
@@ -439,11 +451,26 @@ fn js_safe(st: &ReplayState) -> Result<(), EngineError> {
         .chain(t.exit_fill_time)
         .chain(t.exit_price)
     });
-    let mut all = [st.cut]
+    let position = st.position.iter().flat_map(|p| {
+        [p.qty, p.avg_entry, p.stop, p.risk, p.unrealized]
+            .into_iter()
+            .chain(p.take)
+    });
+    let orders = st.orders.iter().flat_map(|o| {
+        [o.qty, o.price, o.placed]
+            .into_iter()
+            .chain(o.stop)
+            .chain(o.take)
+    });
+    let cancelled = st.cancelled.iter().map(|c| c.time);
+    let mut all = [st.cut, st.account.balance, st.free]
         .into_iter()
         .chain(st.caught_up_at)
         .chain(bars)
-        .chain(trades);
+        .chain(trades)
+        .chain(position)
+        .chain(orders)
+        .chain(cancelled);
     match all.find(|v| v.unsigned_abs() > JS_SAFE_MAX.unsigned_abs()) {
         Some(v) => Err(EngineError::Replay(format!(
             "the replay holds {v}, outside ±(2^53 - 1)"
@@ -544,14 +571,13 @@ impl Session {
     }
 
     fn simulate(&self, commands: &[Command]) -> Result<Simulation, EngineError> {
-        let (scales, account) = money(&self.instrument);
         let sim = simulate(
             self.base,
             &self.candles,
             self.start,
             self.cut,
-            scales,
-            account,
+            scales(&self.instrument),
+            self.account,
             commands,
         )
         .map_err(EngineError::Replay)?;
@@ -685,6 +711,11 @@ impl Session {
             trades_from: tfrom as u32,
             trades: sim.trades[tfrom..].to_vec(),
             stats: sim.stats,
+            account: self.account,
+            position: sim.position,
+            orders: sim.orders.clone(),
+            cancelled: sim.cancelled.clone(),
+            free: sim.free,
             marks,
             marks_version,
         };
@@ -694,13 +725,58 @@ impl Session {
 
     /// The exit reason of the last trade at the cut, simulating when a change cleared it.
     fn last_reason(&mut self) -> Result<Option<ExitReason>, EngineError> {
-        let sim = match self.sim.take() {
-            Some(sim) => sim,
-            None => self.simulate(&self.commands)?,
+        Ok(self.current()?.trades.last().map(|t| t.reason))
+    }
+
+    /// The simulation at the cut, simulating when a change cleared it.
+    fn current(&mut self) -> Result<&Simulation, EngineError> {
+        if self.sim.is_none() {
+            self.sim = Some(self.simulate(&self.commands)?);
+        }
+        Ok(self.sim.as_ref().expect("set above"))
+    }
+
+    /// `cmd` with the id the next order gets (every order and legacy open took one), if it
+    /// is an order. One that opens or adds is refused when its cost (quantity × its limit
+    /// price, or the close for a market order, plus the fee, rounded up) is more than the
+    /// free funds; a reducing one reserves nothing.
+    fn numbered(&mut self, mut cmd: Command) -> Result<Command, EngineError> {
+        let Command::Order {
+            id,
+            side,
+            qty,
+            price,
+            ..
+        } = &mut cmd
+        else {
+            return Ok(cmd);
         };
-        let reason = sim.trades.last().map(|t| t.reason);
-        self.sim = Some(sim);
-        Ok(reason)
+        let given = self
+            .commands
+            .iter()
+            .filter(|c| matches!(c, Command::Order { .. } | Command::Open { .. }))
+            .count();
+        *id = u32::try_from(given + 1).unwrap_or(u32::MAX);
+        let close = revealed(self.base, &self.candles, self.cut)
+            .last()
+            .map_or(0, |c| c.close);
+        let (account, (price_scale, qty_scale)) = (self.account, scales(&self.instrument));
+        let sim = self.current()?;
+        let opens = sim.position.as_ref().is_none_or(|p| p.side == side.opens());
+        let price = price.unwrap_or(close);
+        // A quantity or price the book refuses gets its own refusal from the simulation.
+        if opens && *qty > 0 && price > 0 {
+            let cost = order_cost(account, qty_scale, *qty, price);
+            if cost > i128::from(sim.free) {
+                let cost = i64::try_from(cost).unwrap_or(i64::MAX);
+                return Err(EngineError::Replay(format!(
+                    "not enough funds: the order needs {}, {} is free",
+                    format_scaled(cost, price_scale),
+                    format_scaled(sim.free, price_scale)
+                )));
+            }
+        }
+        Ok(cmd)
     }
 
     /// Adds base candles newer than the last one (a candle with its open time replaces it)
@@ -1017,11 +1093,30 @@ impl Shared {
     }
 }
 
-/// The instrument's scales and the session's account: the legacy account (10 000 quote, no
-/// fee) until sessions carry their own.
-fn money(instrument: &Instrument) -> ((u8, u8), Account) {
-    let scales = (instrument.price_scale, instrument.qty_scale);
-    (scales, legacy_account(instrument.price_scale))
+/// The instrument's `(price_scale, qty_scale)`.
+fn scales(instrument: &Instrument) -> (u8, u8) {
+    (instrument.price_scale, instrument.qty_scale)
+}
+
+/// The account a new session starts with: the default balance and fee.
+fn default_account(price_scale: u8) -> Account {
+    Account {
+        fee_ppm: DEFAULT_FEE_PPM,
+        ..legacy_account(price_scale)
+    }
+}
+
+/// What an order of `qty` at `price` ties up with its fee, in quote price ticks rounded up:
+/// `qty × price × (10^6 + fee_ppm) / (10^qty_scale × 10^6)`. Both are above 0.
+fn order_cost(account: Account, qty_scale: u8, qty: i64, price: i64) -> i128 {
+    const PPM: i128 = 1_000_000;
+    let unit = 10_i128
+        .saturating_pow(u32::from(qty_scale))
+        .saturating_mul(PPM);
+    let m = i128::from(qty)
+        .saturating_mul(i128::from(price))
+        .saturating_mul(PPM + i128::from(account.fee_ppm));
+    m.div_euclid(unit) + i128::from(m.rem_euclid(unit) != 0)
 }
 
 /// What a re-base works from, copied out of the lock.
@@ -1034,6 +1129,7 @@ struct Snapshot {
     start: i64,
     cut: i64,
     commands: Vec<Command>,
+    account: Account,
     marks: Vec<marks::Mark>,
     live: bool,
 }
@@ -1083,6 +1179,7 @@ impl Engine {
         let session = Session {
             id: next_session_id(),
             live: self.provider(&id.source).is_some(),
+            account: default_account(instrument.price_scale),
             instrument,
             base,
             candles: Arc::new(candles),
@@ -1481,6 +1578,7 @@ impl Engine {
                 start: s.start,
                 cut: s.cut,
                 commands: s.commands.clone(),
+                account: s.account,
                 marks: s.marks.clone(),
                 // A finished backtest loads nothing past its cut, as a file does not.
                 live: s.live && s.caught_up_at.is_none(),
@@ -1520,9 +1618,16 @@ impl Engine {
             .map_or(snap.cut, close);
         let cannot =
             |e: String| EngineError::Replay(format!("the replay cannot step {new} candles: {e}"));
-        let (scales, account) = money(&snap.instrument);
-        let sim = simulate(base, &candles, start, cut, scales, account, &snap.commands)
-            .map_err(cannot)?;
+        let sim = simulate(
+            base,
+            &candles,
+            start,
+            cut,
+            scales(&snap.instrument),
+            snap.account,
+            &snap.commands,
+        )
+        .map_err(cannot)?;
         // Marks keep their times: each must be a close time and its anchors open times there.
         marks::check_all(&snap.marks, base, &candles, start, cut).map_err(cannot)?;
         {
@@ -1656,7 +1761,8 @@ impl Engine {
     }
 
     /// Appends a trade command given at the cut (its time must be the cut) if the session
-    /// stays valid with it (one trade at a time, levels around the close).
+    /// stays valid with it. An order gets the next id whatever id it carries, and one that
+    /// opens or adds must fit the free funds ([`Session::numbered`]).
     /// Refused once caught up: the backtest is finished, and the live chart shows prices
     /// after the cut.
     pub fn replay_command(&self, cmd: Command) -> Result<(), EngineError> {
@@ -1674,6 +1780,7 @@ impl Engine {
                     cmd.time()
                 )));
             }
+            let cmd = s.numbered(cmd)?;
             let mut next = s.commands.clone();
             next.push(cmd);
             let sim = s.simulate(&next)?;
@@ -1681,6 +1788,37 @@ impl Engine {
             s.sim = Some(sim);
             s.version += 1;
             Ok(())
+        })
+    }
+
+    /// Sets the session's balance (quote price ticks) and fee. Refused once an order or a
+    /// legacy open was given (a new balance would make past orders bigger than the funds
+    /// they had), and while the session is watched.
+    pub fn replay_set_account(&self, account: Account) -> Result<(), EngineError> {
+        self.with_session(|s| {
+            s.watched()?;
+            account.check().map_err(EngineError::Replay)?;
+            if s.commands
+                .iter()
+                .any(|c| matches!(c, Command::Order { .. } | Command::Open { .. }))
+            {
+                return Err(EngineError::Replay(
+                    "the balance and fee are fixed after the first order".into(),
+                ));
+            }
+            let old = std::mem::replace(&mut s.account, account);
+            match s.simulate(&s.commands) {
+                Ok(sim) => {
+                    s.sim = Some(sim);
+                    // A re-base must not overwrite it.
+                    s.version += 1;
+                    Ok(())
+                }
+                Err(e) => {
+                    s.account = old;
+                    Err(e)
+                }
+            }
         })
     }
 
@@ -1754,7 +1892,7 @@ impl Engine {
                 commands: commands.clone(),
                 caught_up_at,
                 marks: marks.clone(),
-                account: money(&s.instrument).1,
+                account: s.account,
             };
             Ok(file.to_json().into_bytes())
         })
@@ -1792,6 +1930,7 @@ impl Engine {
             start: file.start,
             cut: file.cut,
             commands: file.commands,
+            account: file.account,
             sim: None,
             live: false,
             caught_up_at: file.caught_up_at,
@@ -1891,6 +2030,8 @@ impl Engine {
         }
         let mut session = Session {
             id: next_session_id(),
+            // An agent's session plays at the legacy account ([`Engine::replay_set_account`]).
+            account: legacy_account(instrument.price_scale),
             instrument,
             base,
             candles,
@@ -2383,6 +2524,7 @@ mod tests {
             start: h,
             cut: 6 * h,
             commands: Vec::new(),
+            account: sandchart_core::replay::legacy_account(2),
             sim: None,
             live: false,
             caught_up_at: None,

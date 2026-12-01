@@ -162,13 +162,17 @@ impl Setup {
         self.app.follow.reads.load(Ordering::SeqCst)
     }
 
-    /// The agent starts at bar `FIRST` and publishes.
+    /// The agent starts at bar `FIRST` at the legacy account, as the MCP server does, and
+    /// publishes.
     async fn begin(&self) -> ReplayState {
-        let st = self
-            .agent
+        self.agent
             .replay_start(&id(), TF, T0 + FIRST * H)
             .await
             .unwrap();
+        self.agent
+            .replay_set_account(sandchart_core::replay::legacy_account(2))
+            .unwrap();
+        let st = self.agent_state();
         self.publish().await;
         st
     }

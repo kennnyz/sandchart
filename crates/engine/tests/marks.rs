@@ -263,6 +263,10 @@ async fn state_shows_marks_at_the_cut() {
 async fn export_and_open_round_trip_marks() {
     let (engine, _dir) = open_engine();
     engine.replay_start(&id(), TF, T0 + 550 * H).await.unwrap();
+    // The legacy account: a version 4 file holds any other.
+    engine
+        .replay_set_account(sandchart_core::replay::legacy_account(2))
+        .unwrap();
     engine.replay_mark(level(10_000)).await.unwrap();
     engine.replay_step(2).await.unwrap();
     engine
@@ -285,6 +289,10 @@ async fn export_and_open_round_trip_marks() {
 async fn export_without_marks_is_version_2() {
     let (engine, _dir) = open_engine();
     engine.replay_start(&id(), TF, T0 + 550 * H).await.unwrap();
+    // The legacy account: a version 4 file holds any other.
+    engine
+        .replay_set_account(sandchart_core::replay::legacy_account(2))
+        .unwrap();
     engine.replay_step(2).await.unwrap();
     let text = String::from_utf8(engine.replay_export().unwrap()).unwrap();
     assert!(text.starts_with("{\n  \"version\": 2,"), "{text}");

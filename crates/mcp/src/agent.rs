@@ -22,7 +22,7 @@ use sandchart_core::agent::Round;
 use sandchart_core::agent::{Anon, MAX_SUMMARY_BARS, bar_summary};
 use sandchart_core::marks::{MarkBody, MarksView, ParamValue as MarkParam, Shape, one_tick_apart};
 use sandchart_core::position::Side;
-use sandchart_core::replay::{Command, ExitReason};
+use sandchart_core::replay::{Command, ExitReason, legacy_account};
 use sandchart_core::{Anchor, JS_SAFE_MAX};
 use sandchart_core::{Instrument, Timeframe};
 use sandchart_engine::{
@@ -424,12 +424,24 @@ impl ReplayAgent {
                 SpanFail::Load(d) => refuse("its candles could not be loaded", d),
             })?;
         let st = match self.engine.replay_start(&inst.id, base, p.start).await {
-            Ok(st) => {
+            Ok(_) => {
                 // From here on the agent may have seen the preset session's bars.
                 if self.preset.is_some() {
                     self.played.store(true, Ordering::SeqCst);
                 }
-                st
+                // The legacy balance and no fee, so R comes out as before orders.
+                let account = legacy_account(inst.price_scale);
+                let set = self.engine.replay_set_account(account);
+                match set.and_then(|()| self.engine.replay_state(base, 0, 0)) {
+                    Ok(st) => st,
+                    Err(e) => {
+                        self.engine.replay_exit();
+                        return Err(match hide {
+                            false => e.into(),
+                            true => refuse("its candles could not be loaded", e.to_string()),
+                        });
+                    }
+                }
             }
             Err(e) if !hide => return Err(e.into()),
             Err(e) => {
