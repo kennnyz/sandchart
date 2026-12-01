@@ -364,7 +364,7 @@ export function drawOverlay(
 
   // Time axis: the same for the labels next to the crosshair time label.
   if (ch.index === null) return;
-  const chTime = formatCrosshairTime(s.time[ch.index]!, f.tf);
+  const chTime = formatCrosshairTime(s.time[ch.index]!, f.tf, true);
   const chHalf = ctx.measureText(chTime).width / 2 / dpr + LABEL_PAD;
   ctx.fillStyle = th.bg;
   for (let k = 0; k < buf.timeLabelCount; k++) {

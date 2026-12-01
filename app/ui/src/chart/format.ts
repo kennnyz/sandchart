@@ -50,12 +50,13 @@ export function formatTimeLabel(ms: number, tf: TimeframeCode, prevMs: number | 
 }
 
 /**
- * Full UTC date of a bar for the crosshair label: `Fri 27 Nov 2026 14:05`, no time from 1d up and
- * no weekday on 1w (always a Monday) and 1M bars.
+ * Full UTC date of a bar: `27 Nov 2026 14:05`, no time from 1d up. With `weekday` (the chart's
+ * crosshair label) it starts with the day of the week, `Fri 27 Nov 2026 14:05`, except on 1w
+ * (always a Monday) and 1M bars.
  */
-export function formatCrosshairTime(ms: number, tf: TimeframeCode): string {
+export function formatCrosshairTime(ms: number, tf: TimeframeCode, weekday = false): string {
   const d = new Date(ms);
-  const day = tf === "1w" || tf === "1M" ? "" : `${WEEKDAYS[d.getUTCDay()]} `;
+  const day = !weekday || tf === "1w" || tf === "1M" ? "" : `${WEEKDAYS[d.getUTCDay()]} `;
   const date = `${day}${d.getUTCDate()} ${MONTHS[d.getUTCMonth()] ?? ""} ${d.getUTCFullYear()}`;
   if (DAILY_AND_UP.has(tf)) return date;
   const pad = (n: number) => String(n).padStart(2, "0");

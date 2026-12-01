@@ -42,11 +42,14 @@ describe("formatTimeLabel", () => {
 describe("formatCrosshairTime", () => {
   it("shows date and UTC time below a day, only the date from 1d up", () => {
     const t = Date.UTC(2026, 10, 27, 14, 5);
-    expect(formatCrosshairTime(t, "1h")).toBe("Fri 27 Nov 2026 14:05");
-    expect(formatCrosshairTime(t, "1d")).toBe("Fri 27 Nov 2026");
+    expect(formatCrosshairTime(t, "1h")).toBe("27 Nov 2026 14:05");
+    expect(formatCrosshairTime(t, "1d")).toBe("27 Nov 2026");
+    // The chart's crosshair label adds the weekday.
+    expect(formatCrosshairTime(t, "1h", true)).toBe("Fri 27 Nov 2026 14:05");
+    expect(formatCrosshairTime(t, "1d", true)).toBe("Fri 27 Nov 2026");
     // A week bar always opens on a Monday and a month bar spans many days: no weekday.
-    expect(formatCrosshairTime(Date.parse("2026-11-23T00:00:00Z"), "1w")).toBe("23 Nov 2026");
-    expect(formatCrosshairTime(Date.parse("2026-11-01T00:00:00Z"), "1M")).toBe("1 Nov 2026");
+    expect(formatCrosshairTime(Date.parse("2026-11-23T00:00:00Z"), "1w", true)).toBe("23 Nov 2026");
+    expect(formatCrosshairTime(Date.parse("2026-11-01T00:00:00Z"), "1M", true)).toBe("1 Nov 2026");
   });
 });
 
