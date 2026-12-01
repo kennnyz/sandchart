@@ -178,10 +178,6 @@ function MarksTip({ hover, width, height }: { hover: MarksHover; width: number; 
   );
 }
 
-/**
- * Where the shown bar is while watching or reviewing, and how far the newest is, with the way
- * there. It stays while watching (only its words change), so nothing moves as bars come.
- */
 /** The words and number formats of the replay's lines, in the pair's scales. */
 function lineText(v: ReplayView): LineText {
   const { priceScale, qtyScale, quote } = v.instrument;
@@ -217,6 +213,10 @@ function cancelNoticeText(n: NonNullable<ReplayController["cancelNotice"]>): str
   return t(n.reason === "below_stop" ? `replay.cancelled.below_stop.${side}` : "replay.cancelled.position_closed", { orders });
 }
 
+/**
+ * Where the shown bar is while watching or reviewing, and how far the newest is, with the way
+ * there. It stays while watching (only its words change), so nothing moves as bars come.
+ */
 function PastStrip({ replay: r }: { replay: ReplayController }) {
   const p = r.pastStrip;
   if (!p) return null;

@@ -236,6 +236,9 @@ pub struct ReplayState {
     pub stats: Stats,
     /// The session's balance and fee.
     pub account: Account,
+    /// The balance and fee can no longer change: an order or a legacy open was given
+    /// (the rule of [`Engine::replay_set_account`]).
+    pub account_locked: bool,
     /// The open position at the cut, marked to its close.
     pub position: Option<PositionView>,
     /// Pending orders.
@@ -712,6 +715,7 @@ impl Session {
             trades: sim.trades[tfrom..].to_vec(),
             stats: sim.stats,
             account: self.account,
+            account_locked: self.account_locked(),
             position: sim.position,
             orders: sim.orders.clone(),
             cancelled: sim.cancelled.clone(),
@@ -721,6 +725,13 @@ impl Session {
         };
         self.sim = Some(sim);
         Ok(st)
+    }
+
+    /// An order or a legacy open exists: a new balance would make it bigger than its funds.
+    fn account_locked(&self) -> bool {
+        self.commands
+            .iter()
+            .any(|c| matches!(c, Command::Order { .. } | Command::Open { .. }))
     }
 
     /// The exit reason of the last trade at the cut, simulating when a change cleared it.
@@ -1810,10 +1821,7 @@ impl Engine {
         self.with_session(|s| {
             s.watched()?;
             account.check().map_err(EngineError::Replay)?;
-            if s.commands
-                .iter()
-                .any(|c| matches!(c, Command::Order { .. } | Command::Open { .. }))
-            {
+            if s.account_locked() {
                 return Err(EngineError::Replay(
                     "the balance and fee are fixed after the first order".into(),
                 ));

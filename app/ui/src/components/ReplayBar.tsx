@@ -26,7 +26,7 @@ import { formatCrosshairTime, parseUtcDateTime } from "../chart/format";
 import { getLanguage, t } from "../i18n";
 import {
   baseChoices,
-  DEFAULT_BALANCE_QUOTE,
+  defaultBalance,
   DEFAULT_FEE_PPM,
   FOLLOW_SPEEDS,
   MAX_REPLAY_FILE_MIB,
@@ -369,7 +369,7 @@ export function ReplayBar({ replay: r, range, onDate, instrument }: ReplayBarPro
             <>
               <div className="divider" />
               <AccountFields
-                account={r.startAccount ?? { balance: DEFAULT_BALANCE_QUOTE * 10 ** instrument.priceScale, feePpm: DEFAULT_FEE_PPM }}
+                account={r.startAccount ?? { balance: defaultBalance(instrument.priceScale), feePpm: DEFAULT_FEE_PPM }}
                 priceScale={instrument.priceScale}
                 quote={instrument.quote}
                 locked={false}

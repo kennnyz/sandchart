@@ -879,7 +879,7 @@ test("ladder: market buy, limit fills, average entry changes", async ({ page }) 
   await expect(page.getByTestId("replay-stat-balance")).toHaveText(/^[\d\u2009]+\.\d{2} USDT$/);
   await expect(page.getByTestId("account-balance")).toBeDisabled();
   // The strip, with an open trade's P&L in it, fits the window; and so does the header row above it.
-  for (const sel of ["replay-money"]) expect(await page.getByTestId(sel).evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  expect(await page.getByTestId("replay-money").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   expect(await page.locator(".replay-results-head .replay-stats-row").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   await expect(page.getByTestId("replay-stat-return")).toHaveText(/^[+-]?\d+\.\d{2}%$/);
 });
@@ -896,6 +896,13 @@ test("account locked after first order", async ({ page }) => {
   await fee.fill("0.05");
   await fee.press("Enter");
   await startAt(page, plot, plot.width * 0.4, true);
+
+  // The session starts on the chosen account: its money, not the default one's, is shown at once.
+  await expect(page.getByTestId("replay-stat-balance")).toHaveText("5\u2009000.00 USDT");
+  await page.getByTestId("replay-buy").click();
+  await expect(page.getByTestId("ticket-free")).toHaveText("Available: 5\u2009000.00 USDT");
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("order-ticket")).toHaveCount(0);
 
   // The results header has them too; still open before the first order.
   await expect(balance).toHaveValue("5\u2009000.00");
@@ -922,6 +929,25 @@ test("account locked after first order", async ({ page }) => {
   await expect(balance).toBeDisabled();
   await expect(fee).toBeDisabled();
   await expect(page.getByTestId("account-fields")).toHaveAttribute("title", "The balance and fee are fixed after the first order");
+});
+
+test("the money strip shows the balance and fee fields in a 1024px window in Russian", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 700 });
+  await page.addInitScript(() => localStorage.setItem("sandchart.lang", "ru"));
+  const plot = await openChart(page);
+  await startAt(page, plot, plot.width * 0.4);
+  await expect(page.getByTestId("replay-money")).toBeVisible();
+  for (const id of ["account-balance", "account-fee"]) {
+    const field = page.getByTestId(id);
+    await expect(field).toBeVisible();
+    // Inside the window and not clipped: the element at its centre is the field itself.
+    const shown = await field.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return r.left >= 0 && r.top >= 0 && r.right <= window.innerWidth && r.bottom <= window.innerHeight && hit !== null && (hit === el || el.contains(hit));
+    });
+    expect(shown, id).toBe(true);
+  }
 });
 
 test("replay keys wait while the ticket is open; Esc closes it from anywhere", async ({ page }) => {

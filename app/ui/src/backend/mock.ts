@@ -682,6 +682,11 @@ interface MockSession {
   account: Account;
 }
 
+/** An order or a legacy open was given: the account is fixed (the engine's `account_locked`). */
+function accountLockedOf(s: MockSession): boolean {
+  return s.commands.some((c) => c.kind === "order" || c.kind === "open");
+}
+
 /** TEST-ONLY: what a reviewed session moves within: its own full state when the review began. */
 interface MockReview {
   current: number;
@@ -1097,6 +1102,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
       trades: trades.slice(tfrom),
       stats,
       account: { ...s.account },
+      accountLocked: accountLockedOf(s),
       position,
       orders,
       cancelled,
@@ -1698,7 +1704,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
       } catch (e) {
         throw problem(message(e));
       }
-      if (s.commands.some((c) => c.kind === "order" || c.kind === "open")) throw problem("the balance and fee are fixed after the first order");
+      if (accountLockedOf(s)) throw problem("the balance and fee are fixed after the first order");
       const old = s.account;
       s.account = { balance: account.balance, feePpm: account.feePpm };
       try {

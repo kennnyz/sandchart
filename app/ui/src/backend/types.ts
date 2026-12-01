@@ -265,12 +265,6 @@ export type ReplayCommand =
   | { kind: "protect"; time: number; stop?: number; take?: number; noTake?: boolean };
 /** `unfinished`: still open when the replay caught up with real time, where its backtest ended. */
 export type ExitReason = "take" | "stop" | "manual" | "open" | "unfinished";
-/** One trade; its times are the open times of the bars it filled on. An open trade has no exit; its `r` is marked to the close of the current bar. */
-/**
- * One replay trade. `entryTime` / `exitTime` are the open times of the base candles it filled on
- * (they place it on a chart of any timeframe); `entryFillTime` / `exitFillTime` are their close
- * times, when the fill is known (the time an open or close command was given).
- */
 /** One execution; money in quote price ticks. `time` / `fillTime`: open and close time of the base candle it filled on. */
 export interface ReplayFill {
   time: number;
@@ -280,6 +274,12 @@ export interface ReplayFill {
   price: number;
   fee: number;
 }
+/**
+ * One replay trade, from a flat position to flat again. `entryTime` / `exitTime` are the open
+ * times of the base candles it filled on (they place it on a chart of any timeframe);
+ * `entryFillTime` / `exitFillTime` are their close times. An open trade has no exit; its `r` and
+ * `pnl` are marked to the close of the current bar.
+ */
 export interface ReplayTrade {
   side: Side;
   entryTime: number;
@@ -310,7 +310,7 @@ export interface ReplayTrade {
   /** pnl / risk. */
   r: number;
 }
-/** Over closed trades only, in R. Wins have R > 0, losses R < 0. */
+/** Over closed trades only: the R figures (wins have R > 0, losses R < 0) and the money in quote price ticks. */
 export interface ReplayStats {
   count: number;
   wins: number;
@@ -397,6 +397,8 @@ export interface ReplayState {
   stats: ReplayStats;
   /** The session's balance and fee; fixed once the first order is given. */
   account: Account;
+  /** The balance and fee can no longer change: an order was given (the engine refuses `replaySetAccount`). */
+  accountLocked: boolean;
   /** The open position at the cut, null when flat. */
   position: ReplayPosition | null;
   /** Pending orders. */

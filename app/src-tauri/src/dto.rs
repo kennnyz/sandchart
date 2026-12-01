@@ -660,6 +660,8 @@ pub struct ReplayStateDto {
     pub stats: Stats,
     /// The session's balance (quote price ticks) and fee (ppm): `{balance, feePpm}`.
     pub account: Account,
+    /// The balance and fee can no longer change (an order was given).
+    pub account_locked: bool,
     /// The open position at the cut, null when flat.
     pub position: Option<PositionView>,
     /// Pending orders.
@@ -735,6 +737,7 @@ pub fn to_replay_state_dto(s: ReplayState) -> Result<ReplayStateDto, DtoError> {
         trades: s.trades,
         stats: s.stats,
         account: s.account,
+        account_locked: s.account_locked,
         position: s.position,
         orders: s.orders,
         cancelled: s.cancelled,
@@ -1351,6 +1354,7 @@ mod tests {
             trades: simulation.trades,
             stats: simulation.stats,
             account: sandchart_core::replay::legacy_account(0),
+            account_locked: true,
             position: simulation.position,
             // Written by hand: only their shape matters here.
             orders: vec![PendingOrder {
@@ -1408,6 +1412,7 @@ mod tests {
                     "maxDrawdown": 0, "maxDrawdownPct": 0.0
                 },
                 "account": { "balance": 10000, "feePpm": 0 },
+                "accountLocked": true,
                 "position": {
                     "side": "long", "qty": 90, "avgEntry": 111, "stop": 90, "take": 140,
                     "risk": 1890, "unrealized": 180

@@ -1429,6 +1429,7 @@ async fn account_fixed_after_first_order() {
     let (engine, _dir) = engine();
     let st = engine.replay_start(&id(), TF, T0 + 550 * H).await.unwrap();
     assert_eq!(st.account, default_account());
+    assert!(!st.account_locked);
     let half = Account {
         balance: 500_000,
         fee_ppm: 0,
@@ -1457,10 +1458,9 @@ async fn account_fixed_after_first_order() {
     engine.replay_command(buy).unwrap();
     let msg = replay_err(engine.replay_set_account(half));
     assert_eq!(msg, "the balance and fee are fixed after the first order");
-    assert_eq!(
-        engine.replay_state(TF, 0, 0).unwrap().account,
-        default_account()
-    );
+    let st = engine.replay_state(TF, 0, 0).unwrap();
+    assert_eq!(st.account, default_account());
+    assert!(st.account_locked);
 
     // A legacy open fixes it too.
     let st = engine.replay_start(&id(), TF, T0 + 550 * H).await.unwrap();

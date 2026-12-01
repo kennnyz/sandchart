@@ -13,7 +13,6 @@ import {
   ReplayController,
   replayFileProblem,
   replayKeyAction,
-  validLevels,
   type FollowSpeed,
   type KeyValue,
   type ReplayKey,
@@ -21,9 +20,29 @@ import {
 
 const H = 3_600_000;
 /** The open trade of a legacy `open`: it always has a take. */
+/** Moves the open trade's stop and take through `protect`; a level that did not change is not sent. */
+function edit(c: ReplayController, stop: number, take: number): Promise<void> {
+  const t = c.view?.open;
+  if (!t) return Promise.resolve();
+  const change: { stop?: number; take?: number } = {};
+  if (stop !== t.stop) change.stop = stop;
+  if (take !== t.take) change.take = take;
+  return Object.keys(change).length > 0 ? c.protect(change) : Promise.resolve();
+}
 const withTake = (t: ReplayTrade) => ({ ...t, take: t.take! });
 
 const id = { source: "mock", symbol: "BTCUSDT" };
+
+/** A market order of the ticket's default size and levels, only while flat (through `placeOrder`). */
+function enter(c: ReplayController, side: "long" | "short"): Promise<void> {
+  const v = c.view;
+  if (!v || v.position) return Promise.resolve();
+  const { stop, take } = defaultLevels(side, v.close);
+  const qty = defaultQty(v.stats.balance, v.close, stop, v.instrument.qtyScale);
+  return c.placeOrder({ side: side === "long" ? "buy" : "sell", type: "market", qty, stop, take });
+}
+const buy = (c: ReplayController) => enter(c, "long");
+const sell = (c: ReplayController) => enter(c, "short");
 
 /** A controller on the mock (no latency) with a feed that keeps what the chart would show. */
 async function setup(candles = 2000, storage?: KeyValue) {
@@ -246,24 +265,24 @@ describe("replay controller", () => {
     expect(c.playing).toBe(false);
   });
 
-  it("buys at the close with the default stop and take, one trade at a time", async () => {
+  it("buys at the close with the default stop and take while flat", async () => {
     const { c } = await started();
     const close = c.view!.close;
-    await c.buy();
+    await buy(c);
     const t = withTake(c.view!.open!);
     expect(t).toMatchObject({ side: "long", entryPrice: close, reason: "open", ...defaultLevels("long", close) });
     expect(t.take - close).toBe(2 * (close - t.stop));
-    await c.sell();
+    await sell(c);
     expect(c.view!.trades).toHaveLength(1);
     expect(c.error).toBeNull();
-    // Two clicks before the first answer: one trade, no error.
+    // A close queued twice behind the order: one trade, no error.
     await c.closeTrade();
-    await Promise.all([c.buy(), c.buy(), c.closeTrade(), c.closeTrade()]);
+    await Promise.all([buy(c), c.closeTrade(), c.closeTrade()]);
     expect(c.view!.trades).toHaveLength(2);
     expect(c.error).toBeNull();
   });
 
-  it("edits only changed levels, refuses invalid ones, and closes manually", async () => {
+  it("protects only the given levels and closes manually", async () => {
     const { c, backend, startTime } = await started();
     const H = 3_600_000;
     const sent: ReplayCommand[] = [];
@@ -272,18 +291,16 @@ describe("replay controller", () => {
       sent.push(cmd);
       return send(cmd);
     });
-    await c.sell();
+    await sell(c);
     const t = withTake(c.view!.open!);
-    const close = c.view!.close;
-    await c.edit(t.stop, t.take); // nothing changed: nothing sent
-    await c.edit(close - 1, t.take); // a short's stop below the close: refused here
+    await edit(c, t.stop, t.take); // nothing changed: nothing sent
     // Far levels, so the next (noisy) mock bar reaches neither.
-    await c.edit(t.stop + 2_000, t.take);
-    await c.edit(t.stop + 2_000, t.take - 2_000);
+    await c.protect({ stop: t.stop + 2_000 });
+    await c.protect({ take: t.take - 2_000 });
     expect(sent.slice(1)).toEqual([
       // Commands carry the cut: the close time of the current bar.
-      { kind: "edit", time: startTime + H, stop: t.stop + 2_000 },
-      { kind: "edit", time: startTime + H, take: t.take - 2_000 },
+      { kind: "protect", time: startTime + H, stop: t.stop + 2_000 },
+      { kind: "protect", time: startTime + H, take: t.take - 2_000 },
     ]);
     await c.step();
     await c.closeTrade();
@@ -293,44 +310,11 @@ describe("replay controller", () => {
     expect(c.view!.stats.count).toBe(1);
   });
 
-  it("drops an edit queued behind a close, without a message and without stopping Play", async () => {
-    vi.useFakeTimers();
-    const { c, backend } = await started();
-    await c.buy();
-    const t = withTake(c.view!.open!);
-    const sent = vi.spyOn(backend, "replayCommand");
-    c.play();
-    await Promise.all([c.closeTrade(), c.edit(t.stop - 10, t.take)]);
-    expect(sent).toHaveBeenCalledTimes(1);
-    expect(c.error).toBeNull();
-    expect(c.playing).toBe(true);
-    c.pause();
-  });
-
-  it("checks a queued edit against the close of the bar it is sent at", async () => {
-    const { c, backend, page } = await started();
-    await c.buy();
-    const t0 = c.view!.open!;
-    // Far levels first, so the next bar reaches neither.
-    await c.edit(Math.round(t0.entryPrice / 2), t0.entryPrice * 2);
-    const t = withTake(c.view!.open!);
-    const now = c.view!.close;
-    const next = page.close[page.time.length - 99]!;
-    // Valid at this close, not at the next one: the level the next close crosses.
-    const [stop, take] = next < now ? [next, t.take] : [t.stop, next];
-    const sent = vi.spyOn(backend, "replayCommand");
-    await Promise.all([c.step(), c.edit(stop, take)]);
-    expect(c.view!.close).toBe(next);
-    expect(sent).not.toHaveBeenCalled();
-    expect(c.error).toBeNull();
-    expect(c.view!.open).toMatchObject({ stop: t.stop, take: t.take });
-  });
-
   it("keeps the engine's message when a command is refused and stops Play", async () => {
     const { c, backend } = await started();
     vi.spyOn(backend, "replayCommand").mockRejectedValueOnce({ code: "other", message: "command 1: refused" });
     c.play();
-    await c.buy();
+    await buy(c);
     expect(c.error).toBe("command 1: refused");
     expect(c.playing).toBe(false);
     expect(c.view!.open).toBeNull();
@@ -340,7 +324,7 @@ describe("replay controller", () => {
     const { c, backend, feed } = await started();
     const switched: string[] = [];
     c.onSwitch((i, tf) => switched.push(`${i.symbol}/${tf}`));
-    await c.buy();
+    await buy(c);
     await c.step();
     await c.step();
     await c.save();
@@ -425,7 +409,7 @@ describe("replay controller", () => {
     const { c, backend } = await started(2000, 2);
     const sent = vi.spyOn(backend, "replayStep");
     const cmd = vi.spyOn(backend, "replayCommand");
-    await Promise.all([c.step(), c.step(), c.step(), c.closeTrade(), c.buy(), c.step()]);
+    await Promise.all([c.step(), c.step(), c.step(), c.closeTrade(), buy(c), c.step()]);
     expect(c.view).toMatchObject({ caughtUp: true, atEnd: true });
     expect(c.error).toBeNull();
     expect(sent).toHaveBeenCalledTimes(1);
@@ -451,11 +435,11 @@ describe("replay controller", () => {
       asked.push(from);
       return state(tf, cursor, from);
     });
-    await c.buy();
+    await buy(c);
     await c.closeTrade();
-    await c.buy();
+    await buy(c);
     // Far levels: the next bar reaches neither, so the second trade stays open.
-    await c.edit(Math.round(c.view!.close / 2), c.view!.close * 2);
+    await edit(c, Math.round(c.view!.close / 2), c.view!.close * 2);
     await c.step();
     expect(asked).toEqual([0, 0, 1, 1, 1]);
     expect(c.view!.trades).toHaveLength(2);
@@ -466,10 +450,10 @@ describe("replay controller", () => {
 
   it("keeps each closed trade's object across steps, so its row is not drawn again", async () => {
     const { c } = await started();
-    await c.buy();
+    await buy(c);
     await c.closeTrade();
     const closed = c.view!.trades[0]!;
-    await c.buy();
+    await buy(c);
     await c.step();
     await c.step();
     expect(c.view!.trades).toHaveLength(2);
@@ -491,7 +475,7 @@ describe("replay controller", () => {
 
   it("runs calls one after another, in the order given", async () => {
     const { c, shown } = await started();
-    await Promise.all([c.step(), c.buy(), c.step(), c.step()]);
+    await Promise.all([c.step(), buy(c), c.step(), c.step()]);
     expect(c.view!.current).toBe(503);
     expect(c.view!.trades[0]!.entryTime).toBe(shown[501]);
     expect(shown).toHaveLength(504);
@@ -511,7 +495,7 @@ async function startedOn4h(candles = 2000) {
 describe("replay across timeframes", () => {
   it("switches to a higher timeframe without a reset, and the forming bar grows with each step", async () => {
     const { c, backend, bars, startTime } = await startedOn4h();
-    await c.buy();
+    await buy(c);
     const trades = c.view!.trades;
     const base = vi.spyOn(backend, "replaySetBase");
     await c.setTimeframe("4h");
@@ -541,7 +525,7 @@ describe("replay across timeframes", () => {
   it("re-bases on a lower timeframe and keeps the trades", async () => {
     const { c, backend, bars, startTime } = await startedOn4h();
     await c.step();
-    await c.buy();
+    await buy(c);
     const before = c.view!.open!;
     const base = vi.spyOn(backend, "replaySetBase");
     await c.setTimeframe("15m");
@@ -636,7 +620,7 @@ describe("replay select bar", () => {
 
   it("with trades asks first; cancel keeps the session, confirm drops it", async () => {
     const { c, backend, feed } = await started();
-    await c.buy();
+    await buy(c);
     const exit = vi.spyOn(backend, "replayExit");
     await c.selectBar();
     expect(c.confirming).toBe("select");
@@ -655,7 +639,7 @@ describe("replay select bar", () => {
 
   it("forgets a pending question when the replay ends", async () => {
     const { c } = await started();
-    await c.buy();
+    await buy(c);
     await c.selectBar();
     await c.exit(false);
     expect(c.confirming).toBeNull();
@@ -674,7 +658,7 @@ describe("replay exit and pair switch with trades", () => {
 
   it("asks before an exit drops trades; cancel keeps them, discard exits", async () => {
     const { c, backend, feed } = await started();
-    await c.buy();
+    await buy(c);
     const exit = vi.spyOn(backend, "replayExit");
     await c.requestExit();
     expect(c.confirming).toBe("exit");
@@ -692,7 +676,7 @@ describe("replay exit and pair switch with trades", () => {
 
   it("holds a pair switch until the answer: cancel never switches, discard does", async () => {
     const { c } = await started();
-    await c.buy();
+    await buy(c);
     const go = vi.fn();
     c.requestSwitch(go);
     expect(c.confirming).toBe("switch");
@@ -718,7 +702,7 @@ describe("replay exit and pair switch with trades", () => {
 
   it("save first saves, then goes on; a cancelled save panel keeps asking", async () => {
     const { c, backend } = await started();
-    await c.buy();
+    await buy(c);
     const save = vi.spyOn(backend, "replaySave");
     save.mockResolvedValueOnce(null);
     await c.requestExit();
@@ -734,14 +718,14 @@ describe("replay exit and pair switch with trades", () => {
 
   it("does not ask while the trades are saved as they are, and asks again after a change", async () => {
     const { c } = await started();
-    await c.buy();
+    await buy(c);
     await c.save();
     await c.requestExit();
     expect(c.confirming).toBeNull();
     expect(c.phase).toBe("off");
 
     const again = await started();
-    await again.c.buy();
+    await buy(again.c);
     await again.c.save();
     await again.c.step();
     await again.c.requestExit();
@@ -750,7 +734,7 @@ describe("replay exit and pair switch with trades", () => {
 
   it("a failed save keeps the replay and says why", async () => {
     const { c, backend } = await started();
-    await c.buy();
+    await buy(c);
     vi.spyOn(backend, "replaySave").mockRejectedValueOnce(new Error("disk full"));
     const go = vi.fn();
     c.requestSwitch(go);
@@ -764,7 +748,7 @@ describe("replay exit and pair switch with trades", () => {
 describe("replay caught up", () => {
   it("jumps to the newest data, then refuses steps and commands without asking the engine", async () => {
     const { c, backend, feed } = await started(2000, 40);
-    await c.buy();
+    await buy(c);
     await c.jumpToEnd();
     expect(c.view).toMatchObject({ caughtUp: true, atEnd: true });
     expect(feed.last!.caughtUp).toBe(true);
@@ -772,7 +756,7 @@ describe("replay caught up", () => {
     const cmd = vi.spyOn(backend, "replayCommand");
     await c.step();
     await c.jumpToEnd();
-    await c.buy();
+    await buy(c);
     await c.closeTrade();
     c.play();
     expect(c.playing).toBe(false);
@@ -802,9 +786,9 @@ describe("replay caught up", () => {
 
   it("ends the backtest at the catch-up cut: the open trade is unfinished and live candles change nothing", async () => {
     const { c, backend } = await started(2000, 40);
-    await c.buy();
+    await buy(c);
     // Far levels: no bar until the newest one reaches either.
-    await c.edit(Math.round(c.view!.close / 2), c.view!.close * 2);
+    await edit(c, Math.round(c.view!.close / 2), c.view!.close * 2);
     await c.jumpToEnd();
     const v = c.view!;
     expect(v.caughtUpAt).toBe(v.cut);
@@ -872,11 +856,7 @@ describe("replay levels", () => {
     expect(defaultLevels("long", 10)).toEqual({ stop: 9, take: 12 });
   });
 
-  it("checks and clamps levels against the close like the engine", () => {
-    expect(validLevels("long", 100, 99, 101)).toBe(true);
-    expect(validLevels("long", 100, 100, 101)).toBe(false);
-    expect(validLevels("short", 100, 101, 99)).toBe(true);
-    expect(validLevels("short", 100, 99, 101)).toBe(false);
+  it("clamps levels against the close like the engine", () => {
     expect(clampLevel("long", "stop", 100, 150)).toBe(99);
     expect(clampLevel("long", "take", 100, 50)).toBe(101);
     expect(clampLevel("short", "stop", 100, 50)).toBe(101);
@@ -996,6 +976,18 @@ describe("replay orders", () => {
     expect(c.error).toBe("the balance and fee are fixed after the first order");
   });
 
+  it("keeps the account locked after a saved session with an order is opened again", async () => {
+    const { c, backend } = await started();
+    const close = c.view!.close;
+    await c.placeOrder({ side: "buy", type: "limit", qty: 1, price: close - 3_000, stop: close - 4_000 });
+    await c.cancelOrder(c.view!.orders[0]!.id);
+    await c.save();
+    const text = backend.replayFile()!;
+    await c.open(new TextEncoder().encode(text));
+    expect(c.view!.accountLocked).toBe(true);
+    expect(c.accountLocked).toBe(true);
+  });
+
   it("applies an account set while picking once the replay starts", async () => {
     const { c, backend, page } = await setup();
     const set = vi.spyOn(backend, "replaySetAccount");
@@ -1005,6 +997,9 @@ describe("replay orders", () => {
     await c.start(id, "1h", page.time.at(-100)!);
     expect(set).toHaveBeenCalledWith({ balance: 250_000, feePpm: 0 });
     expect(c.view!.account).toEqual({ balance: 250_000, feePpm: 0 });
+    // The money comes from the new account, not from the default one the engine started with.
+    expect(c.view!.free).toBe(250_000);
+    expect(c.view!.stats.balance).toBe(250_000);
   });
 
   it("opens the ticket for a side, prefilled with a limit price, and closes it", async () => {
@@ -1068,7 +1063,7 @@ describe("refused replay files", () => {
 
   it("keeps the open replay, says why, and forgets it on dismiss or the next file", async () => {
     const { c } = await started();
-    await c.buy();
+    await buy(c);
     await c.open(new TextEncoder().encode("{}"));
     expect(c.fileError).toEqual({ kind: "notFile", detail: "not a replay file: missing field `version`" });
     expect(c.error).toBeNull();
@@ -1137,7 +1132,7 @@ describe("watching an agent's session", () => {
     const cut = c.view!.cut;
     c.play();
     expect(c.playing).toBe(false);
-    await Promise.all([c.step(), c.jumpToEnd(), c.buy(), c.sell(), c.closeTrade(), c.edit(1, 2), c.setBase("4h"), c.selectBar()]);
+    await Promise.all([c.step(), c.jumpToEnd(), buy(c), sell(c), c.closeTrade(), edit(c, 1, 2), c.setBase("4h"), c.selectBar()]);
     for (const call of calls) expect(call).not.toHaveBeenCalled();
     expect(c.phase).toBe("on");
     expect(c.view!.cut).toBe(cut);
@@ -1363,7 +1358,7 @@ describe("watching an agent's session", () => {
     const calls = [vi.spyOn(backend, "replayStep"), vi.spyOn(backend, "replayCommand")];
     backend.agent.step(3);
     await c.step();
-    await c.buy();
+    await buy(c);
     for (const call of calls) expect(call).not.toHaveBeenCalled();
     expect(c.view!.cut).toBe(cut);
     // "Close review" is not for an agent's session.
@@ -1829,7 +1824,7 @@ describe("reviewing a session", () => {
 
   it("leaving a review of your own session asks while its trades are not saved", async () => {
     const { c } = await started(2000, 3);
-    await c.buy();
+    await buy(c);
     await c.step();
     await c.step();
     expect(c.reviewable).toBe(true);

@@ -1842,9 +1842,12 @@ button:disabled {
   scrollbar-width: none;
 }
 .replay-money-row {
-  gap: 8px;
-  height: 28px;
-  padding: 0 8px;
+  /* One row while it fits; the account fields wrap below rather than hide. */
+  overflow: visible;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  min-height: 28px;
+  padding: 2px 8px;
   border-top: 1px solid var(--line);
 }
 .replay-stat {

@@ -69,6 +69,8 @@ export const TRADE_RR = 2;
 /** The engine's account of a new session: 10 000 in quote and a 0.1 % fee (`default_account`). */
 export const DEFAULT_BALANCE_QUOTE = 10_000;
 export const DEFAULT_FEE_PPM = 1_000;
+/** The default balance in ticks of `priceScale`, at most 2^53 - 1 as the engine caps it. */
+export const defaultBalance = (priceScale: number): number => Math.min(DEFAULT_BALANCE_QUOTE * 10 ** priceScale, Number.MAX_SAFE_INTEGER);
 /** The default order size risks this share of the balance to the stop. */
 export const ORDER_RISK = 0.01;
 /** The engine refuses bigger `.replay` files; checked here too, before the file is read. */
@@ -159,6 +161,8 @@ export interface ReplayView {
   open: ReplayTrade | null;
   /** The session's balance and fee; fixed once the first order is given. */
   account: Account;
+  /** The engine refuses a new balance and fee: an order was given. */
+  accountLocked: boolean;
   /** The open position at the cut, null when flat. */
   position: ReplayPosition | null;
   /** Pending limit orders. */
@@ -262,12 +266,6 @@ export function defaultQty(balance: number, entry: number, stop: number, qtyScal
   return q < 1n ? 1 : Number(q < BigInt(MAX_TICKS) ? q : BigInt(MAX_TICKS));
 }
 
-/** As the engine checks an open or an edit: long stop < close < take, short take < close < stop. */
-export function validLevels(side: Side, close: number, stop: number, take: number): boolean {
-  const inRange = [stop, take].every((v) => Number.isInteger(v) && Math.abs(v) <= MAX_TICKS);
-  return inRange && (side === "long" ? stop < close && close < take : take < close && close < stop);
-}
-
 /** What a `.replay` file of the session holds that the UI sees: where it stands and its trades. */
 function sessionKey(v: ReplayView): string {
   return JSON.stringify([v.instrument.id, v.base, v.cut, v.trades]);
@@ -362,8 +360,6 @@ export class ReplayController {
   /** The account picked before the start (ticks at `startScale`); sent once the session exists. */
   startAccount: Account | null = null;
   private startScale = 0;
-  /** An order was given in this session (a cancelled one leaves no trace in the state). */
-  private ordered = false;
   /** Counts `agentSessions` reads: only the newest one is kept. */
   private agentRead = 0;
   /** Reads the agent sessions again while picking (`pollAgentSessions`). */
@@ -808,14 +804,14 @@ export class ReplayController {
         if (want) {
           try {
             await this.backend.replaySetAccount(want);
-            st = { ...st, account: want };
+            // Free, balance and return come from the new account: read them back.
+            st = await this.backend.replayState(st.tf, 0, 0);
           } catch (e) {
             refused = toProblem(e).message;
           }
         }
         this.cursor = 0;
         this.phase = "on";
-        this.ordered = false;
         this.show(st);
         if (refused !== null) {
           this.error = refused;
@@ -1118,18 +1114,6 @@ export class ReplayController {
     this.changed();
   }
 
-  /**
-   * Opens a position at the close with the ticket's defaults (default size and levels), only while
-   * flat: the one-step path to a trade.
-   */
-  buy(): Promise<void> {
-    return this.openTrade("long");
-  }
-
-  sell(): Promise<void> {
-    return this.openTrade("short");
-  }
-
   /** Gives an order at the current bar; the engine numbers it, checks it and says why it refuses. */
   placeOrder(o: NewOrder): Promise<void> {
     if (!this.trading()) return Promise.resolve();
@@ -1175,8 +1159,7 @@ export class ReplayController {
   get accountLocked(): boolean {
     const v = this.view;
     if (this.phase !== "on" || !v) return false;
-    if (this.readOnly || this.finished || this.ordered) return true;
-    return v.trades.length > 0 || v.position !== null || v.orders.length > 0 || v.cancelled.length > 0;
+    return this.readOnly || this.finished || v.accountLocked;
   }
 
   /** Sets the session's balance (quote price ticks) and fee (ppm); the engine refuses it after the first order. */
@@ -1207,26 +1190,6 @@ export class ReplayController {
     return this.phase === "on" && this.view !== null && !this.finished && !this.readOnly;
   }
 
-  /**
-   * New stop and take of the open trade, in force from the next bar; a level that did not change is
-   * not sent. It is checked when its turn comes, against the trade and the close then: an edit
-   * whose trade closed in the meantime, or whose levels no longer hold, is dropped without a word.
-   */
-  edit(stop: number, take: number): Promise<void> {
-    const entryTime = this.view?.open?.entryTime;
-    if (entryTime === undefined || this.finished || this.readOnly) return Promise.resolve();
-    return this.command(() => {
-      const v = this.view!;
-      const t = v.open;
-      if (!t || t.entryTime !== entryTime || !validLevels(t.side, v.close, stop, take)) return null;
-      if (stop === t.stop && take === t.take) return null;
-      const cmd: ReplayCommand = { kind: "edit", time: v.cut };
-      if (stop !== t.stop) cmd.stop = stop;
-      if (take !== t.take) cmd.take = take;
-      return cmd;
-    });
-  }
-
   /** Saves the session as a `.replay` file (a save panel in the app). */
   save(): Promise<void> {
     if (this.phase !== "on") return Promise.resolve();
@@ -1250,7 +1213,6 @@ export class ReplayController {
       }
       this.cursor = 0;
       this.phase = "on";
-      this.ordered = false;
       this.ticket = null;
       this.following = null;
       this.agentStatus = null;
@@ -1327,7 +1289,6 @@ export class ReplayController {
     this.notice = null;
     this.cancelNotice = null;
     this.ticket = null;
-    this.ordered = false;
     this.status = null;
     this.review = null;
     this.restoreSpeed = undefined;
@@ -1365,19 +1326,6 @@ export class ReplayController {
     return done;
   }
 
-  private openTrade(side: Side): Promise<void> {
-    const v = this.view;
-    if (!this.trading() || v!.position) return Promise.resolve();
-    return this.command(() => {
-      // A second click while the first trade was on its way opens nothing.
-      const now = this.view!;
-      if (now.position) return null;
-      const { stop, take } = defaultLevels(side, now.close);
-      const qty = defaultQty(now.stats.balance, now.close, stop, now.instrument.qtyScale);
-      return { kind: "order", time: now.cut, id: 0, side: side === "long" ? "buy" : "sell", type: "market", qty, stop, take };
-    });
-  }
-
   /** Sends a command made at run time (from the then current bar) and reads the results back. */
   private command(make: () => ReplayCommand | null): Promise<void> {
     return this.run(async () => {
@@ -1386,7 +1334,6 @@ export class ReplayController {
       const cmd = make();
       if (!cmd) return;
       await this.backend.replayCommand(cmd);
-      if (cmd.kind === "order") this.ordered = true;
       await this.sync();
     });
   }
@@ -1456,6 +1403,7 @@ export class ReplayController {
       stats: st.stats,
       open,
       account: st.account,
+      accountLocked: st.accountLocked,
       position: st.position,
       orders: st.orders,
       cancelled: st.cancelled,
