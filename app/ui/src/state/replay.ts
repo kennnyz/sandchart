@@ -360,6 +360,11 @@ export class ReplayController {
   /** The account picked before the start (ticks at `startScale`); sent once the session exists. */
   startAccount: Account | null = null;
   private startScale = 0;
+  /**
+   * Picking after Select bar: the chart still shows the ended replay's bars up to its cut, so a new
+   * start is picked where it stopped. Ending picking must load the live chart again.
+   */
+  private pickingOnReplay = false;
   /** Counts `agentSessions` reads: only the newest one is kept. */
   private agentRead = 0;
   /** Reads the agent sessions again while picking (`pollAgentSessions`). */
@@ -773,7 +778,15 @@ export class ReplayController {
   cancelPick(): void {
     if (this.phase !== "picking") return;
     this.generation++;
+    this.leavePicking();
+  }
+
+  /** Off from picking; the live chart comes back if the chart still shows an ended replay. */
+  private leavePicking(reload = true): void {
+    const onReplay = this.pickingOnReplay;
+    this.pickingOnReplay = false;
     this.set({ phase: "off" });
+    if (onReplay && reload) this.feed?.reload();
   }
 
   /**
@@ -820,7 +833,7 @@ export class ReplayController {
       } finally {
         this.starting = false;
       }
-    }, () => this.set({ phase: "off" }));
+    }, () => this.leavePicking());
   }
 
   /**
@@ -1255,7 +1268,7 @@ export class ReplayController {
     this.confirming = null;
     this.pending = null;
     if (this.phase === "picking") {
-      this.set({ phase: "off" });
+      this.leavePicking(reload);
       return Promise.resolve();
     }
     if (this.phase === "off") return Promise.resolve();
@@ -1307,19 +1320,19 @@ export class ReplayController {
     return this.jobGeneration !== this.generation;
   }
 
-  /** Ends the engine's session and shows the live chart to pick a new start on. */
+  /**
+   * Ends the engine's session and picks a new start on the bars the chart shows: those of the
+   * ended replay up to its cut, so the chart stays where the replay stopped and no later bar shows.
+   */
   private repick(): Promise<void> {
     this.pause();
     this.generation++;
     this.confirming = null;
     if (this.phase !== "on") return Promise.resolve();
     this.drop("picking");
+    this.pickingOnReplay = true;
     const done = this.run(async () => {
-      try {
-        await this.backend.replayExit();
-      } finally {
-        this.feed?.reload();
-      }
+      await this.backend.replayExit();
     });
     this.agentSessions = [];
     this.readAgentSessions();
@@ -1359,6 +1372,7 @@ export class ReplayController {
 
   private show(st: ReplayState): void {
     if (this.stale()) return;
+    this.pickingOnReplay = false;
     this.feed?.show(st);
     this.view = null;
     this.closed = [];
