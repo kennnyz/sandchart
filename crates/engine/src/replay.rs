@@ -21,7 +21,7 @@ use sandchart_core::aggregate::aggregate;
 use sandchart_core::alert::{Level, touches, zone_touch};
 use sandchart_core::drawing::Anchor;
 use sandchart_core::marks::{self, MarkBody, MarksView, Shape, ViewIndicator};
-use sandchart_core::orders::{Account, Cancelled, PendingOrder, PositionView};
+use sandchart_core::orders::{Account, Cancelled, OrderSide, PendingOrder, PositionView};
 use sandchart_core::replay::{
     Command, DEFAULT_FEE_PPM, ExitReason, MAX_CANDLES, ReplayFile, Simulation, Stats, Trade,
     candle_hash, check_candles, legacy_account, revealed, simulate,
@@ -737,44 +737,56 @@ impl Session {
     }
 
     /// `cmd` with the id the next order gets (every order and legacy open took one), if it
-    /// is an order. One that opens or adds is refused when its cost (quantity × its limit
-    /// price, or the close for a market order, plus the fee, rounded up) is more than the
-    /// free funds; a reducing one reserves nothing.
+    /// is an order. An order that opens or adds is refused when its cost (quantity × its
+    /// limit price, or the close for a market order, plus the fee, rounded up) is more than
+    /// the free funds; a modify of such a pending order, when its extra cost is. Reducing
+    /// orders reserve nothing.
     fn numbered(&mut self, mut cmd: Command) -> Result<Command, EngineError> {
-        let Command::Order {
-            id,
-            side,
-            qty,
-            price,
-            ..
-        } = &mut cmd
-        else {
-            return Ok(cmd);
-        };
+        let close = revealed(self.base, &self.candles, self.cut)
+            .last()
+            .map_or(0, |c| c.close);
+        let (account, (price_scale, qty_scale)) = (self.account, scales(&self.instrument));
         let given = self
             .commands
             .iter()
             .filter(|c| matches!(c, Command::Order { .. } | Command::Open { .. }))
             .count();
-        *id = u32::try_from(given + 1).unwrap_or(u32::MAX);
-        let close = revealed(self.base, &self.candles, self.cut)
-            .last()
-            .map_or(0, |c| c.close);
-        let (account, (price_scale, qty_scale)) = (self.account, scales(&self.instrument));
         let sim = self.current()?;
-        let opens = sim.position.as_ref().is_none_or(|p| p.side == side.opens());
-        let price = price.unwrap_or(close);
+        let entry = |side: OrderSide| sim.position.as_ref().is_none_or(|p| p.side == side.opens());
         // A quantity or price the book refuses gets its own refusal from the simulation.
-        if opens && *qty > 0 && price > 0 {
-            let cost = order_cost(account, qty_scale, *qty, price);
-            if cost > i128::from(sim.free) {
-                let cost = i64::try_from(cost).unwrap_or(i64::MAX);
-                return Err(EngineError::Replay(format!(
-                    "not enough funds: the order needs {}, {} is free",
-                    format_scaled(cost, price_scale),
-                    format_scaled(sim.free, price_scale)
-                )));
+        let cost = |qty: i64, price: i64| {
+            (qty > 0 && price > 0).then(|| order_cost(account, qty_scale, qty, price))
+        };
+        let extra = match &mut cmd {
+            Command::Order {
+                id,
+                side,
+                qty,
+                price,
+                ..
+            } => {
+                *id = u32::try_from(given + 1).unwrap_or(u32::MAX);
+                entry(*side)
+                    .then(|| cost(*qty, price.unwrap_or(close)))
+                    .flatten()
             }
+            Command::Modify { id, price, qty, .. } => sim
+                .orders
+                .iter()
+                .find(|o| o.id == *id && entry(o.side))
+                .and_then(|o| {
+                    let new = cost(qty.unwrap_or(o.qty), price.unwrap_or(o.price))?;
+                    Some(new - cost(o.qty, o.price)?)
+                }),
+            _ => None,
+        };
+        if let Some(extra) = extra.filter(|&x| x > i128::from(sim.free)) {
+            let extra = i64::try_from(extra).unwrap_or(i64::MAX);
+            return Err(EngineError::Replay(format!(
+                "not enough funds: the order needs {}, {} is free",
+                format_scaled(extra, price_scale),
+                format_scaled(sim.free, price_scale)
+            )));
         }
         Ok(cmd)
     }
@@ -1762,7 +1774,7 @@ impl Engine {
 
     /// Appends a trade command given at the cut (its time must be the cut) if the session
     /// stays valid with it. An order gets the next id whatever id it carries, and one that
-    /// opens or adds must fit the free funds ([`Session::numbered`]).
+    /// opens or adds (or a modify of one) must fit the free funds ([`Session::numbered`]).
     /// Refused once caught up: the backtest is finished, and the live chart shows prices
     /// after the cut.
     pub fn replay_command(&self, cmd: Command) -> Result<(), EngineError> {

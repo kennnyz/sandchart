@@ -1582,3 +1582,57 @@ async fn v4_file_account_is_used() {
     let msg = replay_err(engine.replay_set_account(default_account()));
     assert_eq!(msg, "the balance and fee are fixed after the first order");
 }
+
+#[tokio::test]
+async fn modify_of_an_entry_must_fit_the_free_funds() {
+    let (engine, _dir) = engine();
+    let st = engine.replay_start(&id(), TF, T0 + 550 * H).await.unwrap();
+    let cut = st.cut;
+    // 1 unit at 100.00: 100.00 + 0.10 reserved of the 10 000.00.
+    let buy = order(
+        cut,
+        OrderSide::Buy,
+        100_000,
+        Some(10_000),
+        Some(9_900),
+        None,
+    );
+    engine.replay_command(buy).unwrap();
+    assert_eq!(engine.replay_state(TF, 0, 0).unwrap().free, 989_990);
+    // 1000 units would need 99 900.00 + 99.90 more.
+    let msg = replay_err(engine.replay_command(Command::Modify {
+        time: cut,
+        id: 1,
+        price: None,
+        qty: Some(100_000_000),
+    }));
+    assert_eq!(
+        msg,
+        "not enough funds: the order needs 99999.90, 9899.90 is free"
+    );
+    // A higher price costs more too: 1 unit at 10 000.00 needs 9 909.90 more.
+    let msg = replay_err(engine.replay_command(Command::Modify {
+        time: cut,
+        id: 1,
+        price: Some(1_000_000),
+        qty: None,
+    }));
+    assert_eq!(
+        msg,
+        "not enough funds: the order needs 9909.90, 9899.90 is free"
+    );
+    // 90 units fit: 8 900.00 + 8.90 more.
+    engine
+        .replay_command(Command::Modify {
+            time: cut,
+            id: 1,
+            price: None,
+            qty: Some(9_000_000),
+        })
+        .unwrap();
+    let st = engine.replay_state(TF, 0, 0).unwrap();
+    assert_eq!(
+        (st.orders[0].qty, st.free),
+        (9_000_000, 1_000_000 - 900_900)
+    );
+}
