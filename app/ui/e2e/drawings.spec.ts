@@ -352,6 +352,42 @@ test("ruler_measures_on_shift_drag_without_panning_or_storing", async ({ page })
   expect((await debug(page)).baseDraws).toBe(before.baseDraws);
 });
 
+test("ruler_follows_the_cursor_after_a_shift_click_and_a_click_fixes_it", async ({ page }) => {
+  const plot = await openChart(page);
+  const cx = Math.round(plot.left + plot.width / 2);
+  const cy = Math.round(plot.top + plot.height / 2);
+  await page.mouse.move(cx - 100, cy + 80);
+  await settled(page);
+
+  // Shift+click starts it; moving with no button held measures to the cursor.
+  await page.keyboard.down("Shift");
+  await page.mouse.click(cx - 100, cy + 80);
+  await page.keyboard.up("Shift");
+  await page.mouse.move(cx, cy, { steps: 5 });
+  await page.mouse.move(cx + 100, cy - 80, { steps: 5 });
+  const live = (await debug(page)).ruler;
+  expect(live).toMatch(/^\+[\d .]+ \(\+[\d.]+%\)\|\d+ bars, \d+[dhm]/);
+
+  // A click fixes it there: moving on changes nothing.
+  await page.mouse.click(cx + 100, cy - 80);
+  await page.mouse.move(cx + 200, cy + 100, { steps: 5 });
+  expect((await debug(page)).ruler).toBe(live);
+  expect(await stored(page)).toEqual([]);
+
+  // The next click puts it away.
+  await page.mouse.click(cx, cy + 200);
+  expect((await debug(page)).ruler).toBeNull();
+
+  // Esc cancels one that is still following the cursor.
+  await page.keyboard.down("Shift");
+  await page.mouse.click(cx - 100, cy + 80);
+  await page.keyboard.up("Shift");
+  await page.mouse.move(cx, cy - 40, { steps: 5 });
+  expect((await debug(page)).ruler).not.toBeNull();
+  await page.keyboard.press("Escape");
+  expect((await debug(page)).ruler).toBeNull();
+});
+
 /** Ticks of a price as the legend shows it ("1 234.50" -> 123450). */
 const ticksOf = (text: string) => Number(text.replace(/[\u2009\s.]/g, ""));
 
