@@ -2,6 +2,7 @@ import type { OrderSide, ReplayPendingOrder, ReplayPosition, ReplayTrade, Side }
 import { chartDebug } from "./debug";
 import type { Coords } from "./drawings/geometry";
 import { pill } from "./drawings/label";
+import type { Box } from "./drawings/registry";
 import { PLUS_R } from "./plus";
 import { MONO_FAMILY, type ChartTheme } from "./theme";
 
@@ -84,10 +85,10 @@ const DASH = [4, 3];
 const DASH_DOT = [6, 3, 1, 3];
 const NO_DASH: number[] = [];
 
-/** "+2.0R", "−1.0R", "0.0R"; `digits` decimals (one by default). */
-export function formatR(r: number, digits = 1): string {
-  const v = Math.abs(r).toFixed(digits);
-  if (Number(v) === 0) return `${v}R`;
+/** "+2.0R", "−1.0R", "0.0R". */
+export function formatR(r: number): string {
+  const v = Math.abs(r).toFixed(1);
+  if (v === "0.0") return "0.0R";
   return `${r > 0 ? "+" : MINUS}${v}R`;
 }
 
@@ -129,8 +130,8 @@ export type ReplayAction =
   | { kind: "protect"; stop?: number; take?: number | null };
 
 /**
- * The lines of a replay: the position at its average entry («qty │ P&L · R ×», R is the engine's
- * unrealized P&L over its 1R), its stop and take, then every pending limit («Buy limit qty ×»).
+ * The lines of a replay: the position at its average entry («qty │ P&L · R ×»: the engine's
+ * unrealized P&L and the open trade's R), its stop and take, then every pending limit («Buy limit qty ×»).
  * Without a × or a drag while watching an agent or past real time.
  */
 export function replayLines(m: ReplayMarks): ReplayLine[] {
@@ -138,7 +139,9 @@ export function replayLines(m: ReplayMarks): ReplayLine[] {
   const out: ReplayLine[] = [];
   const p = m.position;
   if (p) {
-    const r = p.risk > 0 ? ` · ${formatR(p.unrealized / p.risk, 2)}` : "";
+    // The open trade's R as the engine marks it (net of fees), as the results show it.
+    const open = m.trades.find((t) => t.reason === "open" || t.reason === "unfinished");
+    const r = open ? ` · ${formatR(open.r)}` : "";
     const parts = [m.text.qty(p.qty), `${m.text.money(p.unrealized)}${r}`];
     out.push({ kind: "position", id: 0, price: p.avgEntry, parts, x: live, drag: live && p.take === null });
     out.push({ kind: "stop", id: 0, price: p.stop, parts: [m.text.stop], x: false, drag: live });
@@ -153,7 +156,10 @@ export function replayLines(m: ReplayMarks): ReplayLine[] {
 /** A line laid out in CSS px of the price plot: its y and its label's box. */
 export interface LineBox {
   line: ReplayLine;
+  /** The label's vertical centre: on the line, or below the legend. */
   y: number;
+  /** The line's y. */
+  lineY: number;
   left: number;
   right: number;
   /** Width of each label segment (the × not counted). */
@@ -162,17 +168,21 @@ export interface LineBox {
 
 /**
  * Labels at the right edge of the plot; a label that would overlap one laid out before it on a
- * line a few px away moves to its left.
+ * line a few px away moves to its left. A label on the legend's box goes below it, when that
+ * stays in the plot `priceH` high (the line stays where it is).
  */
 export function layoutLines(
   lines: readonly ReplayLine[],
   y: (p: number) => number,
   plotW: number,
   measure: (s: string) => number,
+  legend: Box | null = null,
+  priceH = Infinity,
 ): LineBox[] {
   const out: LineBox[] = [];
   for (const line of lines) {
-    const ly = y(line.price);
+    const lineY = y(line.price);
+    let ly = lineY;
     const widths = line.parts.map((s) => measure(s) + 2 * PAD);
     const w = widths.reduce((a, b) => a + b, 0) + (line.x ? X_W : 0);
     let right = plotW - EDGE;
@@ -185,7 +195,11 @@ export function layoutLines(
         }
       }
     }
-    out.push({ line, y: ly, left: right - w, right, widths });
+    const below = legend ? legend.bottom + 2 + LABEL_H / 2 : 0;
+    if (legend && ly - LABEL_H / 2 < legend.bottom && ly + LABEL_H / 2 > legend.top && right > legend.left && right - w < legend.right) {
+      if (below + LABEL_H / 2 <= priceH) ly = below;
+    }
+    out.push({ line, y: ly, lineY, left: right - w, right, widths });
   }
   return out;
 }
@@ -197,8 +211,8 @@ export function hitLines(boxes: readonly LineBox[], x: number, y: number): { lin
   let best: LineBox | null = null;
   for (const b of boxes) {
     if (!b.line.drag) continue;
-    const near = Math.abs(y - b.y) <= LINE_HIT || (inRow(b) && x >= b.left && x <= b.right);
-    if (near && (!best || Math.abs(y - b.y) < Math.abs(y - best.y))) best = b;
+    const near = Math.abs(y - b.lineY) <= LINE_HIT || (inRow(b) && x >= b.left && x <= b.right);
+    if (near && (!best || Math.abs(y - b.lineY) < Math.abs(y - best.lineY))) best = b;
   }
   return best && { line: best.line, on: "line" };
 }
@@ -330,7 +344,7 @@ export class ReplayLayer {
   }
 
   /** On the base layer after the drawings; `c` maps this frame. */
-  paintBase(ctx: CanvasRenderingContext2D, c: Coords, dpr: number, th: ChartTheme): void {
+  paintBase(ctx: CanvasRenderingContext2D, c: Coords, dpr: number, th: ChartTheme, legend: Box | null = null): void {
     const m = this.marks;
     const debug = chartDebug();
     if (debug) {
@@ -369,7 +383,7 @@ export class ReplayLayer {
       if (t.reason !== "open" && t.reason !== "unfinished" && this.paintClosed(ctx, t, c, th) && debug) debug.replayClosed++;
     }
     this.paintFills(ctx, m, c, th);
-    this.paintLines(ctx, c, th);
+    this.paintLines(ctx, c, th, legend);
     ctx.restore();
   }
 
@@ -468,17 +482,25 @@ export class ReplayLayer {
   }
 
   /** The position and order lines across the plot, their labels at the right edge. */
-  private paintLines(ctx: CanvasRenderingContext2D, c: Coords, th: ChartTheme): void {
+  private paintLines(ctx: CanvasRenderingContext2D, c: Coords, th: ChartTheme, legend: Box | null): void {
     const m = this.marks!;
-    const boxes = layoutLines(this.lines(), (p) => c.y(p), c.plotW, (s) => ctx.measureText(s).width);
+    const boxes = layoutLines(this.lines(), (p) => c.y(p), c.plotW, (s) => ctx.measureText(s).width, legend, c.priceH);
     this.boxes = boxes;
     const debug = chartDebug();
     for (const b of boxes) {
       const l = b.line;
       const color = l.kind === "stop" ? th.down : l.kind === "take" ? th.up : th.order;
       this.tags.push({ price: l.price, color });
-      if (b.y < -LABEL_H || b.y > c.priceH + LABEL_H) continue;
-      const y = Math.round(b.y) + 0.5;
+      if (b.lineY < -LABEL_H || b.lineY > c.priceH + LABEL_H) continue;
+      // The line, never through the legend's text.
+      const y = Math.round(b.lineY) + 0.5;
+      ctx.save();
+      if (legend) {
+        ctx.beginPath();
+        ctx.rect(0, 0, c.plotW, c.priceH);
+        ctx.rect(legend.left, legend.top, legend.right - legend.left, legend.bottom - legend.top);
+        ctx.clip("evenodd");
+      }
       ctx.strokeStyle = color;
       ctx.lineWidth = 1;
       ctx.setLineDash(l.kind === "order" ? DASH_DOT : NO_DASH);
@@ -486,7 +508,7 @@ export class ReplayLayer {
       ctx.moveTo(0, y);
       ctx.lineTo(c.plotW, y);
       ctx.stroke();
-      ctx.setLineDash(NO_DASH);
+      ctx.restore();
       // The label: an opaque pill; the position's size on the line's colour, the other segments
       // on the chart ground, written in the line's colour (P&L by its sign); a × at the end.
       const top = Math.round(b.y - LABEL_H / 2);
@@ -525,7 +547,7 @@ export class ReplayLayer {
       if (debug) {
         const grab = l.drag ? { x: (b.left + b.right) / 2, y: b.y } : null;
         const close = l.x ? { x: b.right - X_W / 2, y: b.y } : null;
-        debug.replayLines.push({ kind: l.kind, id: l.id, y: b.y, text: l.parts.join(" │ "), close, grab });
+        debug.replayLines.push({ kind: l.kind, id: l.id, y: b.lineY, text: l.parts.join(" │ "), close, grab });
         if (grab && (l.kind === "stop" || l.kind === "take")) {
           debug.replayHandles ??= { stop: grab, take: null };
           debug.replayHandles[l.kind] = grab;

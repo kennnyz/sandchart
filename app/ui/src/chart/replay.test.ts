@@ -94,10 +94,10 @@ describe("replay on the chart", () => {
     expect(clampLevel("long", "stop", 100, 80)).toBe(80);
   });
 
-  it("labels the position with its size, P&L and R, its stop and take, and each pending limit", () => {
+  it("labels the position with its size, P&L and the open trade's R, its stop and take, and each pending limit", () => {
     const m: ReplayMarks = { ...marks([trade(5)], 6000), orders: [limit(3, 95)] };
     expect(replayLines(m)).toEqual([
-      { kind: "position", id: 0, price: 100, parts: ["0.013", "+1.70 USDT · +0.17R"], x: true, drag: false },
+      { kind: "position", id: 0, price: 100, parts: ["0.013", "+1.70 USDT · +0.1R"], x: true, drag: false },
       { kind: "stop", id: 0, price: 90, parts: ["Stop"], x: false, drag: true },
       { kind: "take", id: 0, price: 120, parts: ["Take"], x: true, drag: true },
       { kind: "order", id: 3, price: 95, parts: ["Buy limit 0.005"], x: true, drag: true },
@@ -106,9 +106,9 @@ describe("replay on the chart", () => {
     for (const ro of [{ readOnly: true }, { caughtUp: true }]) {
       expect(replayLines({ ...m, ...ro }).every((l) => !l.x && !l.drag)).toBe(true);
     }
-    // A loss in red words, with the engine's numbers only.
-    const lost = replayLines({ ...m, position: { ...position(), unrealized: -259 } })[0]!;
-    expect(lost.parts[1]).toBe("−2.59 USDT · −0.26R");
+    // The engine's numbers only: the unrealized P&L and the open trade's R (net of fees), never a ratio of them.
+    const lost = replayLines({ ...m, trades: [{ ...trade(5), r: -0.31 }], position: { ...position(), unrealized: -259 } })[0]!;
+    expect(lost.parts[1]).toBe("−2.59 USDT · −0.3R");
   });
 
   it("draws a position without a take: its entry and stop, in autoscale, and the entry line drags a take out", () => {
@@ -157,6 +157,14 @@ describe("replay on the chart", () => {
     // The stop has no ×; its label and its line anywhere drag it.
     expect(hitLines(boxes, boxes[1]!.right - 3, boxes[1]!.y)).toEqual({ line: lines[1], on: "line" });
     expect(hitLines(boxes, 100, y(90) + 3)).toEqual({ line: lines[1], on: "line" });
+    // A label that would sit on the legend goes below it; its line stays and is still grabbed there.
+    const legend = { left: 0, top: 0, right: 800, bottom: 30 };
+    const top = layoutLines([lines[2]!], () => 5, 800, measure, legend, 500)[0]!;
+    expect(top.y).toBe(30 + 2 + 9);
+    expect(top.lineY).toBe(5);
+    expect(hitLines([top], 100, 6)).toEqual({ line: lines[2], on: "line" });
+    // No room below it: it stays on its line.
+    expect(layoutLines([lines[2]!], () => 5, 800, measure, legend, 40)[0]!.y).toBe(5);
     // Off every line, and on the position line (it does not drag while there is a take).
     expect(hitLines(boxes, 100, y(97))).toBeNull();
     expect(hitLines(boxes, 100, y(100))).toBeNull();

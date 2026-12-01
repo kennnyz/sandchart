@@ -966,7 +966,9 @@ test("drag limit moves it", async ({ page }) => {
   // dash-dotted with its size and a ×; the stop and take; a fill marker on the entry bar.
   const d = await debug(page);
   const [pos] = d.replayLines.filter((l) => l.kind === "position");
-  expect(pos!.text).toMatch(/^\d+\.\d{5} │ [+−]?[\d\u2009]+\.\d{2} USDT · [+−]?\d\.\d{2}R$/);
+  expect(pos!.text).toMatch(/^\d+\.\d{5} │ [+−]?[\d\u2009]+\.\d{2} USDT · [+−]?\d+\.\dR$/);
+  // The R is the open trade's, as the results show it.
+  expect(pos!.text.split(" · ")[1]).toBe(await stat(page, "open-r").textContent());
   expect(pos!.close).not.toBeNull();
   const [order] = d.replayLines.filter((l) => l.kind === "order");
   expect(order!.text).toMatch(/^Buy limit \d+\.\d{5}$/);

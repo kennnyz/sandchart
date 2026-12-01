@@ -374,8 +374,9 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
   useLayoutEffect(() => {
     const host = hostRef.current;
     if (!chart || !host) return;
-    // Only labels need it; and with none, no layout read on every render (a crosshair move).
-    if (!marks?.drawings.length) {
+    // Only labels need it (the agent's drawings, the replay's lines); and with none, no layout
+    // read on every render (a crosshair move).
+    if (!marks?.drawings.length && !replayView?.position && !replayView?.orders.length) {
       legendKey.current = "";
       chart.setMarksLegend(null);
       return;

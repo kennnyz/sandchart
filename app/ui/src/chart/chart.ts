@@ -946,7 +946,7 @@ export class Chart {
     const taken: Box[] = [];
     recordPills(taken);
     try {
-      this.replay.paintBase(this.ctx, coords, this.dpr, this.theme);
+      this.replay.paintBase(this.ctx, coords, this.dpr, this.theme, this.marks.legendBox());
     } finally {
       recordPills(null);
     }
