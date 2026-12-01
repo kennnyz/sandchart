@@ -394,7 +394,6 @@
   "replay.stats.openPnl": "Open P&L",
   "replay.stats.return": "Return",
   "replay.stats.fees": "Fees",
-  "replay.stats.balance": "Balance",
   "replay.stats.moneyDrawdown": "Balance drawdown",
   "replay.trades.fills": "Fills",
   "replay.trades.fills.title": "Number of fills of the trade: entries, adds and exits",

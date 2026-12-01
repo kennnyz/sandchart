@@ -41,8 +41,15 @@ describe("replay results in money", () => {
     expect(text("replay-stat-net-pnl")).toBe("+1 300 USDT");
     expect(text("replay-stat-return")).toBe("+1.30%");
     expect(text("replay-stat-fees")).toBe("0 USDT");
-    expect(text("replay-stat-balance")).toBe("101 300 USDT");
     expect(text("replay-stat-money-drawdown")).toBe("0 USDT (0.00%)");
+  });
+
+  it("has the session's balance and fee as fields in the money strip, locked once an order was given", () => {
+    const page = html();
+    expect(page).toMatch(/data-testid="replay-money".*data-testid="account-fields" data-locked="true"/s);
+    const input = /<input[^>]*data-testid="account-balance"[^>]*>/.exec(page)![0];
+    expect(input).toContain('disabled=""');
+    expect(input.replace(/\u2009/g, " ")).toContain('value="100 000"');
   });
 
   it("lists the ladder trade with its fills, average prices, size, P&L and fees", () => {

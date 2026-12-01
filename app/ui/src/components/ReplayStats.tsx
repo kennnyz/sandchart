@@ -329,15 +329,9 @@ export function ReplayStats({ replay: r, onNote }: { replay: ReplayController; o
             tone={open ? signClass(open.r) : undefined}
           />
         </div>
-        <AccountFields
-          account={view.account}
-          priceScale={view.instrument.priceScale}
-          quote={view.instrument.quote}
-          locked={r.accountLocked}
-          onChange={(a) => void r.setAccount(a)}
-        />
       </div>
-      {!collapsed && tab === "trades" && (
+      {/* Open while there is no trade yet too: the account can still be set then. */}
+      {tab === "trades" && (!collapsed || !r.accountLocked) && (
         <div className="replay-stats-row replay-money-row" data-testid="replay-money">
           <Stat
             id="net-pnl"
@@ -355,11 +349,17 @@ export function ReplayStats({ replay: r, onNote }: { replay: ReplayController; o
           )}
           <Stat id="return" label={t("replay.stats.return")} value={signedPct(s.returnPct)} tone={moneyTone(s.returnPct)} />
           <Stat id="fees" label={t("replay.stats.fees")} value={money(s.fees)} />
-          <Stat id="balance" label={t("replay.stats.balance")} value={money(s.balance)} />
           <Stat
             id="money-drawdown"
             label={t("replay.stats.moneyDrawdown")}
             value={`${money(s.maxDrawdown)} (${s.maxDrawdownPct.toFixed(2)}%)`}
+          />
+          <AccountFields
+            account={view.account}
+            priceScale={view.instrument.priceScale}
+            quote={view.instrument.quote}
+            locked={r.accountLocked}
+            onChange={(a) => void r.setAccount(a)}
           />
         </div>
       )}

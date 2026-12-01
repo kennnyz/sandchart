@@ -1792,7 +1792,7 @@ button:disabled {
   flex: none;
   white-space: nowrap;
 }
-.replay-results-head .account-fields {
+.replay-money-row .account-fields {
   margin-left: auto;
 }
 .account-field {

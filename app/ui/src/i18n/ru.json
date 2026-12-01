@@ -394,7 +394,6 @@
   "replay.stats.openPnl": "Открытый P&L",
   "replay.stats.return": "Доходность",
   "replay.stats.fees": "Комиссии",
-  "replay.stats.balance": "Баланс",
   "replay.stats.moneyDrawdown": "Просадка баланса",
   "replay.trades.fills": "Сделки",
   "replay.trades.fills.title": "Число исполнений сделки: входы, добавления и выходы",
