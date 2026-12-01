@@ -22,19 +22,16 @@ const MAX_ERROR_BODY: usize = 512;
 
 impl Binance {
     pub(super) async fn fetch_instruments(&self) -> Result<Vec<Instrument>, ProviderError> {
-        let url = self.endpoint("api/v3/exchangeInfo")?;
         // Unfiltered, Binance returns every symbol with every permission set
         // (~18 MB); asking only for trading spot pairs cuts it to ~2.6 MB.
-        let request = self
-            .http
-            .get(url)
-            .query(&[
-                ("permissions", "SPOT"),
-                ("symbolStatus", "TRADING"),
-                ("showPermissionSets", "false"),
-            ])
-            .timeout(EXCHANGE_INFO_TIMEOUT);
-        let info: ExchangeInfo = self.get_json(request).await?;
+        let query = [
+            ("permissions", "SPOT".to_owned()),
+            ("symbolStatus", "TRADING".to_owned()),
+            ("showPermissionSets", "false".to_owned()),
+        ];
+        let info: ExchangeInfo = self
+            .get_json("api/v3/exchangeInfo", &query, Some(EXCHANGE_INFO_TIMEOUT))
+            .await?;
         Ok(info
             .symbols
             .into_iter()
@@ -50,7 +47,6 @@ impl Binance {
         end_before: Option<i64>,
         limit: u16,
     ) -> Result<Vec<Candle>, ProviderError> {
-        let url = self.endpoint("api/v3/klines")?;
         let mut query = vec![
             ("symbol", inst.id.symbol.clone()),
             ("interval", tf.code().to_string()),
@@ -59,7 +55,7 @@ impl Binance {
         if let Some(end) = end_before {
             query.push(("endTime", (end - 1).to_string()));
         }
-        let rows: Vec<Vec<Value>> = self.get_json(self.http.get(url).query(&query)).await?;
+        let rows: Vec<Vec<Value>> = self.get_json("api/v3/klines", &query, None).await?;
         let mut candles = rows
             .iter()
             .map(|row| parse_kline(row, inst))
@@ -80,9 +76,8 @@ impl Binance {
         let symbols: Vec<&str> = insts.iter().map(|i| i.id.symbol.as_str()).collect();
         let symbols =
             serde_json::to_string(&symbols).map_err(|e| ProviderError::Parse(e.to_string()))?;
-        let url = self.endpoint("api/v3/ticker/24hr")?;
         let rows: Vec<Value> = self
-            .get_json(self.http.get(url).query(&[("symbols", symbols)]))
+            .get_json("api/v3/ticker/24hr", &[("symbols", symbols)], None)
             .await?;
         // One bad row must not cost the whole watchlist its quotes: skip it and say so.
         let mut out = Vec::with_capacity(rows.len());
@@ -102,26 +97,71 @@ impl Binance {
         Ok(out)
     }
 
-    fn endpoint(&self, path: &str) -> Result<url::Url, ProviderError> {
-        self.rest_base
-            .join(path)
-            .map_err(|e| ProviderError::Network(format!("bad base URL: {e}")))
-    }
-
+    /// GETs `path` from the current host, and from the next ones in turn when a host
+    /// cannot serve it (see [`try_next_host`]). The host that answers becomes the current
+    /// one. When every host fails, the current host's error is returned.
     async fn get_json<T: DeserializeOwned>(
         &self,
-        request: reqwest::RequestBuilder,
+        path: &str,
+        query: &[(&str, String)],
+        timeout: Option<Duration>,
     ) -> Result<T, ProviderError> {
-        let response = request
-            .send()
-            .await
-            .map_err(|e| ProviderError::Network(e.to_string()))?;
-        let response = check_status(response).await?;
-        response
-            .json::<T>()
-            .await
-            .map_err(|e| ProviderError::Parse(e.to_string()))
+        let mut first_err = None;
+        for i in self.rest.order() {
+            let url = self
+                .rest
+                .url(i)
+                .join(path)
+                .map_err(|e| ProviderError::Network(format!("bad base URL: {e}")))?;
+            let mut request = self.http.get(url).query(query);
+            if let Some(t) = timeout {
+                request = request.timeout(t);
+            }
+            match fetch_json(request).await {
+                Ok(value) => {
+                    self.rest.worked(i);
+                    return Ok(value);
+                }
+                Err(e) if try_next_host(&e) => {
+                    if self.rest.len() > 1 {
+                        eprintln!(
+                            "binance: {} failed ({e}), trying the next host",
+                            self.rest.url(i)
+                        );
+                    }
+                    first_err.get_or_insert(e);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(first_err.expect("at least one host was tried"))
     }
+}
+
+/// Whether another host may succeed where this one failed: the link was cut or frozen,
+/// the body was not the expected JSON (a cut body or a page put in its place), the host
+/// refused the region, or it failed on its own side. A rate limit or a bad request would
+/// be the same on every host.
+fn try_next_host(err: &ProviderError) -> bool {
+    match err {
+        ProviderError::Network(_) | ProviderError::Parse(_) | ProviderError::Blocked { .. } => true,
+        ProviderError::Http { status, .. } => *status >= 500,
+        _ => false,
+    }
+}
+
+async fn fetch_json<T: DeserializeOwned>(
+    request: reqwest::RequestBuilder,
+) -> Result<T, ProviderError> {
+    let response = request
+        .send()
+        .await
+        .map_err(|e| ProviderError::Network(e.to_string()))?;
+    let response = check_status(response).await?;
+    response
+        .json::<T>()
+        .await
+        .map_err(|e| ProviderError::Parse(e.to_string()))
 }
 
 async fn check_status(response: Response) -> Result<Response, ProviderError> {
