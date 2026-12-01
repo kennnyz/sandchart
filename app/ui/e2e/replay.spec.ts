@@ -902,3 +902,26 @@ test("account locked after first order", async ({ page }) => {
   await expect(fee).toBeDisabled();
   await expect(page.getByTestId("account-fields")).toHaveAttribute("title", "The balance and fee are fixed after the first order");
 });
+
+test("replay keys wait while the ticket is open; Esc closes it from anywhere", async ({ page }) => {
+  const plot = await openChart(page);
+  await startAt(page, plot, plot.width * 0.4);
+  const cut = await cutOf(page);
+  await page.getByTestId("replay-buy").click();
+  const ticket = page.getByTestId("order-ticket");
+  await page.getByTestId("ticket-qty").fill("1.5");
+  // Focus on a ticket button, not a field: → and ⇧B/⇧S/⇧C still do nothing.
+  await page.getByTestId("ticket-limit").focus();
+  for (const k of ["ArrowRight", "Shift+B", "Shift+S", "Shift+C", "Space"]) await page.keyboard.press(k);
+  await nextFrame(page);
+  expect(await cutOf(page)).toBe(cut);
+  await expect(ticket).toHaveAttribute("data-side", "buy");
+  await expect(page.getByTestId("ticket-qty")).toHaveValue("1.5");
+  // Esc with focus outside the ticket closes it.
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.keyboard.press("Escape");
+  await expect(ticket).toHaveCount(0);
+  // The keys work again.
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(() => cutOf(page)).toBe(cut + H);
+});

@@ -1097,9 +1097,11 @@ export class ReplayController {
     if (hidden) this.pause();
   }
 
-  /** Opens the order ticket for `side` (Buy, Sell, ⇧B, ⇧S), or as a limit at `price` (the chart's menu). */
+  /** Opens the order ticket for `side` (Buy, Sell, ⇧B, ⇧S), or as a limit at `price` (the chart's menu); stops Play. */
   openTicket(side: OrderSide, price: number | null = null): void {
     if (this.phase !== "on" || !this.view || this.finished || this.readOnly) return;
+    // Play stops, so the price and the default size do not move while the order is typed.
+    this.pause();
     this.ticket = { side, price, n: ++this.tickets };
     this.changed();
   }

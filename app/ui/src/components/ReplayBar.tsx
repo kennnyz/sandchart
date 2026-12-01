@@ -106,6 +106,15 @@ export function ReplayBar({ replay: r, range, onDate, instrument }: ReplayBarPro
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // While the order ticket is open no replay key acts (it would step under it or reopen it
+      // empty); Esc closes it wherever focus is.
+      if (r.ticket !== null) {
+        if (e.key === "Escape" && !e.defaultPrevented) {
+          e.preventDefault();
+          r.closeTicket();
+        }
+        return;
+      }
       // No replay key while a question, a dialog or a menu is open: the key is theirs.
       if (r.confirming !== null || document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return;
       // The watch bar's own keys; nothing else of the replay's keys works then.

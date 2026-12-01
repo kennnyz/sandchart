@@ -1001,6 +1001,16 @@ describe("replay orders", () => {
     await c.exit();
     expect(c.ticket).toBeNull();
   });
+
+  it("stops Play when the ticket opens", async () => {
+    vi.useFakeTimers();
+    const { c } = await started();
+    c.togglePlay();
+    expect(c.playing).toBe(true);
+    c.openTicket("buy");
+    expect(c.playing).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
 
 describe("replay keys", () => {
