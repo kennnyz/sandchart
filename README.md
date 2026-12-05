@@ -3,13 +3,15 @@
 **An open-source desktop chart terminal written in Rust.** Fast candlestick charts for Binance spot markets, a local cache that opens charts instantly, and no account, subscription, API keys or telemetry.
 
 [![CI](https://github.com/kennnyz/sandchart/actions/workflows/ci.yml/badge.svg)](https://github.com/kennnyz/sandchart/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/kennnyz/sandchart)](https://github.com/kennnyz/sandchart/releases/latest)
 ![Licence: MIT OR Apache-2.0](https://img.shields.io/badge/licence-MIT%20OR%20Apache--2.0-blue)
 ![Platforms: macOS, Windows, Linux](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)
-![Status: 0.7, early](https://img.shields.io/badge/status-0.7%20early-orange)
 
-![Sandchart showing a live BTCUSDT 1h chart from Binance](docs/screenshot.png)
+**[Download the latest release](https://github.com/kennnyz/sandchart/releases/latest)** · [Install notes](#install) · [Website](https://pump-journal.com/sandchart)
 
-<sub>Live Binance data, 27 November 2026. The interface is set to Russian; English is one click away.</sub>
+![Sandchart replaying BTCUSDT 1h: a closed paper trade with its result, an EMA, the watchlist and price alerts](docs/screenshot-replay.jpg)
+
+<sub>A replay on Binance data in version 0.7: one closed paper trade with its result in R and in money, an EMA, the watchlist and price alerts.</sub>
 
 ## Why Sandchart
 
@@ -17,22 +19,107 @@
 - **Nothing to steal.** The app never asks for exchange keys and only talks to Binance's public market-data hosts and, for updates, to GitHub (see [Privacy and network](#privacy-and-network)).
 - **Exact numbers.** Prices and volumes are integers counted in the pair's tick and lot size, from the exchange to the screen. No floating-point money anywhere in the core.
 - **Our own renderer.** The chart is a small Canvas 2D engine written for this project, not a wrapped charting library. A frame takes well under a millisecond to draw.
-- **Built to be extended.** Indicators are WebAssembly modules that run in a sandbox: they cannot read your files or reach the network. Drawing tools, a replay anyone can reproduce from a shared file, alerts and a local MCP server for AI agents build on the same core. See the [roadmap](#roadmap).
+- **Built to be extended.** Indicators are WebAssembly modules that run in a sandbox: they cannot read your files or reach the network. Drawing tools, a replay anyone can reproduce from a shared file, alerts and a local MCP server for AI agents build on the same core.
 
 ## Features
 
-- Candlestick chart with volume: pan and zoom with mouse or trackpad (including pinch), crosshair with an OHLC legend, auto scale and logarithmic scale. Dragging the chart up or down turns auto scale off; a double-click on the price axis turns it back on. The price axis grows to fit long prices such as `120 587.50` or `0.00001234`.
-- Timeframes from 1 minute to 1 month, each fetched natively from Binance and cached.
-- Live updates of the forming candle over WebSocket. After a dropped connection or a sleeping laptop, the missed candles are fetched again, so the chart has no gaps.
-- Polite to the exchange: retries back off (1, 2, 4… up to 30 s) and honour Binance's `Retry-After`.
-- Search over all Binance spot pairs (Cmd/Ctrl+K) and a watchlist with last price and 24 h change: add with the `+` button, drag to reorder, hide the panel to give the chart more room.
-- Indicators: SMA, EMA, Bollinger bands, RSI, MACD and a long-setups marker are built in, and you can add your own as WebAssembly modules. They run in a sandbox with no files, no network and no clock, under memory and work limits. Lines, histograms, markers and bands draw over the candles or in panes of their own, and a repaint check warns about indicators that change their past. Write one in Rust with the `sandchart-indicator` command, or let your coding agent do it: see [Writing indicators](docs/indicators.md).
-- Drawing tools: trend lines, horizontal levels, rectangles, Fibonacci retracements, long and short positions with their outcome, a brush, notes on bars and a ruler. Drawings are stored per pair in the local SQLite file, show on every timeframe, snap to bar prices with the magnet and undo with Cmd/Ctrl+Z. See [Drawing tools](docs/drawings.md).
-- Replay: step or play through history bar by bar with no future bar on screen, place market and limit orders into one position with one stop and a draggable take, and see the results in R and in money with a fee (win rate, total and average R, profit factor, drawdown). Save the session to a `.replay` file that carries its own candles, so anyone opens it offline and gets the same trades and numbers. An AI agent can paper-trade a replay too, through `sandchart-mcp --replay-agent`, and the app shows its session live, read-only, with the agent's drawings, notes and indicators. See [Replay](docs/replay.md) and [Watching an agent](docs/replay.md#watching-an-agent).
-- Alerts: a price alert at the crosshair price (Alt+A) or an alert on a horizontal or trend line, crossing above, below or either way. Wicks and gaps count, each alert fires once with an OS notification and a message in the app, and a panel under the watchlist lists, re-arms and deletes them. They run while the app is open, on your machine only. See [Alerts](docs/alerts.md).
-- An MCP server for AI agents: `sandchart-mcp` gives Claude Code, Claude Desktop, Cursor and other MCP clients your candles, indicators, drawings, position outcomes, replay results and alerts, from the same local database as the app. Prices come as ticks and decimal strings; no tool can trade. An agent replay mode lets an agent paper-trade a replay bar by bar, with no way to see a bar after the cut, and draw levels, trend lines and zones, leave notes and switch indicators on while it does. See [MCP server](docs/mcp.md).
-- Monochrome candles (color appears only in numbers and indicator series), dark and light themes, English and Russian interface.
-- Builds for macOS (Apple silicon and Intel), Windows and Linux.
+- **Chart.** Candles with volume, pan and zoom with mouse or trackpad (pinch included), a crosshair with an OHLC legend, auto and logarithmic scale. Dragging the chart up or down turns auto scale off; a double-click on the price axis turns it back on. Timeframes from 1 minute to 1 month, each fetched natively from Binance and cached.
+- **Live data without gaps.** The forming candle updates over WebSocket. After a dropped connection or a sleeping laptop the missed candles are fetched again. Retries back off (1, 2, 4… up to 30 s) and honour Binance's `Retry-After`.
+- **Search and watchlist.** Search over all Binance spot pairs (Cmd/Ctrl+K) and a watchlist with last price and 24 h change: add with the `+` button, drag to reorder, hide the panel to give the chart more room.
+- **Indicators.** SMA, EMA, Bollinger bands, RSI, MACD and a long-setups marker are built in. Your own run as sandboxed WebAssembly modules, over the candles or in panes of their own, and a repaint check warns about indicators that change their past. See [Writing indicators](docs/indicators.md).
+- **Drawing tools.** Trend lines, horizontal levels, rectangles, Fibonacci retracements, long and short positions with their outcome, a brush, notes on bars and a ruler. Drawings are stored per pair, show on every timeframe, snap to bar prices with the magnet and undo with Cmd/Ctrl+Z. See [Drawing tools](docs/drawings.md).
+- **Replay.** Step or play through history bar by bar with no future bar on screen. Place market and limit orders into one position with one stop and a draggable take, and see the results in R and in money with a fee. A saved `.replay` file carries its own candles, so anyone opens it offline and gets the same trades and numbers. See [Replay](docs/replay.md).
+- **Alerts.** A price alert at the crosshair price (Alt+A) or an alert on a horizontal or trend line, crossing above, below or either way. Each fires once with an OS notification. They run while the app is open, on your machine only. See [Alerts](docs/alerts.md).
+- **An MCP server for AI agents.** `sandchart-mcp` gives Claude Code, Claude Desktop, Cursor and other MCP clients your candles, indicators, drawings, position outcomes, replay results and alerts, from the same local database as the app. No tool can trade. See [MCP server](docs/mcp.md).
+- **Look.** Monochrome candles (color appears only in numbers and indicator series), dark and light themes, English and Russian interface.
+- **Platforms.** macOS (Apple silicon and Intel), Windows and Linux.
+
+### An agent can trade a replay
+
+With `sandchart-mcp --replay-agent` an AI agent paper-trades a replay bar by bar, with no way to see a bar after the cut. It draws levels, trend lines and zones, leaves notes and switches indicators on, and the app shows its session live, read-only. A finished session can be reviewed from the start. See [Agent replay mode](docs/mcp.md#agent-replay-mode) and [Watching an agent](docs/replay.md#watching-an-agent).
+
+![Sandchart reviewing a saved agent session with the agent's levels, a note and indicators](docs/screenshot-agent.jpg)
+
+<sub>Reviewing a saved agent session: the agent's levels, its note for the bar and the indicators it switched on.</sub>
+
+## Install
+
+Download the file for your system from the [Releases](../../releases) page:
+
+| System | File |
+| --- | --- |
+| macOS, Apple silicon | `Sandchart_<version>_aarch64.dmg` |
+| macOS, Intel | `Sandchart_<version>_x64.dmg` |
+| Windows | `Sandchart_<version>_x64-setup.exe` |
+| Linux | `.AppImage` or `.deb` |
+
+The builds are not signed with an OS code-signing certificate yet, so the operating system will warn you the first time. Updates are signed with the project's own key (see [Updates](#updates)).
+
+Each version may migrate the local database (watchlist, cache, indicator settings, drawings, alerts). The data is kept, but an older version refuses to open a migrated database: 0.6 moved it to schema 7, which 0.5 cannot read; 0.7 keeps schema 7. Back up the file first if you may want to go back. `sandchart-mcp` never migrates a database an older app still uses; update the app first.
+
+### macOS
+
+1. Open the `.dmg` and drag Sandchart to Applications. Run it from there, not from the disk image or Downloads (see [Updates](#updates)).
+2. Try to open it once. macOS says it cannot verify the app.
+3. Open System Settings, Privacy & Security, scroll to the message about Sandchart and click Open Anyway.
+
+If you prefer a terminal, `xattr -dr com.apple.quarantine /Applications/Sandchart.app` removes the quarantine flag.
+
+### Windows
+
+Run `Sandchart_<version>_x64-setup.exe`. It installs for your user only and does not ask for administrator rights. If SmartScreen shows "Windows protected your PC", click More info, then Run anyway.
+
+### Linux
+
+For the AppImage: `chmod +x Sandchart_*.AppImage`, then run it. For the `.deb`: `sudo apt install ./Sandchart_*.deb`.
+
+<details>
+<summary>Coming from version 0.1</summary>
+
+Version 0.1 cannot update itself. Install the newest version by hand once; later versions update from inside the app. On Windows, uninstall 0.1 first (Settings → Apps → Sandchart), then run the setup. Your data is kept.
+
+</details>
+
+## Updates
+
+Sandchart can update itself. Ten seconds after it starts, and then once a day by the wall clock while it stays open, it asks GitHub for a small file (`latest.json`) that names the newest release. If there is a newer version, a banner appears in the status bar. Press **Update and restart**: the app downloads the update, checks its signature against the project's public key built into the app, installs it and restarts. An update with a bad signature is refused. **Later** hides the banner until the next start.
+
+To check by hand, or to turn the automatic check off, click the version in the status bar: **Check for updates** and **Check automatically**. With the automatic check off, Sandchart makes no update request until you press **Check for updates**.
+
+- **macOS:** run Sandchart from `/Applications`. A copy started from the disk image or straight from Downloads is run by macOS from a read-only path (App Translocation) and cannot replace itself. The banner then asks you to move the app to Applications first.
+- **Windows:** the installer runs in passive mode (a progress window, no questions) and needs no administrator rights.
+- **Linux:** the AppImage updates in the app. A `.deb` install does not: the banner shows the release page address, so install the new `.deb` yourself.
+- A failed check at start is silent and tried again later. A failed manual check or download shows the error and a Retry button.
+
+## Verify your download
+
+Every release has a `SHA256SUMS` file and a build provenance attestation made by GitHub Actions.
+
+Check the checksum (run in the folder with the downloads):
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS      # Linux
+shasum -a 256 --check --ignore-missing SHA256SUMS  # macOS
+```
+
+On Windows, compare `Get-FileHash .\Sandchart_<version>_x64-setup.exe` with the matching line in `SHA256SUMS`.
+
+Check that the file was built by this repository's workflow, with the [GitHub CLI](https://cli.github.com/):
+
+```sh
+gh attestation verify Sandchart_<version>_aarch64.dmg --repo kennnyz/sandchart
+```
+
+## Write your own indicators
+
+Indicators are WebAssembly modules. The [guide](docs/indicators.md) shows how to write one in Rust, or how to hand the job to your coding agent. You need the `sandchart-indicator` command: download the archive for your system (`sandchart-indicator-<target>.tar.gz`, or `.zip` on Windows) from the [Releases](../../releases) page and put the binary on your `PATH`, or build it from a clone:
+
+```sh
+rustup target add wasm32-wasip2
+git clone https://github.com/kennnyz/sandchart && cd sandchart
+cargo build --manifest-path indicators/Cargo.toml --target wasm32-wasip2 --release
+cargo install --path crates/indicator-cli
+```
 
 ## Architecture
 
@@ -74,6 +161,7 @@ flowchart LR
 | [`crates/engine`](crates/engine) | The brain: serves charts from cache first, fetches only what is missing, keeps live subscriptions, backfills gaps after reconnects, and tracks the connection state. |
 | [`crates/indicators`](crates/indicators) | The indicator host: runs WebAssembly indicators in a sandbox (no files, network, env or real clock) under memory and work limits, and checks what they declare and return. The six built-in indicators are compiled in. |
 | [`crates/indicator-cli`](crates/indicator-cli) | The `sandchart-indicator` command for authors: `new`, `build` and `test`, using the same host as the app. |
+| [`crates/mcp`](crates/mcp) | The `sandchart-mcp` server for AI agents: stdio only, on the same engine and SQLite file as the app, with the agent replay mode. A ready Claude Code subagent is in [`examples/claude-code`](examples/claude-code). |
 | [`indicators`](indicators) | The indicator SDK (`sandchart-indicator`, with the contract `sdk/wit/indicator.wit`), the built-in indicators, and test modules for the host. A separate Cargo workspace that builds for WebAssembly. |
 | [`app/src-tauri`](app/src-tauri) | The desktop shell: exposes the engine to the UI as typed commands and a live-event channel, with a strict content security policy and no file-system or shell access. |
 | [`app/ui`](app/ui) | The interface: Canvas chart, search, watchlist, status bar and states. It runs in a normal browser against a built-in mock too, which is how the end-to-end tests work. |
@@ -109,95 +197,6 @@ sequenceDiagram
 ```
 
 Nothing is reloaded wholesale: a chart you have opened before comes straight from the cache, and the exchange only sees requests for candles the cache does not have.
-
-## Roadmap
-
-| Version | Focus |
-| --- | --- |
-| 0.1 | Live Binance charts, local cache, own renderer, search, watchlist, themes, unsigned builds |
-| 0.2 | Indicators as sandboxed WebAssembly modules, with an SDK and a command to build and test them; one-button self-update |
-| 0.5 | Drawing tools (trend lines, levels, zones, Fibonacci, long and short positions, a ruler, a brush, notes on bars); replay across timeframes with paper trades, statistics in R and a shareable `.replay` file; price and line alerts; an MCP server for AI agents. The planned 0.3 and 0.4 ship together in 0.5 |
-| 0.6 | Agent replay mode: an AI agent trades a replay through `sandchart-mcp --replay-agent`, with anonymized prices and dates and no view of later bars; it draws levels, trend lines and zones, leaves notes and switches indicators on, and the app follows the session live with pause, step back, seek to a note and review from the start |
-| **0.7** (this release) | Replay orders: market and limit orders, adding to one position with an average entry, partial closes, one stop for the position; results in R (1R is the largest risk the position held) and in money from a paper balance with a fee. Files with orders are `.replay` version 4, which 0.6 cannot open |
-| 1.0 | Builds signed with OS code-signing certificates |
-
-The order can change; the design decisions are recorded in [ADR 0001](docs/adr/0001-wasm-indicators-and-tauri.md).
-
-## Install
-
-Download the file for your system from the [Releases](../../releases) page:
-
-| System | File |
-| --- | --- |
-| macOS, Apple silicon | `Sandchart_<version>_aarch64.dmg` |
-| macOS, Intel | `Sandchart_<version>_x64.dmg` |
-| Windows | `Sandchart_<version>_x64-setup.exe` |
-| Linux | `.AppImage` or `.deb` |
-
-The builds are not signed with an OS code-signing certificate yet, so the operating system will warn you the first time. Updates are signed with the project's own key (see [Updates](#updates)).
-
-Each version may migrate the local database (watchlist, cache, indicator settings, drawings, alerts). The data is kept, but an older version refuses to open a migrated database: 0.6 moved it to schema 7, which 0.5 cannot read; 0.7 keeps schema 7. Back up the file first if you may want to go back. `sandchart-mcp` never migrates a database an older app still uses; update the app first.
-
-Version 0.1 cannot update itself. Install 0.2 by hand once; later versions update from inside the app.
-
-### macOS
-
-1. Open the `.dmg` and drag Sandchart to Applications. Run it from there, not from the disk image or Downloads (see [Updates](#updates)).
-2. Try to open it once. macOS says it cannot verify the app.
-3. Open System Settings, Privacy & Security, scroll to the message about Sandchart and click Open Anyway.
-
-If you prefer a terminal, `xattr -dr com.apple.quarantine /Applications/Sandchart.app` removes the quarantine flag.
-
-### Windows
-
-Coming from 0.1? Uninstall it first (Settings → Apps → Sandchart), then run the setup. Your data is kept.
-
-Run `Sandchart_<version>_x64-setup.exe`. It installs for your user only and does not ask for administrator rights. If SmartScreen shows "Windows protected your PC", click More info, then Run anyway.
-
-### Linux
-
-For the AppImage: `chmod +x Sandchart_*.AppImage`, then run it. For the `.deb`: `sudo apt install ./Sandchart_*.deb`.
-
-## Updates
-
-Sandchart can update itself. Ten seconds after it starts, and then once a day by the wall clock while it stays open, it asks GitHub for a small file (`latest.json`) that names the newest release. If there is a newer version, a banner appears in the status bar. Press **Update and restart**: the app downloads the update, checks its signature against the project's public key built into the app, installs it and restarts. An update with a bad signature is refused. **Later** hides the banner until the next start.
-
-To check by hand, or to turn the automatic check off, click the version in the status bar: **Check for updates** and **Check automatically**. With the automatic check off, Sandchart makes no update request until you press **Check for updates**.
-
-- **macOS:** run Sandchart from `/Applications`. A copy started from the disk image or straight from Downloads is run by macOS from a read-only path (App Translocation) and cannot replace itself. The banner then asks you to move the app to Applications first.
-- **Windows:** the installer runs in passive mode (a progress window, no questions) and needs no administrator rights.
-- **Linux:** the AppImage updates in the app. A `.deb` install does not: the banner shows the release page address, so install the new `.deb` yourself.
-- A failed check at start is silent and tried again later. A failed manual check or download shows the error and a Retry button.
-
-## Write your own indicators
-
-Indicators are WebAssembly modules. The [guide](docs/indicators.md) shows how to write one in Rust, or how to hand the job to your coding agent. You need the `sandchart-indicator` command: download the archive for your system (`sandchart-indicator-<target>.tar.gz`, or `.zip` on Windows) from the [Releases](../../releases) page and put the binary on your `PATH`, or build it from a clone:
-
-```sh
-rustup target add wasm32-wasip2
-git clone https://github.com/kennnyz/sandchart && cd sandchart
-cargo build --manifest-path indicators/Cargo.toml --target wasm32-wasip2 --release
-cargo install --path crates/indicator-cli
-```
-
-## Verify your download
-
-Every release has a `SHA256SUMS` file and a build provenance attestation made by GitHub Actions.
-
-Check the checksum (run in the folder with the downloads):
-
-```sh
-sha256sum --check --ignore-missing SHA256SUMS      # Linux
-shasum -a 256 --check --ignore-missing SHA256SUMS  # macOS
-```
-
-On Windows, compare `Get-FileHash .\Sandchart_<version>_x64-setup.exe` with the matching line in `SHA256SUMS`.
-
-Check that the file was built by this repository's workflow, with the [GitHub CLI](https://cli.github.com/):
-
-```sh
-gh attestation verify Sandchart_<version>_aarch64.dmg --repo kennnyz/sandchart
-```
 
 ## Build from source
 
@@ -249,6 +248,20 @@ The MCP server (`sandchart-mcp`) adds no host either: it fetches candles from th
 The agent replay mode (`sandchart-mcp --replay-agent`) adds no outgoing host and no port either. The model is called by your own agent program, not by Sandchart; the app only reads the session from the local database.
 
 Your watchlist, drawings, alerts and cached candles stay in a local SQLite file in your user data folder.
+
+## Releases
+
+Sandchart is early and moves fast. The newest version is always on the [Releases](../../releases) page.
+
+| Version | What it added |
+| --- | --- |
+| 0.1 | Live Binance charts, local cache, own renderer, search, watchlist, themes |
+| 0.2 | Indicators as sandboxed WebAssembly modules, with an SDK and a command to build and test them; one-button self-update |
+| 0.5 | Drawing tools, replay across timeframes with paper trades and a shareable `.replay` file, price and line alerts, the MCP server for AI agents |
+| 0.6 | Agent replay mode: an AI agent trades a replay with anonymized prices and dates and no view of later bars, and the app follows the session live |
+| 0.7 | Replay orders: market and limit orders, adding to one position, partial closes, results in R and in money with a fee. Files with orders are `.replay` version 4, which 0.6 cannot open |
+
+Planned for 1.0: builds signed with OS code-signing certificates. The design decisions are recorded in [`docs/adr`](docs/adr).
 
 ## Third-party notices
 
