@@ -5,8 +5,9 @@ mod wire;
 mod ws;
 
 use std::{
+    collections::VecDeque,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -15,6 +16,7 @@ use std::{
 use async_trait::async_trait;
 use futures::stream::BoxStream;
 use sandchart_core::{Candle, Instrument, Timeframe};
+use tokio::time::{self, Instant};
 use url::Url;
 
 use crate::{DayChange, LiveCandle, Provider, ProviderError};
@@ -47,6 +49,11 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 const STALL_TIMEOUT: Duration = Duration::from_secs(10);
 const RECONNECT_INITIAL: Duration = Duration::from_secs(1);
 const RECONNECT_MAX: Duration = Duration::from_secs(30);
+/// Binance allows 300 connections per 5 minutes per IP ("WebSocket Streams", limits). All
+/// live streams of the provider together stay a third under it, on every host taken as one:
+/// an attempt that timed out or met a link that froze later may still have arrived.
+const CONNECT_BUDGET: usize = 200;
+const CONNECT_WINDOW: Duration = Duration::from_secs(300);
 
 pub struct Binance {
     rest: Hosts,
@@ -125,6 +132,8 @@ fn http_client(stall: Duration) -> reqwest::Client {
 pub(super) struct Hosts {
     urls: Arc<[Url]>,
     current: Arc<AtomicUsize>,
+    /// When the connection attempts of the last [`CONNECT_WINDOW`] began, oldest first.
+    connects: Arc<Mutex<VecDeque<Instant>>>,
 }
 
 impl Hosts {
@@ -133,6 +142,31 @@ impl Hosts {
         Hosts {
             urls: urls.into(),
             current: Arc::new(AtomicUsize::new(0)),
+            connects: Arc::default(),
+        }
+    }
+
+    /// Takes a place in the connection budget, waiting for one when the last
+    /// [`CONNECT_WINDOW`] already saw [`CONNECT_BUDGET`] attempts. Whatever the streams do,
+    /// no window of that length holds more attempts than the budget; while it is used up
+    /// the streams take turns as places come free.
+    pub(super) async fn connect_slot(&self) {
+        loop {
+            let free_at = {
+                let mut log = self.connects.lock().unwrap_or_else(PoisonError::into_inner);
+                let now = Instant::now();
+                while log.front().is_some_and(|t| now - *t >= CONNECT_WINDOW) {
+                    log.pop_front();
+                }
+                match log.front() {
+                    Some(oldest) if log.len() >= CONNECT_BUDGET => *oldest + CONNECT_WINDOW,
+                    _ => {
+                        log.push_back(now);
+                        return;
+                    }
+                }
+            };
+            time::sleep_until(free_at).await;
         }
     }
 
@@ -187,5 +221,65 @@ impl Provider for Binance {
 
     async fn day_changes(&self, insts: &[Instrument]) -> Result<Vec<DayChange>, ProviderError> {
         self.fetch_day_changes(insts).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hosts() -> Hosts {
+        Hosts::new(vec![Url::parse("ws://127.0.0.1:1").unwrap()])
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_connection_budget_is_free_until_it_is_used_up() {
+        let hosts = hosts();
+        let start = Instant::now();
+        for _ in 0..CONNECT_BUDGET {
+            hosts.connect_slot().await;
+        }
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        // The next attempt waits until the oldest one is a whole window old.
+        hosts.connect_slot().await;
+        assert_eq!(start.elapsed(), CONNECT_WINDOW);
+    }
+
+    /// Hypothesis 3 of the December review: 32 streams (the engine's `MAX_LIVE_STREAMS`)
+    /// that are dropped at once and reconnect as fast as their delays allow passed 300
+    /// connections in 5 minutes. With the shared budget no 5 minutes hold more than 200.
+    #[tokio::test(start_paused = true)]
+    async fn streams_that_reconnect_without_end_stay_inside_the_budget() {
+        let hosts = hosts();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let streams: Vec<_> = (0..32)
+            .map(|_| {
+                let (hosts, log) = (hosts.clone(), log.clone());
+                tokio::spawn(async move {
+                    loop {
+                        hosts.connect_slot().await;
+                        log.lock().unwrap().push(Instant::now());
+                        time::sleep(Duration::from_secs(1)).await;
+                    }
+                })
+            })
+            .collect();
+        time::sleep(CONNECT_WINDOW * 4).await;
+        streams.iter().for_each(|s| s.abort());
+
+        let mut at = log.lock().unwrap().clone();
+        at.sort();
+        assert!(
+            at.len() >= 4 * CONNECT_BUDGET,
+            "the budget is used: {}",
+            at.len()
+        );
+        for (i, first) in at.iter().enumerate() {
+            let within = at[i..]
+                .iter()
+                .take_while(|t| **t - *first < CONNECT_WINDOW)
+                .count();
+            assert!(within <= CONNECT_BUDGET, "{within} attempts in one window");
+        }
     }
 }
