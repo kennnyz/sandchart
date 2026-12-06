@@ -178,6 +178,7 @@ mod tests {
     use std::time::Duration;
 
     use super::Backoff;
+    use crate::binance::{RECONNECT_INITIAL, RECONNECT_MAX};
 
     #[test]
     fn backoff_doubles_caps_and_resets() {
@@ -187,5 +188,28 @@ mod tests {
         assert_eq!(seq, [s(1), s(2), s(4), s(8), s(16), s(30), s(30)]);
         b.reset();
         assert_eq!(b.advance(), s(1));
+    }
+
+    /// Known defect: every stream reconnects on the same schedule (no random spread, no
+    /// budget shared by the streams), so when the exchange takes connections and drops them
+    /// at once, the streams the engine allows together pass Binance's limit of 300
+    /// connections per 5 minutes per IP. Asserts today's count; a fix (a spread plus a shared
+    /// budget, or one combined stream) must bring the product under the limit.
+    #[test]
+    fn known_defect_reconnects_of_every_stream_can_pass_the_connection_limit() {
+        const LIMIT: usize = 300;
+        const WINDOW: Duration = Duration::from_secs(300);
+        // `sandchart_engine::MAX_LIVE_STREAMS`.
+        const STREAMS: usize = 32;
+        let mut b = Backoff::new(RECONNECT_INITIAL, RECONNECT_MAX);
+        let (mut at, mut attempts) = (Duration::ZERO, 0);
+        // An attempt that is dropped at once costs no time: only the delays pace it.
+        while at < WINDOW {
+            attempts += 1;
+            at += b.advance();
+        }
+        // At 0, 1, 3, 7 and 15 s, then every 30 s from 31 s to 271 s.
+        assert_eq!(attempts, 14);
+        assert!(STREAMS * attempts > LIMIT, "448 attempts against 300");
     }
 }
