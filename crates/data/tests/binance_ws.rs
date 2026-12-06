@@ -183,10 +183,13 @@ async fn drop_closes_socket() {
         .unwrap();
 }
 
+/// Issue 18: a link that died without a close (a VPN that went away) must be noticed in a
+/// few seconds, not after a minute of waiting for the server's next ping.
 #[tokio::test]
-async fn silent_connection_is_dropped_and_reconnected() {
+async fn a_dead_link_is_dropped_when_a_ping_gets_no_answer() {
     use futures::SinkExt;
-    // Connection 0 sends one kline and then goes silent without closing.
+    // Connection 0 sends one kline and then neither reads nor writes, like a peer behind a
+    // link that is gone: the client's ping is never answered.
     let server = serve(|n, mut ws| async move {
         ws.send(Message::text(kline(
             60_000 * (n as i64 + 1),
@@ -195,6 +198,40 @@ async fn silent_connection_is_dropped_and_reconnected() {
         )))
         .await
         .unwrap();
+        if n == 0 {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        }
+        ws
+    })
+    .await;
+    let idle = Duration::from_millis(100);
+    let p = provider(server.url.clone()).with_idle_timeout(idle);
+    let mut s = p.live(&instrument(), Timeframe::M1);
+
+    assert_eq!(next(&mut s).await.unwrap().candle.open_time, 60_000);
+    let silent = std::time::Instant::now();
+    assert!(matches!(next(&mut s).await, Err(ProviderError::Network(_))));
+    // One idle time until the ping, one more for its answer.
+    assert!(silent.elapsed() >= idle * 2, "{:?}", silent.elapsed());
+    assert!(silent.elapsed() < idle * 10, "{:?}", silent.elapsed());
+    assert_eq!(next(&mut s).await.unwrap().candle.open_time, 120_000);
+}
+
+/// A pair without trades sends nothing between the server's pings: the client's own ping
+/// shows the link is alive, and the connection stays.
+#[tokio::test]
+async fn a_quiet_stream_that_answers_the_ping_stays_connected() {
+    use futures::SinkExt;
+    let mut server = serve(|_, mut ws| async move {
+        ws.send(Message::text(kline(60_000, "101.00", false)))
+            .await
+            .unwrap();
+        // Quiet for six idle times, answering pings (tungstenite does on a read).
+        let quiet = tokio::time::Instant::now() + Duration::from_millis(600);
+        while let Ok(Some(Ok(_))) = tokio::time::timeout_at(quiet, ws.next()).await {}
+        ws.send(Message::text(kline(120_000, "101.00", false)))
+            .await
+            .unwrap();
         ws
     })
     .await;
@@ -202,8 +239,12 @@ async fn silent_connection_is_dropped_and_reconnected() {
     let mut s = p.live(&instrument(), Timeframe::M1);
 
     assert_eq!(next(&mut s).await.unwrap().candle.open_time, 60_000);
-    assert!(matches!(next(&mut s).await, Err(ProviderError::Network(_))));
     assert_eq!(next(&mut s).await.unwrap().candle.open_time, 120_000);
+    server.paths.recv().await.unwrap();
+    assert!(
+        server.paths.try_recv().is_err(),
+        "one connection served both"
+    );
 }
 
 #[tokio::test]

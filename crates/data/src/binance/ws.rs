@@ -4,13 +4,21 @@
 //! failed connect) yields exactly one `Err(ProviderError::Network)`, so the
 //! engine knows candles may be missing and backfills. The stream owns the
 //! socket directly (no spawned task), so dropping it closes the connection.
+//!
+//! A link can die without a close (a VPN that went away): the stream pings a
+//! silent connection and drops it when nothing answers, and while the exchange
+//! cannot be reached at all it retries every few seconds, so the chart is live
+//! again soon after the network is.
 
 use std::time::Duration;
 
-use futures::{StreamExt, stream, stream::BoxStream};
+use futures::{SinkExt, StreamExt, stream, stream::BoxStream};
 use sandchart_core::{Instrument, Timeframe};
 use tokio::{net::TcpStream, time};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{Error as WsError, Message},
+};
 use url::Url;
 
 use crate::{LiveCandle, ProviderError};
@@ -18,8 +26,14 @@ use crate::{LiveCandle, ProviderError};
 use super::{Binance, Hosts, wire::WsEvent};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// Binance pings about every 20 s; silence for 3x that means a dead link.
-pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Silence for this long gets a ping, and silence for as long again means a dead link.
+/// Binance answers a ping at once, sends a kline about every 2 s while the pair trades and
+/// pings every 20 s itself, so only a pair without trades is ever asked.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Longest wait before the next attempt while the exchange cannot be reached at all (no
+/// route, no answer, a broken handshake). Such attempts never arrive, so they cost nothing
+/// of its connection limit, and a short wait finds the network soon after it is back.
+const UNREACHABLE_MAX: Duration = Duration::from_secs(5);
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -62,6 +76,8 @@ struct State {
     backoff: Backoff,
     idle: Duration,
     socket: Option<Socket>,
+    /// The connection was silent for `idle` and has been pinged.
+    pinged: bool,
     /// Wait this long before the next connect attempt.
     delay: Option<Duration>,
 }
@@ -72,11 +88,22 @@ impl State {
     /// server is routine and keeps the host.
     fn dropped(&mut self, err: impl std::fmt::Display, next_host: bool) -> ProviderError {
         self.socket = None;
+        self.pinged = false;
         self.delay = Some(self.backoff.advance());
         if next_host && self.urls.len() > 1 {
             self.host = (self.host + 1) % self.urls.len();
         }
         ProviderError::Network(format!("live stream dropped: {err}"))
+    }
+
+    /// A connect attempt failed. Unless the exchange answered it (`reached`), the next
+    /// one comes after [`UNREACHABLE_MAX`] at the latest.
+    fn connect_failed(&mut self, err: impl std::fmt::Display, reached: bool) -> ProviderError {
+        let err = self.dropped(err, true);
+        if !reached {
+            self.delay = self.delay.map(|d| d.min(UNREACHABLE_MAX));
+        }
+        err
     }
 }
 
@@ -109,6 +136,7 @@ impl Binance {
             backoff: self.backoff,
             idle: self.idle,
             socket: None,
+            pinged: false,
             delay: None,
         };
         stream::unfold(state, next_item).boxed()
@@ -126,19 +154,39 @@ async fn next_item(mut st: State) -> Option<(Result<LiveCandle, ProviderError>, 
             match connected {
                 Ok(Ok((socket, _))) => st.socket = Some(socket),
                 Ok(Err(e)) => {
-                    let err = st.dropped(e, true);
+                    // Only an HTTP answer to the handshake comes from the exchange itself.
+                    let reached = matches!(e, WsError::Http(_));
+                    let err = st.connect_failed(e, reached);
                     return Some((Err(err), st));
                 }
                 Err(_) => {
-                    let err = st.dropped("connect timed out", true);
+                    let err = st.connect_failed("connect timed out", false);
                     return Some((Err(err), st));
                 }
             }
             continue;
         };
-        // Any frame (kline, ping, other text) counts as activity.
+        // Any frame (kline, ping, pong, other text) counts as activity.
         let read = match time::timeout(st.idle, socket.next()).await {
-            Ok(read) => read,
+            Ok(read) => {
+                st.pinged = false;
+                read
+            }
+            Err(_) if !st.pinged => {
+                // Silent: ask. The answer (any frame) must come within another `idle`.
+                st.pinged = true;
+                match time::timeout(st.idle, socket.send(Message::Ping(Default::default()))).await {
+                    Ok(Ok(())) => continue,
+                    Ok(Err(e)) => {
+                        let err = st.dropped(e, true);
+                        return Some((Err(err), st));
+                    }
+                    Err(_) => {
+                        let err = st.dropped("idle timeout", true);
+                        return Some((Err(err), st));
+                    }
+                }
+            }
             Err(_) => {
                 let err = st.dropped("idle timeout", true);
                 return Some((Err(err), st));
@@ -177,8 +225,10 @@ async fn next_item(mut st: State) -> Option<(Result<LiveCandle, ProviderError>, 
 mod tests {
     use std::time::Duration;
 
-    use super::Backoff;
-    use crate::binance::{RECONNECT_INITIAL, RECONNECT_MAX};
+    use sandchart_core::{Instrument, InstrumentId};
+
+    use super::{Backoff, IDLE_TIMEOUT, State};
+    use crate::binance::{Hosts, RECONNECT_INITIAL, RECONNECT_MAX};
 
     #[test]
     fn backoff_doubles_caps_and_resets() {
@@ -188,6 +238,45 @@ mod tests {
         assert_eq!(seq, [s(1), s(2), s(4), s(8), s(16), s(30), s(30)]);
         b.reset();
         assert_eq!(b.advance(), s(1));
+    }
+
+    /// Issue 18: with the network gone the next attempt is never far away, however long
+    /// it has been gone; an exchange that answers and refuses keeps the long delays.
+    #[test]
+    fn an_unreachable_exchange_is_retried_every_few_seconds() {
+        let s = Duration::from_secs;
+        let url = url::Url::parse("ws://127.0.0.1:1").unwrap();
+        let mut st = State {
+            urls: vec![url.clone()],
+            host: 0,
+            hosts: Hosts::new(vec![url]),
+            inst: Instrument {
+                id: InstrumentId {
+                    source: "binance".into(),
+                    symbol: "BTCUSDT".into(),
+                },
+                base: "BTC".into(),
+                quote: "USDT".into(),
+                price_scale: 2,
+                qty_scale: 5,
+            },
+            backoff: Backoff::new(RECONNECT_INITIAL, RECONNECT_MAX),
+            idle: IDLE_TIMEOUT,
+            socket: None,
+            pinged: false,
+            delay: None,
+        };
+        let mut delays = |reached: bool, n: usize| -> Vec<Duration> {
+            (0..n)
+                .map(|_| {
+                    st.connect_failed("down", reached);
+                    st.delay.take().unwrap()
+                })
+                .collect()
+        };
+        assert_eq!(delays(false, 6), [s(1), s(2), s(4), s(5), s(5), s(5)]);
+        // The exchange answers again, with a refusal: the delays are the long ones.
+        assert_eq!(delays(true, 2), [s(30), s(30)]);
     }
 
     /// Known defect: every stream reconnects on the same schedule (no random spread, no

@@ -88,8 +88,8 @@ impl Binance {
         self
     }
 
-    /// Override how long the live stream may stay silent before it is
-    /// treated as dropped (default 60 s).
+    /// Override how long the live stream may stay silent before it is pinged; as long
+    /// again without an answer and it is treated as dropped (default 5 s).
     pub fn with_idle_timeout(mut self, idle: Duration) -> Binance {
         self.idle = idle;
         self
