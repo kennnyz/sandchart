@@ -106,10 +106,14 @@ impl Binance {
     }
 }
 
+/// A kept connection that sat unused for half the stall timeout is not used again: its
+/// link may have died meanwhile (a VPN that went away), and a request on it would wait out
+/// the whole stall timeout. Requests in a row, as when paging, still share one connection.
 fn http_client(stall: Duration) -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(TIMEOUT)
         .read_timeout(stall)
+        .pool_idle_timeout(stall / 2)
         .user_agent(concat!("sandchart/", env!("CARGO_PKG_VERSION")))
         .build()
         .expect("HTTP client with static configuration must build")
