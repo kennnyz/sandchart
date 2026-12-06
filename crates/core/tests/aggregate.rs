@@ -229,3 +229,32 @@ fn which_timeframes_build_from_which() {
         assert!(!tf.builds_from(base), "{} from {}", tf.code(), base.code());
     }
 }
+
+/// Known defect: a first bucket that misses its first base candles is stamped with the
+/// bucket's start like a whole one, so a replay whose context starts inside a higher
+/// timeframe's bucket shows a bar with the wrong open, range and volume as a full bar
+/// (only the last bucket is reported as partial). Asserts today's result; a fix that drops
+/// or marks the incomplete first bucket changes the first expected candle.
+#[test]
+fn known_defect_an_incomplete_first_bucket_is_stamped_as_a_whole_bar() {
+    const M15: i64 = 900_000;
+    const H: i64 = 3_600_000;
+    // The hour 10:00 lacks its first two 15m candles; the hour 11:00 is whole.
+    let base = candles(&[
+        [10 * H + 2 * M15, 130, 140, 120, 125, 3],
+        [10 * H + 3 * M15, 125, 150, 110, 145, 4],
+        [11 * H, 145, 160, 140, 150, 1],
+        [11 * H + M15, 150, 155, 145, 152, 1],
+        [11 * H + 2 * M15, 152, 158, 150, 155, 1],
+        [11 * H + 3 * M15, 155, 170, 150, 165, 1],
+    ]);
+    let got = aggregate(&base, Timeframe::M15, Timeframe::H1).unwrap();
+    assert_eq!(
+        got,
+        candles(&[
+            // Opens "at 10:00" with the 10:30 open and half the hour's volume.
+            [10 * H, 130, 150, 110, 145, 7],
+            [11 * H, 145, 170, 140, 165, 4],
+        ])
+    );
+}
