@@ -20,7 +20,7 @@ const NOW: i64 = NOW_OPEN + 1_000;
 type LiveItem = Result<LiveCandle, ProviderError>;
 
 struct FakeProvider {
-    instruments: Vec<Instrument>,
+    instruments: Mutex<Vec<Instrument>>,
     pages: Mutex<VecDeque<Result<Vec<Candle>, ProviderError>>>,
     history_calls: Mutex<Vec<(Option<i64>, u16)>>,
     quote_calls: Mutex<Vec<usize>>,
@@ -43,7 +43,7 @@ impl FakeProvider {
             |i| live_tx[&i.id.symbol].clone(),
         );
         let p = FakeProvider {
-            instruments,
+            instruments: Mutex::new(instruments),
             pages: Mutex::default(),
             history_calls: Mutex::default(),
             quote_calls: Mutex::default(),
@@ -55,6 +55,11 @@ impl FakeProvider {
 
     fn sender(&self, symbol: &str) -> mpsc::UnboundedSender<LiveItem> {
         self.live_tx[symbol].clone()
+    }
+
+    /// What the exchange lists from now on.
+    fn set_instruments(&self, instruments: Vec<Instrument>) {
+        *self.instruments.lock().unwrap() = instruments;
     }
 
     fn push_page(&self, page: Result<Vec<Candle>, ProviderError>) {
@@ -73,7 +78,7 @@ impl Provider for FakeProvider {
     }
 
     async fn instruments(&self) -> Result<Vec<Instrument>, ProviderError> {
-        Ok(self.instruments.clone())
+        Ok(self.instruments.lock().unwrap().clone())
     }
 
     async fn history(
@@ -825,6 +830,94 @@ async fn failed_catch_up_stores_nothing_and_warns() {
         .candles_before(&id("BTCUSDT"), Timeframe::H1, None, 100_000)
         .unwrap();
     assert_eq!(stored.len(), 2, "a partial walk must not leave a hole");
+}
+
+/// Known defect: a page shorter than `PAGE` that does not reach the cache is taken for the
+/// start of history and stored, which leaves a hole between it and the cached candles; the
+/// cache then counts as complete and the hole is never asked for again. Binance cannot
+/// trigger it today (its page limit equals `PAGE`, so a short page really is the start of
+/// history); a provider with smaller pages would. Asserts today's result; a fix stores
+/// nothing here and returns a warning.
+#[tokio::test]
+async fn known_defect_a_short_catch_up_page_leaves_a_hole_in_the_cache() {
+    let f = fixture(&["BTCUSDT"]).await;
+    f.provider.push_page(Ok(vec![candle(2501), candle(2500)]));
+    f.engine
+        .load_chart(&id("BTCUSDT"), Timeframe::H1, None)
+        .await
+        .unwrap();
+    f.provider
+        .push_page(Ok(vec![candle(2), candle(1), candle(0)]));
+
+    let page = f
+        .engine
+        .load_chart(&id("BTCUSDT"), Timeframe::H1, None)
+        .await
+        .unwrap();
+    assert!(page.warning.is_none(), "the hole is not reported");
+    let hole = vec![candle(2501), candle(2500), candle(2), candle(1), candle(0)];
+    assert_eq!(page.candles, hole);
+
+    // The next load joins the newest cached candle and never looks at the hole.
+    f.provider.push_page(Ok(vec![candle(0)]));
+    let page = f
+        .engine
+        .load_chart(&id("BTCUSDT"), Timeframe::H1, None)
+        .await
+        .unwrap();
+    assert!(page.warning.is_none());
+    assert_eq!(page.candles, hole);
+    let stored = f
+        .store()
+        .candles_before(&id("BTCUSDT"), Timeframe::H1, None, 100_000)
+        .unwrap();
+    assert_eq!(stored, hole);
+}
+
+/// Known defect: when the exchange changes a pair's price step, the instrument's
+/// `price_scale` is overwritten while the cached candles stay in the old ticks, and the next
+/// page in new ticks joins them: one series at two scales. Asserts today's result; a fix
+/// drops (or rescales) the pair's cached candles when its scale changes.
+#[tokio::test]
+async fn known_defect_cached_candles_keep_the_old_ticks_when_the_price_step_changes() {
+    let f = fixture(&["BTCUSDT"]).await;
+    f.provider.push_page(Ok(vec![candle(2), candle(1)]));
+    f.engine
+        .load_chart(&id("BTCUSDT"), Timeframe::H1, None)
+        .await
+        .unwrap();
+
+    // Two decimals become three: the same price is ten times as many ticks.
+    let finer = Instrument {
+        price_scale: 3,
+        ..inst("BTCUSDT")
+    };
+    f.provider.set_instruments(vec![finer]);
+    f.engine.sync_instruments("fake").await.unwrap();
+    let in_new_ticks = |c: Candle| Candle {
+        open: c.open * 10,
+        high: c.high * 10,
+        low: c.low * 10,
+        close: c.close * 10,
+        ..c
+    };
+    f.provider
+        .push_page(Ok(vec![in_new_ticks(candle(1)), in_new_ticks(candle(0))]));
+
+    let page = f
+        .engine
+        .load_chart(&id("BTCUSDT"), Timeframe::H1, None)
+        .await
+        .unwrap();
+    assert_eq!(page.instrument.price_scale, 3);
+    assert_eq!(
+        page.candles,
+        vec![
+            candle(2), // still at two decimals: a tenth of its price at the new scale
+            in_new_ticks(candle(1)),
+            in_new_ticks(candle(0)),
+        ]
+    );
 }
 
 #[tokio::test]
