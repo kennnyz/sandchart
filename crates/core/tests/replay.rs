@@ -1141,3 +1141,53 @@ fn money_outside_the_safe_range_is_refused() {
         format!("the P&L of trade 1 ({loss}) is outside ±(2^53 - 1)")
     );
 }
+
+/// Known defect: Binance lays 3d candles on a grid of the pair's own (counted from its first
+/// daily candle), not on the epoch grid `Timeframe::bucket_start` assumes. These are the open
+/// times of three BTCUSDT 3d candles as `api/v3/klines` returned them on 2026-12-06: day
+/// numbers 20785, 20788 and 20791, all 1 modulo 3. A file the app itself writes from such a
+/// session cannot be read back. Asserts today's result; after a fix the file must open.
+#[test]
+fn known_defect_a_3d_file_of_a_pair_off_the_epoch_grid_cannot_be_read_back() {
+    const BTCUSDT_3D: [i64; 3] = [1_795_824_000_000, 1_796_083_200_000, 1_796_342_400_000];
+    const D3_MS: i64 = 3 * 24 * 3_600_000;
+    assert!(BTCUSDT_3D.iter().all(|t| t % D3_MS != 0));
+    let candles: Vec<Candle> = BTCUSDT_3D
+        .iter()
+        .map(|&open_time| Candle {
+            open_time,
+            open: 100,
+            high: 110,
+            low: 90,
+            close: 105,
+            volume: 1,
+        })
+        .collect();
+    let file = ReplayFile {
+        instrument: Instrument {
+            id: InstrumentId {
+                source: "binance".into(),
+                symbol: "BTCUSDT".into(),
+            },
+            base: "BTC".into(),
+            quote: "USDT".into(),
+            price_scale: 2,
+            qty_scale: 5,
+        },
+        base: Timeframe::D3,
+        start: BTCUSDT_3D[1],
+        cut: BTCUSDT_3D[2],
+        candles,
+        commands: Vec::new(),
+        caught_up_at: None,
+        marks: Vec::new(),
+        account: legacy_account(2),
+    };
+    // The session itself simulates: stepping uses close times, not the grid.
+    file.simulate().unwrap();
+    let err = ReplayFile::from_json(file.to_json().as_bytes()).unwrap_err();
+    assert_eq!(
+        err,
+        "candle 0: open time 1795824000000 is not on the 3d grid"
+    );
+}
