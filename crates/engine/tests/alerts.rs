@@ -29,6 +29,8 @@ type Opened = Vec<(Timeframe, mpsc::UnboundedSender<LiveItem>)>;
 struct FakeProvider {
     instruments: Mutex<Vec<Instrument>>,
     opened: Mutex<HashMap<String, Opened>>,
+    /// The timeframes of the streams opened as background ones, in order.
+    background: Mutex<Vec<Timeframe>>,
 }
 
 #[async_trait]
@@ -61,6 +63,11 @@ impl Provider for FakeProvider {
             .push((tf, tx));
         futures::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|i| (i, rx)) })
             .boxed()
+    }
+
+    fn live_background(&self, inst: &Instrument, tf: Timeframe) -> BoxStream<'static, LiveItem> {
+        self.background.lock().unwrap().push(tf);
+        self.live(inst, tf)
     }
 }
 
@@ -355,6 +362,8 @@ async fn the_charts_stream_is_shared_and_the_own_one_comes_back_when_it_ends() {
         f.provider.open("BTCUSDT") == [Timeframe::H1]
     })
     .await;
+    // Only the engine's own stream is a background one: the chart's streams connect first.
+    assert_eq!(*f.provider.background.lock().unwrap(), [Timeframe::M1]);
 
     let p = &f.provider;
     p.send("BTCUSDT", Timeframe::H1, bar(0, 10_010, 10_100, 10_050));

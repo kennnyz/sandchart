@@ -81,6 +81,8 @@ struct State {
     pinged: bool,
     /// Wait this long before the next connect attempt.
     delay: Option<Duration>,
+    /// Nobody looks at this stream: its attempts leave the reserve of the budget free.
+    background: bool,
 }
 
 impl State {
@@ -113,6 +115,7 @@ impl Binance {
         &self,
         inst: &Instrument,
         tf: Timeframe,
+        background: bool,
     ) -> BoxStream<'static, Result<LiveCandle, ProviderError>> {
         let path = format!(
             "ws/{}@kline_{}",
@@ -139,6 +142,7 @@ impl Binance {
             socket: None,
             pinged: false,
             delay: None,
+            background,
         };
         stream::unfold(state, next_item).boxed()
     }
@@ -150,7 +154,7 @@ async fn next_item(mut st: State) -> Option<(Result<LiveCandle, ProviderError>, 
             if let Some(delay) = st.delay.take() {
                 time::sleep(delay).await;
             }
-            st.hosts.connect_slot().await;
+            st.hosts.connect_slot(st.background).await;
             let connected =
                 time::timeout(CONNECT_TIMEOUT, connect_async(st.urls[st.host].as_str())).await;
             match connected {
@@ -267,6 +271,7 @@ mod tests {
             socket: None,
             pinged: false,
             delay: None,
+            background: false,
         };
         let mut delays = |reached: bool, n: usize| -> Vec<Duration> {
             (0..n)
