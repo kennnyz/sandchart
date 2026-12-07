@@ -475,6 +475,12 @@ impl Engine {
         Ok(out)
     }
 
+    /// [`Engine::search`] with the pairs of the modules that are off too: for a caller
+    /// that names a pair, whose cached candles still answer.
+    pub fn search_all(&self, query: &str, limit: usize) -> Result<Vec<Instrument>, EngineError> {
+        Ok(lock(&self.shared.store).search_instruments(query, limit, &[])?)
+    }
+
     /// Watch channel with the current connection state (status bar, top-bar dot).
     pub fn connection(&self) -> watch::Receiver<ConnectionState> {
         self.shared.connection.subscribe()

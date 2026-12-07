@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use rmcp::ServiceExt;
-use sandchart_data::Binance;
+use sandchart_data::modules;
 use sandchart_engine::Engine;
 use sandchart_mcp::{Preset, ReplayAgent, Sandchart};
 
@@ -151,13 +151,17 @@ fn preset(
 async fn run(dirs: Dirs) -> Result<(), String> {
     std::fs::create_dir_all(&dirs.data)
         .map_err(|e| format!("cannot create {}: {e}", dirs.data.display()))?;
-    let engine = Engine::open_secondary(
+    let engine = Engine::open_modules_secondary(
         &dirs.data,
         dirs.cache.as_deref(),
-        vec![Arc::new(Binance::default_hosts())],
+        modules::REGISTRY,
+        Arc::new(modules::providers),
     )
     .map_err(|e| format!("cannot open {}: {e}", dirs.data.display()))?;
     let engine = Arc::new(engine);
+    // The app switches the modules; this process follows within two seconds.
+    let follower = engine.clone();
+    tokio::spawn(async move { follower.run_modules().await });
     let started = |e| format!("the MCP session did not start: {e}");
     let failed = |e| format!("the MCP session failed: {e}");
     if dirs.replay_agent {

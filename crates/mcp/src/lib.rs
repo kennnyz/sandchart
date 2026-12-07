@@ -328,7 +328,8 @@ impl Sandchart {
         let find = || {
             let (source, symbol) = (source.to_owned(), symbol.to_owned());
             blocking(&self.engine, move |e| {
-                Ok(e.search(&symbol, MAX_SEARCH as usize)?
+                // A pair of a module that is off still resolves: its cache answers.
+                Ok(e.search_all(&symbol, MAX_SEARCH as usize)?
                     .into_iter()
                     .find(|i| i.id.source == source && i.id.symbol.eq_ignore_ascii_case(&symbol)))
             })
@@ -393,6 +394,9 @@ impl Sandchart {
             if let Some(w) = page.warning {
                 warning.get_or_insert(w.to_string());
             }
+            if let Some(module) = page.module_off {
+                warning.get_or_insert(EngineError::ModuleOff { module }.to_string());
+            }
             instrument.get_or_insert(page.instrument);
             at_history_start = page.at_history_start;
             let oldest = page.candles.first().map(|c| c.open_time);
@@ -428,7 +432,14 @@ impl Sandchart {
         if p.query.len() > MAX_NAME_BYTES {
             return Err(format!("query must be at most {MAX_NAME_BYTES} bytes"));
         }
-        let failed = self.sync_instruments().await;
+        // The pairs of a module that is off are not offered; the answer says why.
+        let failed = match self.engine.module_off(BINANCE) {
+            Some(module) => Some(format!(
+                "cannot refresh the instrument list: {}",
+                EngineError::ModuleOff { module }
+            )),
+            None => self.sync_instruments().await,
+        };
         let query = p.query;
         let found = blocking(&self.engine, move |e| e.search(&query, limit)).await?;
         if found.is_empty()

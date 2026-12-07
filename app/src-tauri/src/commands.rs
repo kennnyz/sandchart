@@ -22,9 +22,9 @@ use tauri_plugin_notification::NotificationExt;
 use sandchart_indicators::MAX_MODULE_BYTES;
 
 use crate::dto::{
-    AgentSessionDto, AlertDto, AlertInputDto, CandlesDto, DayChangeDto, DrawingDto,
+    AgentSessionDto, AlertDto, AlertInputDto, CandlesDto, DataInfoDto, DayChangeDto, DrawingDto,
     DrawingInputDto, FollowStatusDto, IndicatorInfoDto, IndicatorListDto, InspectionDto,
-    InstanceDto, InstanceResultDto, InstrumentDto, InstrumentIdDto, LiveDto, MarksDto,
+    InstanceDto, InstanceResultDto, InstrumentDto, InstrumentIdDto, LiveDto, MarksDto, ModuleDto,
     PositionInputDto, PositionOutcomeDto, ProblemDto, ReplayStateDto, SettingsDto, connection_name,
     to_agent_session_dtos, to_candles_dto, to_day_change_dto, to_live_dto, to_marks_dto,
     to_replay_state_dto,
@@ -99,6 +99,8 @@ pub struct AppState {
     pub russian: Arc<AtomicBool>,
     /// The notification permission was asked for in this run.
     asked_permission: AtomicBool,
+    /// The folder the engine was opened on.
+    data_dir: PathBuf,
 }
 
 impl AppState {
@@ -106,6 +108,7 @@ impl AppState {
         engine: Arc<Engine>,
         instruments_ready: Arc<AtomicBool>,
         russian: Arc<AtomicBool>,
+        data_dir: PathBuf,
     ) -> Self {
         Self {
             engine,
@@ -113,6 +116,7 @@ impl AppState {
             instruments_ready,
             russian,
             asked_permission: AtomicBool::new(false),
+            data_dir,
         }
     }
 }
@@ -651,6 +655,44 @@ pub async fn import_legacy_settings(
     old: HashMap<String, String>,
 ) -> CmdResult<SettingsDto> {
     Ok(state.engine.import_legacy_settings(old).await?.into())
+}
+
+/// Every module with its hosts, whether it is on and how many candles it has cached.
+#[tauri::command]
+pub async fn get_modules(state: State<'_, AppState>) -> CmdResult<Vec<ModuleDto>> {
+    let modules = state.engine.modules().await?;
+    Ok(modules.into_iter().map(Into::into).collect())
+}
+
+/// Turns a module on or off at once; the `modules-changed` event follows.
+#[tauri::command]
+pub async fn set_module_enabled(
+    state: State<'_, AppState>,
+    id: String,
+    enabled: bool,
+) -> CmdResult<()> {
+    Ok(state.engine.set_module_enabled(&id, enabled).await?)
+}
+
+/// Deletes the cached candles of a module that is off; returns how many went.
+#[tauri::command]
+pub async fn clear_module_data(state: State<'_, AppState>, id: String) -> CmdResult<u64> {
+    Ok(state.engine.clear_module_data(&id).await?)
+}
+
+/// Where the data is and how large the database file is.
+#[tauri::command]
+pub async fn get_data_info(state: State<'_, AppState>) -> CmdResult<DataInfoDto> {
+    let dir = state.data_dir.clone();
+    spawn_blocking(move || {
+        let size = |name: &str| std::fs::metadata(dir.join(name)).map_or(0, |m| m.len());
+        DataInfoDto {
+            db_bytes: size("sandchart.db") + size("sandchart.db-wal"),
+            data_dir: dir.to_string_lossy().into_owned(),
+        }
+    })
+    .await
+    .map_err(ProblemDto::other)
 }
 
 /// The UI's language, for the text of OS notifications (`en` unless `ru`).

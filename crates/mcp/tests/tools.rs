@@ -7,11 +7,12 @@ use std::time::{Duration, Instant};
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::{RoleClient, RunningService, ServiceError};
 use rmcp::{ServiceExt, model::Tool};
+use sandchart_core::module::{Host, ModuleDef, Role, Scheme, Switch};
 use sandchart_core::position::Side;
 use sandchart_core::replay::{Command, ReplayFile};
 use sandchart_core::{Candle, Drawing, DrawingBody, Instrument, InstrumentId, Style, Timeframe};
-use sandchart_data::Binance;
-use sandchart_engine::Engine;
+use sandchart_data::{Binance, HostGate, Provider};
+use sandchart_engine::{Engine, ProviderBuilder};
 use sandchart_mcp::Sandchart;
 use serde_json::{Value, json};
 use url::Url;
@@ -73,6 +74,34 @@ struct Harness {
     client: RunningService<RoleClient, ()>,
     mock: MockServer,
     dir: tempfile::TempDir,
+    /// The server's engine.
+    engine: Arc<Engine>,
+}
+
+/// A registry of the one module `binance`, whose host is `mock`, and its provider builder.
+fn modules(mock: &MockServer) -> (&'static [&'static ModuleDef], ProviderBuilder) {
+    let rest = Url::parse(&mock.uri()).unwrap();
+    let hosts: &'static [Host] = Box::leak(Box::new([Host {
+        scheme: Scheme::Http,
+        name: "127.0.0.1",
+        port: rest.port().unwrap(),
+        role: Role::Primary,
+        purpose: "market_data",
+    }]));
+    let def: &'static ModuleDef = Box::leak(Box::new(ModuleDef {
+        id: "binance",
+        rev: 1,
+        switch: Switch::DefaultOn,
+        hosts,
+        sources: &["binance"],
+    }));
+    let registry: &'static [&'static ModuleDef] = Box::leak(Box::new([def]));
+    let build: ProviderBuilder = Arc::new(move |_id: &str, gate: &Arc<HostGate>| {
+        let ws = Url::parse("ws://127.0.0.1:1").unwrap();
+        let provider = Binance::with_gate(vec![rest.clone()], vec![ws], Arc::clone(gate));
+        vec![Arc::new(provider) as Arc<dyn Provider>]
+    });
+    (registry, build)
 }
 
 fn binance(mock: &MockServer) -> Binance {
@@ -107,14 +136,24 @@ async fn harness_with(info: ResponseTemplate) -> Harness {
 async fn serve(mock: MockServer) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let engine = Engine::open_secondary(dir.path(), None, vec![Arc::new(binance(&mock))]).unwrap();
+    serve_engine(mock, dir, engine).await
+}
+
+async fn serve_engine(mock: MockServer, dir: tempfile::TempDir, engine: Engine) -> Harness {
+    let engine = Arc::new(engine);
     let (server_io, client_io) = tokio::io::duplex(1 << 20);
-    let server = Sandchart::new(Arc::new(engine));
+    let server = Sandchart::new(engine.clone());
     tokio::spawn(async move {
         let running = server.serve(server_io).await.unwrap();
         let _ = running.waiting().await;
     });
     let client = ().serve(client_io).await.unwrap();
-    Harness { client, mock, dir }
+    Harness {
+        client,
+        mock,
+        dir,
+        engine,
+    }
 }
 
 impl Harness {
@@ -825,6 +864,58 @@ async fn at_most_100_alerts_are_active() {
         )
         .await;
     assert_contains(&e, "at most 100 alerts can be active at once");
+}
+
+#[tokio::test]
+async fn a_module_the_app_turned_off_answers_from_the_cache_and_says_so() {
+    let first = harness().await;
+    let (registry, build) = modules(&first.mock);
+    let dir = tempfile::tempdir().unwrap();
+    let app = Engine::open_modules(dir.path(), None, registry, build.clone()).unwrap();
+    let engine = Engine::open_modules_secondary(dir.path(), None, registry, build).unwrap();
+    let Harness { mock, .. } = first;
+    let h = serve_engine(mock, dir, engine).await;
+    let args = json!({ "symbol": "BTCUSDT", "timeframe": "1h", "limit": 5 });
+
+    // On: the candles come from the exchange and are cached.
+    let got = h.call("get_candles", args.clone()).await;
+    assert_eq!(got["candles"].as_array().unwrap().len(), 5);
+    assert_eq!(got["warning"], Value::Null);
+    let asked = h.mock.received_requests().await.unwrap().len();
+    assert!(asked > 0);
+
+    // The app turns the module off; the server sees it at its next look.
+    app.set_module_enabled("binance", false).await.unwrap();
+    h.engine.sync_modules().await.unwrap();
+    let off = "the module \"binance\" is off; turn it on in the settings";
+    let cached = h.call("get_candles", args.clone()).await;
+    assert_eq!(cached["candles"], got["candles"]);
+    assert_eq!(cached["warning"], off);
+    let none = h
+        .call(
+            "get_candles",
+            json!({ "symbol": "BTCUSDT", "timeframe": "1d" }),
+        )
+        .await;
+    assert_eq!(none["candles"], json!([]));
+    assert_eq!(none["warning"], off);
+    // Its pairs are not offered, and the reason is in the answer.
+    let e = h
+        .fail("search_instruments", json!({ "query": "BTC" }))
+        .await;
+    assert_eq!(e, format!("cannot refresh the instrument list: {off}"));
+    assert_eq!(
+        h.mock.received_requests().await.unwrap().len(),
+        asked,
+        "the exchange was asked while its module was off"
+    );
+
+    // On again: the exchange is asked.
+    app.set_module_enabled("binance", true).await.unwrap();
+    h.engine.sync_modules().await.unwrap();
+    let again = h.call("get_candles", args).await;
+    assert_eq!(again["warning"], Value::Null);
+    assert!(h.mock.received_requests().await.unwrap().len() > asked);
 }
 
 #[tokio::test]

@@ -214,6 +214,14 @@ impl Engine {
         Arc::clone(&self.shared.modules.gate)
     }
 
+    /// The id of the module of `source` when it is off.
+    pub fn module_off(&self, source: &str) -> Option<&'static str> {
+        match self.shared.modules.access(source) {
+            Access::Off { module } => Some(module),
+            Access::Provider(_) | Access::CacheOnly => None,
+        }
+    }
+
     /// Tells when a module was switched or cleared, here or by another process.
     pub fn module_events(&self) -> broadcast::Receiver<ModulesChanged> {
         self.shared.modules.events.subscribe()

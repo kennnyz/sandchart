@@ -3,6 +3,7 @@
 
 use sandchart_core::alert::{Alert, AlertKind, Direction};
 use sandchart_core::marks::{self, MarksView, Shape};
+use sandchart_core::module::ModuleDef;
 use sandchart_core::orders::{Account, Cancelled, PendingOrder, PositionView};
 use sandchart_core::replay::{Stats, Trade};
 use sandchart_core::{
@@ -13,7 +14,7 @@ use sandchart_data::{DayChange, ProviderError};
 use sandchart_engine::{
     AgentSessionRow, ChartPage, Computed, ConnectionState, EngineError, FailedIndicator,
     FollowEvent, FollowStatus, IndicatorInfo, IndicatorList, Inspection, Instance, InstanceResult,
-    LiveEvent, ReplayState, Settings, SettingsChanged,
+    LiveEvent, ModuleInfo, ReplayState, Settings, SettingsChanged,
 };
 use sandchart_indicators::{
     Marker, Meta, ParamKind, ParamSpec, ParamValue, SeriesData, SeriesOut, SeriesSpec,
@@ -37,6 +38,8 @@ pub enum ProblemCode {
     RateLimited,
     Blocked,
     UnsafeTicks,
+    /// The pair's module is off: nothing was asked from its source.
+    ModuleOff,
     Other,
 }
 
@@ -53,6 +56,15 @@ pub struct ProblemDto {
 }
 
 impl ProblemDto {
+    /// The trouble of a pair whose module `module` is off.
+    pub fn module_off(module: &'static str) -> Self {
+        Self {
+            code: ProblemCode::ModuleOff,
+            message: EngineError::ModuleOff { module }.to_string(),
+            retry_after_s: None,
+        }
+    }
+
     pub fn other(message: impl std::fmt::Display) -> Self {
         Self {
             code: ProblemCode::Other,
@@ -86,6 +98,7 @@ impl From<EngineError> for ProblemDto {
     fn from(e: EngineError) -> Self {
         match &e {
             EngineError::Provider(p) => p.into(),
+            EngineError::ModuleOff { module } => Self::module_off(module),
             _ => Self::other(e),
         }
     }
@@ -197,7 +210,10 @@ pub fn to_candles_dto(page: ChartPage) -> Result<CandlesDto, DtoError> {
         columns: ColumnsDto::from_candles(&page.candles)?,
         instrument: page.instrument.into(),
         at_history_start: page.at_history_start,
-        warning: page.warning.as_ref().map(ProblemDto::from),
+        warning: match page.module_off {
+            Some(module) => Some(ProblemDto::module_off(module)),
+            None => page.warning.as_ref().map(ProblemDto::from),
+        },
     })
 }
 
@@ -920,6 +936,39 @@ impl From<Settings> for SettingsDto {
 /// The payload of the `settings-changed` event: the changed settings by their keys.
 pub fn to_settings_changed(e: SettingsChanged) -> serde_json::Map<String, serde_json::Value> {
     e.0.into_iter().collect()
+}
+
+// Modules.
+
+/// One module of `get_modules`: its description from the registry and its state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModuleDto {
+    #[serde(flatten)]
+    pub def: ModuleDef,
+    pub enabled: bool,
+    /// Cached candles of the module's sources.
+    pub candles: u64,
+}
+
+impl From<ModuleInfo> for ModuleDto {
+    fn from(m: ModuleInfo) -> Self {
+        Self {
+            def: *m.def,
+            enabled: m.enabled,
+            candles: m.candles,
+        }
+    }
+}
+
+/// What `get_data_info` returns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataInfoDto {
+    /// The folder with the database and the installed indicators.
+    pub data_dir: String,
+    /// Size of the database with its write-ahead log, in bytes.
+    pub db_bytes: u64,
 }
 
 // Updates.
@@ -1675,6 +1724,65 @@ mod tests {
         let p = ProblemDto::from(EngineError::Setting("unknown setting \"x\"".into()));
         assert_eq!(p.code, ProblemCode::Other);
         assert_eq!(p.message, "unknown setting \"x\"");
+    }
+
+    #[test]
+    fn modules_match_the_ui_types() {
+        let dto = ModuleDto::from(ModuleInfo {
+            def: &sandchart_data::modules::UPDATES,
+            enabled: true,
+            candles: 7,
+        });
+        assert_eq!(
+            serde_json::to_value(dto).unwrap(),
+            serde_json::json!({
+                "id": "updates",
+                "rev": 1,
+                "switch": "fixed",
+                "hosts": [
+                    {
+                        "scheme": "https", "name": "github.com", "port": 443,
+                        "role": "primary", "purpose": "update_check"
+                    },
+                    {
+                        "scheme": "https", "name": "*.githubusercontent.com", "port": 443,
+                        "role": "on_demand", "purpose": "update_file"
+                    }
+                ],
+                "sources": [],
+                "enabled": true,
+                "candles": 7
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(DataInfoDto {
+                data_dir: "/data".into(),
+                db_bytes: 4096
+            })
+            .unwrap(),
+            serde_json::json!({ "dataDir": "/data", "dbBytes": 4096 })
+        );
+    }
+
+    #[test]
+    fn a_module_that_is_off_has_its_own_problem_code() {
+        let p = ProblemDto::from(EngineError::ModuleOff { module: "binance" });
+        assert_eq!(p.code, ProblemCode::ModuleOff);
+        assert_eq!(
+            serde_json::to_value(&p).unwrap(),
+            serde_json::json!({
+                "code": "module_off",
+                "message": "the module \"binance\" is off; turn it on in the settings"
+            })
+        );
+        // A page served from the cache of such a module says so in its warning.
+        let mut cached = page(vec![]);
+        cached.module_off = Some("binance");
+        assert_eq!(to_candles_dto(cached).unwrap().warning, Some(p));
+        assert_eq!(
+            ProblemDto::from(EngineError::Module("no module \"x\"".into())).code,
+            ProblemCode::Other
+        );
     }
 
     #[test]

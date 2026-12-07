@@ -6,11 +6,12 @@ mod commands;
 mod dto;
 mod update;
 
-use std::sync::Arc;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use sandchart_data::{Binance, ProviderError};
+use sandchart_data::{ProviderError, modules};
 use sandchart_engine::{Engine, EngineError, FollowEvent, SettingsChanged};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::broadcast;
@@ -18,19 +19,65 @@ use tokio::sync::broadcast;
 use commands::AppState;
 use update::UpdaterState;
 
-/// The only data source of 0.1.
-const SOURCE: &str = "binance";
-
 /// Longest wait between two failed instrument syncs (unless the exchange asks for more).
 const MAX_SYNC_DELAY_S: u64 = 60;
 
-/// Refreshes the instrument list until it succeeds, then marks it ready and tells the UI,
-/// which waits for it on a first run (empty store) to open the default chart.
-async fn sync_instruments(engine: Arc<Engine>, ready: Arc<AtomicBool>, app: AppHandle) {
+/// The sources whose instrument list is being refreshed right now.
+type Syncing = Arc<Mutex<HashSet<&'static str>>>;
+
+/// What the background tasks of the instrument lists share.
+#[derive(Clone)]
+struct Syncs {
+    engine: Arc<Engine>,
+    ready: Arc<AtomicBool>,
+    app: AppHandle,
+    running: Syncing,
+}
+
+impl Syncs {
+    /// Starts a refresh of the instrument list of every source of a module that is on,
+    /// unless one of that source still runs.
+    async fn start(&self) {
+        let modules = match self.engine.modules().await {
+            Ok(modules) => modules,
+            Err(e) => {
+                eprintln!("cannot read the modules: {e}");
+                return;
+            }
+        };
+        let sources = modules
+            .iter()
+            .filter(|m| m.enabled)
+            .flat_map(|m| m.def.sources.iter().copied());
+        for source in sources {
+            let fresh = self
+                .running
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(source);
+            if fresh {
+                tauri::async_runtime::spawn(sync_instruments(self.clone(), source));
+            }
+        }
+    }
+}
+
+/// Refreshes the instrument list of `source` until it succeeds or its module is turned
+/// off, then marks the lists ready and tells the UI, which waits for it on a first run
+/// (empty store) to open the default chart.
+async fn sync_instruments(syncs: Syncs, source: &'static str) {
+    let Syncs {
+        engine,
+        ready,
+        app,
+        running,
+    } = syncs;
     let mut delay_s = 5;
     loop {
-        match engine.sync_instruments(SOURCE).await {
+        match engine.sync_instruments(source).await {
             Ok(_) => break,
+            // Turning the module on again starts a new refresh.
+            Err(EngineError::ModuleOff { .. } | EngineError::UnknownSource(_)) => break,
             Err(e) => {
                 eprintln!("instrument sync failed: {e}");
                 let wait_s = match e {
@@ -44,9 +91,29 @@ async fn sync_instruments(engine: Arc<Engine>, ready: Arc<AtomicBool>, app: AppH
             }
         }
     }
+    running
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(source);
     ready.store(true, Ordering::Release);
     if let Err(e) = app.emit("instruments-synced", ()) {
         eprintln!("cannot emit instruments-synced: {e}");
+    }
+}
+
+/// Tells the UI as `modules-changed` when a module was switched or cleared, and refreshes
+/// the instrument lists of the modules that are on, until the engine goes away.
+async fn forward_modules(syncs: Syncs) {
+    let mut events = syncs.engine.module_events();
+    loop {
+        match events.recv().await {
+            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+            Err(broadcast::error::RecvError::Closed) => return,
+        }
+        if let Err(e) = syncs.app.emit("modules-changed", ()) {
+            eprintln!("cannot emit modules-changed: {e}");
+        }
+        syncs.start().await;
     }
 }
 
@@ -102,19 +169,28 @@ fn main() {
             let dirs = directories::ProjectDirs::from("", "", "Sandchart")
                 .ok_or("cannot find the OS data directory")?;
             std::fs::create_dir_all(dirs.data_dir())?;
-            let engine = Arc::new(Engine::open(
+            let engine = Arc::new(Engine::open_modules(
                 dirs.data_dir(),
                 Some(&dirs.cache_dir().join("indicators")),
-                vec![Arc::new(Binance::default_hosts())],
+                modules::REGISTRY,
+                Arc::new(modules::providers),
             )?);
 
-            // Refresh the instrument list in the background; the cached one serves meanwhile.
+            // Refresh the instrument lists in the background; the cached ones serve
+            // meanwhile. A module turned on later gets its refresh then.
             let ready = Arc::new(AtomicBool::new(false));
-            tauri::async_runtime::spawn(sync_instruments(
-                engine.clone(),
-                ready.clone(),
-                app.handle().clone(),
-            ));
+            let syncs = Syncs {
+                engine: engine.clone(),
+                ready: ready.clone(),
+                app: app.handle().clone(),
+                running: Syncing::default(),
+            };
+            let first = syncs.clone();
+            tauri::async_runtime::spawn(async move { first.start().await });
+            tauri::async_runtime::spawn(forward_modules(syncs));
+            // A second copy of the app may switch a module: follow it.
+            let follower = engine.clone();
+            tauri::async_runtime::spawn(async move { follower.run_modules().await });
 
             // Forward connection state changes to the UI.
             let mut connection = engine.connection();
@@ -148,7 +224,12 @@ fn main() {
 
             tauri::async_runtime::spawn(forward_settings(engine.clone(), app.handle().clone()));
 
-            app.manage(AppState::new(engine, ready, russian));
+            app.manage(AppState::new(
+                engine,
+                ready,
+                russian,
+                dirs.data_dir().to_path_buf(),
+            ));
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -212,6 +293,10 @@ fn main() {
             commands::get_settings,
             commands::set_setting,
             commands::import_legacy_settings,
+            commands::get_modules,
+            commands::set_module_enabled,
+            commands::clear_module_data,
+            commands::get_data_info,
             update::check_update,
             update::install_update,
         ])
