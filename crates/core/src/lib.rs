@@ -12,6 +12,7 @@ pub mod model;
 pub mod orders;
 pub mod position;
 pub mod replay;
+pub mod settings;
 pub mod timeframe;
 
 pub use decimal::{
