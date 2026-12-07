@@ -5,29 +5,11 @@ import { formatPrice, parseTicks } from "../chart/format";
 import { t } from "../i18n";
 import { defaultLevels, defaultQty, TRADE_RR, type ReplayController, type ReplayView, type TicketRequest } from "../state/replay";
 
-/** Where the ticket remembers whether the size is typed as a quantity or as a quote amount. */
-export const QTY_MODE_KEY = "sandchart.replay.qtyMode";
 type QtyMode = "qty" | "quote";
 
 /** Parts per million in one percent: a fee is typed in percent with this many decimals. */
 const FEE_SCALE = 4;
 const MAX_FEE_PPM = 100_000;
-
-function readMode(): QtyMode {
-  try {
-    return localStorage.getItem(QTY_MODE_KEY) === "quote" ? "quote" : "qty";
-  } catch {
-    return "qty";
-  }
-}
-
-function saveMode(m: QtyMode): void {
-  try {
-    localStorage.setItem(QTY_MODE_KEY, m);
-  } catch {
-    // No storage: the choice lasts while the app is open.
-  }
-}
 
 const pow10 = (n: number) => 10n ** BigInt(n);
 const roundDiv = (a: bigint, b: bigint) => (a + b / 2n) / b;
@@ -63,7 +45,7 @@ export function OrderTicket({ replay: r, view: v, request }: { replay: ReplayCon
   const [side, setSide] = useState<OrderSide>(request.side);
   const [type, setType] = useState<OrderType>(request.price === null ? "market" : "limit");
   const [priceText, setPriceText] = useState(() => formatPrice(request.price ?? v.close, ps));
-  const [mode, setMode] = useState<QtyMode>(readMode);
+  const [mode, setMode] = useState<QtyMode>(() => r.qtyMode);
   /** Null while not typed over: the default is shown and follows the price and stop. */
   const [qtyText, setQtyText] = useState<string | null>(null);
   const [stopText, setStopText] = useState<string | null>(null);
@@ -118,7 +100,7 @@ export function OrderTicket({ replay: r, view: v, request }: { replay: ReplayCon
     // A typed size stays the same order in the other unit.
     if (qtyText !== null && qtyOk) setQtyText(next === "qty" ? formatPrice(qty, qs) : formatPrice(Number(valueOf(qty, at, qs)), ps));
     setMode(next);
-    saveMode(next);
+    r.setQtyMode(next);
   };
 
   const submit = (e: FormEvent) => {

@@ -12,6 +12,7 @@ import { toProblem } from "../backend/types";
 import type { DrawingCommand, MenuAction, MenuEdit, StyleAction, StyleEdit, TextEdit, TextResult } from "../chart/drawings/layer";
 import type { ToolId } from "../chart/drawings/registry";
 import type { DrawingChange, DrawingPatch } from "../chart/drawings/state";
+import { type Prefs, memorySettings } from "./settings";
 
 /** What the controller needs from the chart (`Chart` implements it). */
 export interface DrawingSurface {
@@ -56,35 +57,8 @@ export interface DrawingError {
 
 type DrawingBackend = Pick<Backend, "getDrawings" | "saveDrawings" | "deleteDrawings" | "getPositionOutcomes">;
 
-/** Where the magnet switch is kept between sessions. */
-export interface MagnetPref {
-  /** The kept value; null when there is none. */
-  load(): boolean | null;
-  save(on: boolean): void;
-}
-
-const MAGNET_KEY = "sandchart.drawings.magnet";
 /** A load asks again at most this many times while changes keep coming in. */
 const LOAD_TRIES = 3;
-
-/** The magnet switch in localStorage; without storage it lasts for this session. */
-export const localMagnetPref: MagnetPref = {
-  load() {
-    try {
-      const v = globalThis.localStorage?.getItem(MAGNET_KEY);
-      return v === "1" ? true : v === "0" ? false : null;
-    } catch {
-      return null;
-    }
-  },
-  save(on) {
-    try {
-      globalThis.localStorage?.setItem(MAGNET_KEY, on ? "1" : "0");
-    } catch {
-      // No storage: the choice lasts for this session only.
-    }
-  },
-};
 
 /** The fields the UI sends; the engine sets `updatedAt` and rescales from `priceScale` if it changed. */
 function toInput(d: Drawing): DrawingInput {
@@ -162,9 +136,10 @@ export class DrawingController {
   constructor(
     private readonly backend: DrawingBackend,
     private readonly onChange: () => void,
-    private readonly magnetPref: MagnetPref = localMagnetPref,
+    /** Keeps the magnet switch (`chart.magnet`) between sessions. */
+    private readonly prefs: Prefs = memorySettings(),
   ) {
-    this.magnet = magnetPref.load() ?? false;
+    this.magnet = prefs.get("chart.magnet");
   }
 
   /** Connects a chart; the returned function disconnects it. */
@@ -355,7 +330,7 @@ export class DrawingController {
 
   toggleMagnet(): void {
     this.magnet = !this.magnet;
-    this.magnetPref.save(this.magnet);
+    void this.prefs.set("chart.magnet", this.magnet);
     this.surface?.setDrawingMagnet(this.magnet);
     this.onChange();
   }
@@ -569,13 +544,17 @@ export interface DrawingStore {
   version(): number;
 }
 
-export function drawingStore(backend: Backend): DrawingStore {
+export function drawingStore(backend: Backend, prefs?: Prefs): DrawingStore {
   const listeners = new Set<() => void>();
   let version = 0;
-  const state = new DrawingController(backend, () => {
-    version++;
-    for (const l of listeners) l();
-  });
+  const state = new DrawingController(
+    backend,
+    () => {
+      version++;
+      for (const l of listeners) l();
+    },
+    prefs,
+  );
   return {
     state,
     subscribe(cb) {

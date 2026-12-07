@@ -9,14 +9,13 @@ import {
   clampLevel,
   defaultLevels,
   defaultQty,
-  RESULTS_COLLAPSED_KEY,
   ReplayController,
   replayFileProblem,
   replayKeyAction,
   type FollowSpeed,
-  type KeyValue,
   type ReplayKey,
 } from "./replay";
+import { type Prefs, SettingsStore, memorySettings } from "./settings";
 
 const H = 3_600_000;
 /** The open trade of a legacy `open`: it always has a take. */
@@ -45,7 +44,7 @@ const buy = (c: ReplayController) => enter(c, "long");
 const sell = (c: ReplayController) => enter(c, "short");
 
 /** A controller on the mock (no latency) with a feed that keeps what the chart would show. */
-async function setup(candles = 2000, storage?: KeyValue) {
+async function setup(candles = 2000, prefs?: Prefs) {
   const backend = createMockBackend({ candles });
   const page = await backend.getCandles(id, "1h");
   const shown: number[] = [];
@@ -82,7 +81,7 @@ async function setup(candles = 2000, storage?: KeyValue) {
       this.reloads++;
     },
   };
-  const c = new ReplayController(backend, () => undefined, storage);
+  const c = new ReplayController(backend, () => undefined, prefs);
   c.attach(feed);
   return { backend, page, c, feed, shown, bars };
 }
@@ -847,27 +846,28 @@ describe("replay caught up", () => {
 
 describe("replay results panel", () => {
   it("remembers whether it is collapsed", async () => {
-    const store = new Map<string, string>();
-    const storage: KeyValue = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => void store.set(k, v) };
-    const { c } = await setup(2000, storage);
+    const prefs = memorySettings();
+    const { c } = await setup(2000, prefs);
     expect(c.resultsCollapsed).toBe(false);
     c.toggleResults();
     expect(c.resultsCollapsed).toBe(true);
-    expect(store.get(RESULTS_COLLAPSED_KEY)).toBe("1");
-    const again = await setup(2000, storage);
+    expect(prefs.get("replay.resultsCollapsed")).toBe(true);
+    const again = await setup(2000, prefs);
     expect(again.c.resultsCollapsed).toBe(true);
   });
 
-  it("works without storage", async () => {
-    const broken: KeyValue = {
-      getItem: () => {
-        throw new Error("denied");
-      },
-      setItem: () => {
-        throw new Error("denied");
-      },
-    };
-    const { c } = await setup(2000, broken);
+  it("keeps the size mode of the order ticket as a setting", async () => {
+    const prefs = memorySettings();
+    const { c } = await setup(2000, prefs);
+    expect(c.qtyMode).toBe("qty");
+    c.setQtyMode("quote");
+    expect(prefs.get("replay.qtyMode")).toBe("quote");
+    expect((await setup(2000, prefs)).c.qtyMode).toBe("quote");
+  });
+
+  it("works when the setting cannot be saved", async () => {
+    const failing = new SettingsStore({ setSetting: () => Promise.reject(new Error("denied")) }, () => undefined);
+    const { c } = await setup(2000, failing);
     expect(c.resultsCollapsed).toBe(false);
     c.toggleResults();
     expect(c.resultsCollapsed).toBe(true);

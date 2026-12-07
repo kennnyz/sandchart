@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { Backend } from "../backend/types";
-import { DEFAULTS, type SettingKey, type SettingTypes, type SettingValue, withFitting } from "../settings";
+import { DEFAULTS, LEGACY_KEYS, type SettingKey, type SettingTypes, type SettingValue, withFitting } from "../settings";
 
 /**
  * The app's settings in the UI. The engine keeps them; this holds the values it last sent and the
@@ -72,4 +72,54 @@ export function useSetting<K extends SettingKey>(store: SettingsStore, key: K): 
     (cb) => store.subscribe((changed) => changed === key && cb()),
     () => store.get(key),
   );
+}
+
+/** What a controller needs of the settings. */
+export type Prefs = Pick<SettingsStore, "get" | "set">;
+
+/** Settings kept in memory only: for tests, and for a controller made without the app's settings. */
+export function memorySettings(initial: Partial<SettingTypes> = {}): SettingsStore {
+  const store = new SettingsStore({ setSetting: async () => {} });
+  store.apply(initial);
+  return store;
+}
+
+type SettingsBackend = Pick<Backend, "getSettings" | "importLegacySettings" | "onSettingsChanged">;
+
+/**
+ * Fills `store` from the engine and keeps it up to date. On the first start after 0.7 the old
+ * `localStorage` preferences are sent to the engine, which imports them once; they are removed
+ * here when the engine says the import is done, on this start or on any later one where they
+ * are still there (the app may have stopped between the two).
+ */
+export async function loadSettings(
+  store: SettingsStore,
+  backend: SettingsBackend,
+  storage: Pick<Storage, "getItem" | "removeItem"> | null,
+): Promise<void> {
+  // Listening first: a change made while the settings are read is not lost.
+  await backend.onSettingsChanged((changed) => store.apply(changed));
+  let settings = await backend.getSettings();
+  if (!settings.legacyImported) {
+    const old: Record<string, string> = {};
+    for (const key of LEGACY_KEYS) {
+      try {
+        const v = storage?.getItem(key);
+        if (typeof v === "string") old[key] = v;
+      } catch {
+        // Unreadable storage: nothing to import.
+      }
+    }
+    settings = await backend.importLegacySettings(old);
+  }
+  if (settings.legacyImported) {
+    for (const key of LEGACY_KEYS) {
+      try {
+        storage?.removeItem(key);
+      } catch {
+        // They are tried again at the next start.
+      }
+    }
+  }
+  store.apply(settings.values);
 }

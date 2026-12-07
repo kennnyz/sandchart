@@ -413,7 +413,7 @@ test("magnet_snaps_a_level_to_a_candle_high", async ({ page }) => {
   await expect(page.getByTestId("tool-magnet")).toHaveAttribute("aria-pressed", "false");
   await page.keyboard.press("Alt+KeyM");
   await expect(page.getByTestId("tool-magnet")).toHaveAttribute("aria-pressed", "true");
-  expect(await page.evaluate(() => localStorage.getItem("sandchart.drawings.magnet"))).toBe("1");
+  expect(await page.evaluate(() => (JSON.parse(localStorage.getItem("sandchart.mock.settings") ?? "{}") as Record<string, unknown>)["chart.magnet"])).toBe(true);
 
   await page.keyboard.press("Alt+KeyH");
   // Moving with a tool and the magnet on still redraws only the overlay.

@@ -1,6 +1,6 @@
 import { ChevronDown, Rewind, Moon, PanelRightOpen, SquareFunction, Sun } from "lucide-react";
 import type { ConnectionState, InstrumentId, TimeframeCode } from "../backend/types";
-import { getLanguage, setLanguage, t } from "../i18n";
+import { getLanguage, t } from "../i18n";
 import type { ReplayPhase } from "../state/replay";
 import { shortcutLabel, sourceName } from "../labels";
 import { TimeframePicker } from "./TimeframePicker";
@@ -14,6 +14,7 @@ export interface TopBarProps {
   connection: ConnectionState;
   theme: "dark" | "light";
   onTheme: (t: "dark" | "light") => void;
+  onLanguage: (lang: "en" | "ru") => void;
   onSearch: () => void;
   onIndicators: () => void;
   /** Off: the button starts picking a replay start; otherwise it ends the replay. */
@@ -96,7 +97,7 @@ export function TopBar(p: TopBarProps) {
         className="text-button mono"
         data-testid="lang-button"
         title={t("topbar.lang.title")}
-        onClick={() => setLanguage(lang === "en" ? "ru" : "en")}
+        onClick={() => p.onLanguage(lang === "en" ? "ru" : "en")}
       >
         {lang.toUpperCase()}
       </button>

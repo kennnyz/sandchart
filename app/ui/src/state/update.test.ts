@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Backend, UpdateInfo, UpdateProgress } from "../backend/types";
-import { AUTO_KEY, CHECK_EVERY_MS, FIRST_CHECK_MS, TICK_MS, UpdateState, type KeyValueStore } from "./update";
+import { SettingsStore, memorySettings } from "./settings";
+import { CHECK_EVERY_MS, FIRST_CHECK_MS, TICK_MS, UpdateState } from "./update";
 
 const INFO: UpdateInfo = { version: "0.3.0", notes: "Fixes", date: null, blocker: null };
 
@@ -37,17 +38,6 @@ function manualScheduler() {
   return { due, schedule, runDue };
 }
 
-function memoryStore(init: Record<string, string> = {}): KeyValueStore & { data: Record<string, string> } {
-  const data = { ...init };
-  return {
-    data,
-    getItem: (k) => data[k] ?? null,
-    setItem: (k, v) => {
-      data[k] = v;
-    },
-  };
-}
-
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 /** A wall clock the test moves by hand. */
@@ -56,7 +46,7 @@ function fakeClock() {
   return clock;
 }
 
-function setup(store = memoryStore()) {
+function setup(store = memorySettings()) {
   const fake = fakeBackend();
   const sched = manualScheduler();
   const clock = fakeClock();
@@ -166,7 +156,7 @@ describe("UpdateState", () => {
   });
 
   it("with auto off makes no check after start, even after days of ticks and wakes", async () => {
-    const s = setup(memoryStore({ [AUTO_KEY]: "0" }));
+    const s = setup(memorySettings({ "updates.auto": false }));
     expect(s.state.auto).toBe(false);
     s.state.start();
     for (let day = 0; day < 3; day++) {
@@ -182,29 +172,22 @@ describe("UpdateState", () => {
     const { state, sched, checks, store } = setup();
     state.start();
     state.setAuto(false);
-    expect(store.data[AUTO_KEY]).toBe("0");
+    expect(store.get("updates.auto")).toBe(false);
     for (let i = 0; i < 3; i++) sched.runDue();
     expect(checks).toHaveLength(0);
 
     state.setAuto(true);
-    expect(store.data[AUTO_KEY]).toBe("1");
+    expect(store.get("updates.auto")).toBe(true);
     expect(state.auto).toBe(true);
     expect(sched.due.at(-1)!.ms).toBe(FIRST_CHECK_MS);
     sched.runDue();
     expect(checks).toHaveLength(1);
   });
 
-  it("reads anything but \"0\" as auto on and survives a throwing storage", () => {
-    expect(setup(memoryStore({ [AUTO_KEY]: "yes" })).state.auto).toBe(true);
-    const throwing: KeyValueStore = {
-      getItem: () => {
-        throw new Error("denied");
-      },
-      setItem: () => {
-        throw new Error("denied");
-      },
-    };
-    const state = new UpdateState(fakeBackend().backend, () => undefined, () => undefined, throwing);
+  it("is on by default and switches when the setting cannot be saved", () => {
+    expect(setup().state.auto).toBe(true);
+    const failing = new SettingsStore({ setSetting: () => Promise.reject(new Error("denied")) }, () => undefined);
+    const state = new UpdateState(fakeBackend().backend, () => undefined, () => undefined, failing);
     expect(state.auto).toBe(true);
     expect(() => state.setAuto(false)).not.toThrow();
     expect(state.auto).toBe(false);
@@ -247,7 +230,7 @@ describe("UpdateState", () => {
   });
 
   it("a manual check with no update says it is up to date", async () => {
-    const { state, checks } = setup(memoryStore({ [AUTO_KEY]: "0" }));
+    const { state, checks } = setup(memorySettings({ "updates.auto": false }));
     const done = state.checkNow();
     checks[0]!.resolve(null);
     await done;
@@ -416,7 +399,7 @@ describe("UpdateState", () => {
   it("notifies on every change", async () => {
     const { backend, checks } = fakeBackend();
     const onChange = vi.fn();
-    const state = new UpdateState(backend, onChange, () => undefined, memoryStore());
+    const state = new UpdateState(backend, onChange, () => undefined, memorySettings());
     const done = state.checkNow();
     checks[0]!.resolve(INFO);
     await done;
@@ -431,7 +414,7 @@ describe("UpdateState", () => {
       return 0;
     });
     vi.stubGlobal("setTimeout", strict);
-    const state = new UpdateState(fakeBackend().backend, () => undefined, undefined, memoryStore());
+    const state = new UpdateState(fakeBackend().backend, () => undefined, undefined, memorySettings());
     expect(() => state.start()).not.toThrow();
     expect(strict).toHaveBeenCalled();
   });

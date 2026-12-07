@@ -26,6 +26,7 @@ import {
   type TimeframeCode,
 } from "../backend/types";
 import { buildsFrom, bucketStart, closeTime } from "../timeframes";
+import { type Prefs, memorySettings } from "./settings";
 
 /** The replay keys as shown in tooltips, menus and the shortcut list ("→", "Space", "⇧B"). */
 export const REPLAY_KEYS = { step: "→", play: "Space", buy: "⇧B", sell: "⇧S", close: "⇧C" } as const;
@@ -80,22 +81,6 @@ const MAX_TICKS = Number.MAX_SAFE_INTEGER;
 const JUMP_STEP = 200_000;
 /** `replay_state` clamps its cursors: this asks for no bars and no trades, only the flags. */
 const NOTHING = 0xffff_ffff;
-/** Where the results panel remembers that it was collapsed. */
-export const RESULTS_COLLAPSED_KEY = "sandchart.replay.resultsCollapsed";
-
-/** The part of `Storage` the controller uses; reads and writes may throw (no storage). */
-export interface KeyValue {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-}
-
-const browserStorage: KeyValue = {
-  getItem: (k) => (typeof localStorage === "undefined" ? null : localStorage.getItem(k)),
-  setItem: (k, v) => {
-    if (typeof localStorage !== "undefined") localStorage.setItem(k, v);
-  },
-};
-
 type ReplayBackend = Pick<
   Backend,
   "replayStart"
@@ -396,15 +381,19 @@ export class ReplayController {
   constructor(
     private readonly backend: ReplayBackend,
     private readonly onChange: () => void,
-    private readonly storage: KeyValue = browserStorage,
+    /** Keeps `replay.resultsCollapsed` and `replay.qtyMode` between sessions. */
+    private readonly prefs: Prefs = memorySettings(),
   ) {
-    let collapsed = false;
-    try {
-      collapsed = storage.getItem(RESULTS_COLLAPSED_KEY) === "1";
-    } catch {
-      // No storage: the panel starts open.
-    }
-    this.resultsCollapsed = collapsed;
+    this.resultsCollapsed = prefs.get("replay.resultsCollapsed");
+  }
+
+  /** Whether the order ticket takes the size as a quantity or as a quote amount. */
+  get qtyMode(): "qty" | "quote" {
+    return this.prefs.get("replay.qtyMode");
+  }
+
+  setQtyMode(mode: "qty" | "quote"): void {
+    void this.prefs.set("replay.qtyMode", mode);
   }
 
   /** The backtest ended at real time: no steps and no trade commands any more. */
@@ -1091,11 +1080,7 @@ export class ReplayController {
     // Folding the panel closes the list, and lets go of the picked note.
     if (!this.resultsCollapsed) this.focusedNote = null;
     this.set({ resultsCollapsed: !this.resultsCollapsed });
-    try {
-      this.storage.setItem(RESULTS_COLLAPSED_KEY, this.resultsCollapsed ? "1" : "0");
-    } catch {
-      // No storage: the choice lasts for this session only.
-    }
+    void this.prefs.set("replay.resultsCollapsed", this.resultsCollapsed);
   }
 
   setSpeed(speed: Speed): void {
@@ -1482,13 +1467,17 @@ export interface ReplayStore {
   version(): number;
 }
 
-export function replayStore(backend: ReplayBackend): ReplayStore {
+export function replayStore(backend: ReplayBackend, prefs?: Prefs): ReplayStore {
   const listeners = new Set<() => void>();
   let version = 0;
-  const state = new ReplayController(backend, () => {
-    version++;
-    for (const l of listeners) l();
-  });
+  const state = new ReplayController(
+    backend,
+    () => {
+      version++;
+      for (const l of listeners) l();
+    },
+    prefs,
+  );
   return {
     state,
     subscribe(cb) {

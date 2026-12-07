@@ -17,40 +17,22 @@ import { AlertsPanel, AlertToast } from "./components/AlertsPanel";
 import { useLanguage } from "./i18n";
 import { sourceName } from "./labels";
 import { alertStore } from "./state/alerts";
+import { settings } from "./state/appSettings";
+import { useSetting } from "./state/settings";
 import { drawingStore } from "./state/drawings";
 import { indicatorStore } from "./state/indicators";
 import { replayStore } from "./state/replay";
 import { updateStore } from "./state/update";
 
 type ThemeName = "dark" | "light";
-const THEME_KEY = "sandchart.theme";
 /** Opened when the watchlist is empty at startup. */
 const DEFAULT_SYMBOL = "BTCUSDT";
-
-function storedTheme(): ThemeName {
-  try {
-    return localStorage.getItem(THEME_KEY) === "light" ? "light" : "dark";
-  } catch {
-    return "dark";
-  }
-}
-
-const WATCHLIST_VISIBLE_KEY = "sandchart.watchlist.visible";
-
-/** The watchlist panel is shown unless the user hid it. */
-function storedWatchlistVisible(): boolean {
-  try {
-    return localStorage.getItem(WATCHLIST_VISIBLE_KEY) !== "0";
-  } catch {
-    return true;
-  }
-}
 
 const sameId = (a: InstrumentId, b: InstrumentId) => a.source === b.source && a.symbol === b.symbol;
 
 export function App() {
   const lang = useLanguage(); // re-render everything when the language changes
-  const [themeName, setThemeName] = useState<ThemeName>(storedTheme);
+  const themeName = useSetting(settings, "appearance.theme");
   const [current, setCurrent] = useState<InstrumentId | null>(null);
   const [tf, setTf] = useState<TimeframeCode>("1h");
   const [logScale, setLogScale] = useState(false);
@@ -59,15 +41,15 @@ export function App() {
   const [savedVersion, setSavedVersion] = useState(0);
   /** The open search dialog and what ↵ does in it; null when closed. */
   const [searchMode, setSearchMode] = useState<SearchMode | null>(null);
-  const [watchlistVisible, setWatchlistVisible] = useState(storedWatchlistVisible);
+  const watchlistVisible = useSetting(settings, "layout.watchlistVisible");
   /** Waiting for the instrument list to open the default pair (first run). */
   const [waitingDefault, setWaitingDefault] = useState(true);
   const [indicators] = useState(() => indicatorStore(backend));
   const [indicatorsOpen, setIndicatorsOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const [drawings] = useState(() => drawingStore(backend));
-  const [updates] = useState(() => updateStore(backend));
-  const [replay] = useState(() => replayStore(backend));
+  const [drawings] = useState(() => drawingStore(backend, settings));
+  const [updates] = useState(() => updateStore(backend, settings));
+  const [replay] = useState(() => replayStore(backend, settings));
   const [alerts] = useState(() => alertStore(backend));
   useEffect(() => alerts.state.start(), [alerts]);
   // OS notifications of fired alerts are written in Rust, in the UI's language.
@@ -122,23 +104,8 @@ export function App() {
   // A button clicked with the mouse shows no focus ring; one reached with Tab does.
   useEffect(() => markPointerFocus(), []);
 
-  const showWatchlist = (visible: boolean) => {
-    setWatchlistVisible(visible);
-    try {
-      localStorage.setItem(WATCHLIST_VISIBLE_KEY, visible ? "1" : "0");
-    } catch {
-      // No storage: the choice lasts for this session only.
-    }
-  };
-
-  const changeTheme = (name: ThemeName) => {
-    setThemeName(name);
-    try {
-      localStorage.setItem(THEME_KEY, name);
-    } catch {
-      // No storage: the choice lasts for this session only.
-    }
-  };
+  const showWatchlist = (visible: boolean) => void settings.set("layout.watchlistVisible", visible);
+  const changeTheme = (name: ThemeName) => void settings.set("appearance.theme", name);
 
   // Connection: the current state first, then every change.
   useEffect(() => {
@@ -258,6 +225,7 @@ export function App() {
         connection={connection}
         theme={themeName}
         onTheme={changeTheme}
+        onLanguage={(l) => void settings.set("appearance.language", l)}
         onSearch={() => setSearchMode("open")}
         onIndicators={() => setIndicatorsOpen(true)}
         replayPhase={replayPhase}

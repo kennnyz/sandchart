@@ -24,6 +24,11 @@ async function storedWatchlist(page: Page): Promise<string[]> {
   );
 }
 
+/** The settings the mock has stored (the engine's table, in the app). */
+async function storedSettings(page: Page): Promise<Record<string, unknown>> {
+  return page.evaluate(() => JSON.parse(localStorage.getItem("sandchart.mock.settings") ?? "{}") as Record<string, unknown>);
+}
+
 async function shot(page: Page, info: TestInfo, name: string): Promise<void> {
   // Let fonts and the next frame settle so the capture is the steady state.
   await page.evaluate(() => document.fonts.ready.then(() => new Promise((r) => requestAnimationFrame(() => r(null)))));
@@ -199,7 +204,78 @@ test("theme_toggle_persists", async ({ page }) => {
   await page.reload();
   await expect(legend(page)).toHaveAttribute("data-time", /^\d+$/);
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-  expect(await page.evaluate(() => localStorage.getItem("sandchart.theme"))).toBe("light");
+  expect(await storedSettings(page)).toMatchObject({ "appearance.theme": "light" });
+});
+
+test("a_light_theme_starts_without_a_dark_frame", async ({ page }) => {
+  await openApp(page);
+  await page.getByTestId("theme-button").click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  // The theme of every frame from the page's first script on, until the chart is there.
+  await page.addInitScript(() => {
+    const seen: (string | null)[] = [];
+    (window as unknown as { __themes: typeof seen }).__themes = seen;
+    const frame = () => {
+      seen.push(document.documentElement?.dataset.theme ?? null);
+      if (seen.length < 600) requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  });
+  await page.reload();
+  await expect(legend(page)).toHaveAttribute("data-time", /^\d+$/);
+  const themes = await page.evaluate(() => (window as unknown as { __themes: (string | null)[] }).__themes);
+  // Before the app's script runs there is no theme yet and nothing drawn; after it, never dark.
+  expect(themes.at(-1)).toBe("light");
+  expect(themes).not.toContain("dark");
+});
+
+test("old_preferences_are_imported_once_and_removed", async ({ page }) => {
+  const OLD: Record<string, string> = {
+    "sandchart.theme": "light",
+    "sandchart.lang": "ru",
+    "sandchart.watchlist.visible": "0",
+    "sandchart.drawings.magnet": "1",
+    "sandchart.replay.qtyMode": "quote",
+    "sandchart.replay.resultsCollapsed": "1",
+    "sandchart.updates.auto": "0",
+  };
+  // Only on the first load: a later one must not bring them back.
+  await page.addInitScript((old) => {
+    if (localStorage.getItem("sandchart.mock.settings") !== null) return;
+    for (const [k, v] of Object.entries(old)) localStorage.setItem(k, v);
+  }, OLD);
+  await openApp(page);
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await expect(page.getByTestId("lang-button")).toHaveText("RU");
+  await expect(page.getByTestId("watchlist")).toHaveCount(0);
+  await expect(page.getByTestId("tool-magnet")).toHaveAttribute("aria-pressed", "true");
+  expect(await storedSettings(page)).toEqual({
+    "appearance.theme": "light",
+    "appearance.language": "ru",
+    "layout.watchlistVisible": false,
+    "chart.magnet": true,
+    "replay.qtyMode": "quote",
+    "replay.resultsCollapsed": true,
+    "updates.auto": false,
+    "meta.legacyImported": true,
+  });
+  const left = await page.evaluate((keys) => keys.filter((k) => localStorage.getItem(k) !== null), Object.keys(OLD));
+  expect(left).toEqual([]);
+
+  // A change made now is kept over a reload: nothing is imported a second time.
+  await page.getByTestId("theme-button").click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.reload();
+  await expect(legend(page)).toHaveAttribute("data-time", /^\d+$/);
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(page.getByTestId("lang-button")).toHaveText("RU");
+});
+
+test("a_setting_that_cannot_be_saved_goes_back", async ({ page }) => {
+  await openApp(page, "?mockLatency=10&mockSettingsError=1");
+  await page.getByTestId("theme-button").click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  expect(await storedSettings(page)).not.toHaveProperty("appearance.theme");
 });
 
 test("language_switch", async ({ page }) => {

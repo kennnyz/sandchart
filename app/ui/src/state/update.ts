@@ -1,4 +1,5 @@
 import { toProblem, type Backend, type UpdateInfo, type UpdateProgress } from "../backend/types";
+import { type Prefs, memorySettings } from "./settings";
 
 /** The first automatic check waits for the chart to load. */
 export const FIRST_CHECK_MS = 10_000;
@@ -9,33 +10,6 @@ export const CHECK_EVERY_MS = 86_400_000;
  * open overnight would check every two or three days. The wall clock decides what is due.
  */
 export const TICK_MS = 3_600_000;
-/** `"0"` turns the automatic check off; anything else, or nothing, leaves it on. */
-export const AUTO_KEY = "sandchart.updates.auto";
-
-/** The part of `localStorage` used here. */
-export interface KeyValueStore {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-}
-
-/** `localStorage` that never throws (it can, in private mode or with storage blocked). */
-export const safeLocalStorage: KeyValueStore = {
-  getItem(key) {
-    try {
-      return localStorage.getItem(key);
-    } catch {
-      return null;
-    }
-  },
-  setItem(key, value) {
-    try {
-      localStorage.setItem(key, value);
-    } catch {
-      // No storage: the choice lasts for this session only.
-    }
-  },
-};
-
 /**
  * `restarting`: the install finished and the app is about to restart. In the real app it is
  * never reached: on macOS and Linux Rust restarts the app inside the install command, so the
@@ -79,16 +53,11 @@ export class UpdateState {
     private readonly onChange: () => void,
     // A wrapper, not `setTimeout` itself: called as a method, WebKit throws on the foreign `this`.
     private readonly schedule: (fn: () => void, ms: number) => unknown = (fn, ms) => setTimeout(fn, ms),
-    private readonly storage: KeyValueStore = safeLocalStorage,
+    /** Keeps the automatic check switch (`updates.auto`) between sessions. */
+    private readonly prefs: Prefs = memorySettings(),
     private readonly now: () => number = () => Date.now(),
   ) {
-    let stored: string | null = null;
-    try {
-      stored = storage.getItem(AUTO_KEY);
-    } catch {
-      // Unreadable storage: the default.
-    }
-    this.auto = stored !== "0";
+    this.auto = prefs.get("updates.auto");
   }
 
   /** The banner shows: an update exists and "Later" was not pressed since the start. */
@@ -121,11 +90,7 @@ export class UpdateState {
 
   setAuto(on: boolean): void {
     this.auto = on;
-    try {
-      this.storage.setItem(AUTO_KEY, on ? "1" : "0");
-    } catch {
-      // No storage: the choice lasts for this session only.
-    }
+    void this.prefs.set("updates.auto", on);
     this.generation++;
     if (on && this.started) this.scheduleCheck(FIRST_CHECK_MS);
     this.onChange();
@@ -264,13 +229,18 @@ export interface UpdateStore {
   version(): number;
 }
 
-export function updateStore(backend: Backend): UpdateStore {
+export function updateStore(backend: Backend, prefs?: Prefs): UpdateStore {
   const listeners = new Set<() => void>();
   let version = 0;
-  const state = new UpdateState(backend, () => {
-    version++;
-    for (const l of listeners) l();
-  });
+  const state = new UpdateState(
+    backend,
+    () => {
+      version++;
+      for (const l of listeners) l();
+    },
+    undefined,
+    prefs,
+  );
   return {
     state,
     subscribe(cb) {

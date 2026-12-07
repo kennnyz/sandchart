@@ -804,7 +804,7 @@ test("replay_results_sit_under_the_bar_collapse_and_scroll", async ({ page }) =>
   await expect(list).toHaveCount(0);
   await expect(panel).toHaveAttribute("data-collapsed", "true");
   await expect(stat(page, "trades")).toHaveText("9");
-  expect(await page.evaluate(() => localStorage.getItem("sandchart.replay.resultsCollapsed"))).toBe("1");
+  expect(await page.evaluate(() => (JSON.parse(localStorage.getItem("sandchart.mock.settings") ?? "{}") as Record<string, unknown>)["replay.resultsCollapsed"])).toBe(true);
   // Remembered across a reload, also once there is a trade.
   await page.reload();
   await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
@@ -882,7 +882,7 @@ test("ladder: market buy, limit fills, average entry changes", async ({ page }) 
   await page.getByTestId("ticket-swap").click();
   await expect(page.getByTestId("ticket-qty")).toHaveAttribute("data-mode", "quote");
   await expect(page.getByTestId("ticket-equivalent")).toHaveText(`≈ ${qty} BTC`);
-  expect(await page.evaluate(() => localStorage.getItem("sandchart.replay.qtyMode"))).toBe("quote");
+  expect(await page.evaluate(() => (JSON.parse(localStorage.getItem("sandchart.mock.settings") ?? "{}") as Record<string, unknown>)["replay.qtyMode"])).toBe("quote");
   await page.getByTestId("ticket-swap").click();
   await page.getByTestId("ticket-submit").click();
   await expect(ticket).toHaveCount(0);
