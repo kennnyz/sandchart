@@ -4,6 +4,7 @@
 //! holds providers as `Arc<dyn Provider>`.
 
 pub mod binance;
+pub mod net;
 
 use async_trait::async_trait;
 use futures::stream::BoxStream;
@@ -11,6 +12,7 @@ use sandchart_core::{Candle, Instrument, InstrumentId, Timeframe};
 use thiserror::Error;
 
 pub use binance::Binance;
+pub use net::{Endpoint, HostGate, Net};
 
 /// A candle from a live stream; `closed` is true once the bar is final.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +43,9 @@ pub enum ProviderError {
     Http { status: u16, body: String },
     #[error("unexpected response: {0}")]
     Parse(String),
+    /// The request was not sent: no module that is on lists the host.
+    #[error("{host} is not a host of a module that is on")]
+    HostNotAllowed { host: String },
 }
 
 #[async_trait]

@@ -70,7 +70,9 @@ impl From<&ProviderError> for ProblemDto {
                 (ProblemCode::RateLimited, Some(*retry_after_s))
             }
             ProviderError::Blocked { .. } => (ProblemCode::Blocked, None),
-            ProviderError::Http { .. } | ProviderError::Parse(_) => (ProblemCode::Other, None),
+            ProviderError::Http { .. }
+            | ProviderError::Parse(_)
+            | ProviderError::HostNotAllowed { .. } => (ProblemCode::Other, None),
         };
         Self {
             code,

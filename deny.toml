@@ -35,6 +35,14 @@ unused-allowed-license = "allow"
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
+# Every outgoing connection goes through `sandchart_data::net::Net` (ADR 0012). Clippy
+# keeps our own code from opening one past it; this keeps a new dependency from bringing
+# a network client of its own. Only the crates named as wrappers may depend on these.
+deny = [
+    { crate = "reqwest", wrappers = ["sandchart-data", "sandchart-app", "tauri-plugin-updater", "tauri"], reason = "HTTP goes through sandchart_data::net::Net; the updater plugin's client is gated in update.rs, and tauri uses it on Android and iOS only" },
+    { crate = "tokio-tungstenite", wrappers = ["sandchart-data"], reason = "WebSockets go through sandchart_data::net::Net" },
+    { crate = "tungstenite", wrappers = ["tokio-tungstenite"], reason = "WebSockets go through sandchart_data::net::Net" },
+]
 
 [sources]
 unknown-registry = "deny"

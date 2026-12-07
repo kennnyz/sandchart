@@ -62,6 +62,9 @@ fn current_blocker() -> Result<Option<InstallBlocker>, ProblemDto> {
     ))
 }
 
+// The updater plugin builds its own client and hands us the builder; this is the one
+// place outside `sandchart_data::net` that names it.
+#[allow(clippy::disallowed_types)]
 fn with_timeouts(
     client: reqwest::ClientBuilder,
     connect: Duration,
@@ -381,6 +384,8 @@ mod tests {
     }
 
     /// GETs `url` with 1 s connect and 200 ms read timeouts and reads the whole body.
+    // A client against a local test server, built the way the plugin builds its own.
+    #[allow(clippy::disallowed_types)]
     fn fetch_with_short_timeouts(url: String) -> reqwest::Error {
         // The plugin installs this provider in `check()`; another test may have done it here.
         let _ = rustls::crypto::ring::default_provider().install_default();

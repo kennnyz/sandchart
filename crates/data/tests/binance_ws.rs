@@ -1,5 +1,7 @@
 // tungstenite handshake callback signature
 #![allow(clippy::result_large_err)]
+// The local test server names the socket it accepts; the provider connects through `Net`.
+#![allow(clippy::disallowed_types)]
 
 use std::time::Duration;
 

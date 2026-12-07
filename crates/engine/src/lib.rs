@@ -182,6 +182,10 @@ impl Shared {
     /// Reflects a failed provider call in the connection state. Any other error than a
     /// network one is an answer from the exchange, so it counts as contact.
     pub(crate) fn note_error(&self, err: &ProviderError) {
+        // A request the host gate refused was never sent: it says nothing about the network.
+        if matches!(err, ProviderError::HostNotAllowed { .. }) {
+            return;
+        }
         if matches!(
             err,
             ProviderError::Network(_) | ProviderError::Blocked { .. }

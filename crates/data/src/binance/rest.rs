@@ -113,7 +113,7 @@ impl Binance {
                 .url(i)
                 .join(path)
                 .map_err(|e| ProviderError::Network(format!("bad base URL: {e}")))?;
-            let mut request = self.http.get(url).query(query);
+            let mut request = self.net.get(url)?.query(query);
             if let Some(t) = timeout {
                 request = request.timeout(t);
             }

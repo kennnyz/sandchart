@@ -14,13 +14,11 @@ use std::time::Duration;
 
 use futures::{SinkExt, StreamExt, stream, stream::BoxStream};
 use sandchart_core::{Instrument, Timeframe};
-use tokio::{net::TcpStream, time};
-use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream, connect_async,
-    tungstenite::{Error as WsError, Message},
-};
+use tokio::time;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use url::Url;
 
+use crate::net::{ConnectError, Net, Socket};
 use crate::{LiveCandle, ProviderError};
 
 use super::{Binance, Hosts, wire::WsEvent};
@@ -35,8 +33,6 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Some of these attempts may arrive all the same (a link frozen on the way), so every
 /// attempt takes a place in the budget the streams share ([`Hosts::connect_slot`]).
 const UNREACHABLE_MAX: Duration = Duration::from_secs(5);
-
-type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// Reconnect delays: `initial`, doubling up to `max`.
 #[derive(Debug, Clone, Copy)]
@@ -73,6 +69,7 @@ struct State {
     /// The host connected to (or to connect to next).
     host: usize,
     hosts: Hosts,
+    net: Net,
     inst: Instrument,
     backoff: Backoff,
     idle: Duration,
@@ -136,6 +133,7 @@ impl Binance {
             host: self.ws.order().next().unwrap_or(0),
             urls,
             hosts: self.ws.clone(),
+            net: self.net.clone(),
             inst: inst.clone(),
             backoff: self.backoff,
             idle: self.idle,
@@ -155,11 +153,16 @@ async fn next_item(mut st: State) -> Option<(Result<LiveCandle, ProviderError>, 
                 time::sleep(delay).await;
             }
             st.hosts.connect_slot(st.background).await;
-            let connected =
-                time::timeout(CONNECT_TIMEOUT, connect_async(st.urls[st.host].as_str())).await;
+            let connected = time::timeout(CONNECT_TIMEOUT, st.net.ws(&st.urls[st.host])).await;
             match connected {
-                Ok(Ok((socket, _))) => st.socket = Some(socket),
-                Ok(Err(e)) => {
+                Ok(Ok(socket)) => st.socket = Some(socket),
+                Ok(Err(ConnectError::NotAllowed(e))) => {
+                    // The module was turned off: nothing was sent, and the engine ends
+                    // this stream. Until it does, the next try waits like after a refusal.
+                    st.connect_failed(&e, true);
+                    return Some((Err(e), st));
+                }
+                Ok(Err(ConnectError::Failed(e))) => {
                     // Only an HTTP answer to the handshake comes from the exchange itself.
                     let reached = matches!(e, WsError::Http(_));
                     let err = st.connect_failed(e, reached);
@@ -233,7 +236,7 @@ mod tests {
 
     use sandchart_core::{Instrument, InstrumentId};
 
-    use super::{Backoff, IDLE_TIMEOUT, State};
+    use super::{Backoff, IDLE_TIMEOUT, Net, State};
     use crate::binance::{Hosts, RECONNECT_INITIAL, RECONNECT_MAX};
 
     #[test]
@@ -255,7 +258,8 @@ mod tests {
         let mut st = State {
             urls: vec![url.clone()],
             host: 0,
-            hosts: Hosts::new(vec![url]),
+            hosts: Hosts::new(vec![url.clone()]),
+            net: Net::new(Default::default(), IDLE_TIMEOUT),
             inst: Instrument {
                 id: InstrumentId {
                     source: "binance".into(),

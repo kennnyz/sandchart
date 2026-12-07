@@ -19,6 +19,7 @@ use sandchart_core::{Candle, Instrument, Timeframe};
 use tokio::time::{self, Instant};
 use url::Url;
 
+use crate::net::{Endpoint, HostGate, Net};
 use crate::{DayChange, LiveCandle, Provider, ProviderError};
 
 const SOURCE: &str = "binance";
@@ -44,7 +45,6 @@ const WS_HOSTS: [&str; 3] = [
     "wss://stream.binance.com:9443",
     "wss://stream.binance.com:443",
 ];
-const TIMEOUT: Duration = Duration::from_secs(10);
 /// No byte for this long means a frozen connection: give up on it and try the next host.
 const STALL_TIMEOUT: Duration = Duration::from_secs(10);
 const RECONNECT_INITIAL: Duration = Duration::from_secs(1);
@@ -61,7 +61,7 @@ const CONNECT_RESERVE: usize = 20;
 pub struct Binance {
     rest: Hosts,
     ws: Hosts,
-    http: reqwest::Client,
+    net: Net,
     backoff: ws::Backoff,
     idle: Duration,
 }
@@ -72,14 +72,25 @@ impl Binance {
     }
 
     /// Several equivalent hosts, tried in order; the one that last worked is tried first.
+    /// The provider may contact exactly these hosts.
     ///
     /// # Panics
     /// If either list is empty.
     pub fn with_hosts(rest: Vec<Url>, ws: Vec<Url>) -> Binance {
+        let gate = HostGate::new(rest.iter().chain(&ws).filter_map(Endpoint::of));
+        Binance::with_gate(rest, ws, Arc::new(gate))
+    }
+
+    /// Like [`Binance::with_hosts`] behind a gate that is shared with others, so the
+    /// hosts are contacted only while that gate allows them.
+    ///
+    /// # Panics
+    /// If either list is empty.
+    pub fn with_gate(rest: Vec<Url>, ws: Vec<Url>, gate: Arc<HostGate>) -> Binance {
         Binance {
             rest: Hosts::new(rest),
             ws: Hosts::new(ws),
-            http: http_client(STALL_TIMEOUT),
+            net: Net::new(gate, STALL_TIMEOUT),
             backoff: ws::Backoff::new(RECONNECT_INITIAL, RECONNECT_MAX),
             idle: ws::IDLE_TIMEOUT,
         }
@@ -94,7 +105,7 @@ impl Binance {
     /// Override how long a REST response may send nothing before the host counts as
     /// frozen (default 10 s).
     pub fn with_stall_timeout(mut self, stall: Duration) -> Binance {
-        self.http = http_client(stall);
+        self.net = Net::new(Arc::clone(self.net.gate()), stall);
         self
     }
 
@@ -114,19 +125,6 @@ impl Binance {
         };
         Binance::with_hosts(parse(&REST_HOSTS), parse(&WS_HOSTS))
     }
-}
-
-/// A kept connection that sat unused for half the stall timeout is not used again: its
-/// link may have died meanwhile (a VPN that went away), and a request on it would wait out
-/// the whole stall timeout. Requests in a row, as when paging, still share one connection.
-fn http_client(stall: Duration) -> reqwest::Client {
-    reqwest::Client::builder()
-        .timeout(TIMEOUT)
-        .read_timeout(stall)
-        .pool_idle_timeout(stall / 2)
-        .user_agent(concat!("sandchart/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .expect("HTTP client with static configuration must build")
 }
 
 /// Equivalent base URLs and the index of the one to try first, shared by every request

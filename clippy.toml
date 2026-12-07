@@ -1,0 +1,23 @@
+# Every outgoing connection goes through `sandchart_data::net::Net`, which asks the host
+# gate first (ADR 0012). These types and functions would open one past it. An `#[allow]`
+# with a reason is needed at each use: `net.rs`, the updater's client and tests.
+# `allow-invalid`: most crates of the workspace do not have these paths at all.
+disallowed-types = [
+    { path = "reqwest::Client", reason = "use sandchart_data::net::Net", allow-invalid = true },
+    { path = "reqwest::ClientBuilder", reason = "use sandchart_data::net::Net", allow-invalid = true },
+    { path = "reqwest::blocking::Client", reason = "use sandchart_data::net::Net", allow-invalid = true },
+    { path = "reqwest::blocking::ClientBuilder", reason = "use sandchart_data::net::Net", allow-invalid = true },
+    { path = "tokio::net::TcpStream", reason = "use sandchart_data::net::Net", allow-invalid = true },
+    { path = "tokio::net::TcpSocket", reason = "use sandchart_data::net::Net", allow-invalid = true },
+    { path = "tokio::net::UdpSocket", reason = "use sandchart_data::net::Net", allow-invalid = true },
+    { path = "std::net::TcpStream", reason = "use sandchart_data::net::Net" },
+    { path = "std::net::UdpSocket", reason = "use sandchart_data::net::Net" },
+]
+disallowed-methods = [
+    { path = "reqwest::get", reason = "use sandchart_data::net::Net", allow-invalid = true },
+    { path = "tokio_tungstenite::connect_async", reason = "use sandchart_data::net::Net", allow-invalid = true },
+    { path = "tokio_tungstenite::connect_async_with_config", reason = "use sandchart_data::net::Net", allow-invalid = true },
+    { path = "tokio_tungstenite::connect_async_tls_with_config", reason = "use sandchart_data::net::Net", allow-invalid = true },
+    { path = "tokio_tungstenite::client_async", reason = "use sandchart_data::net::Net", allow-invalid = true },
+    { path = "tokio::net::lookup_host", reason = "use sandchart_data::net::Net", allow-invalid = true },
+]
