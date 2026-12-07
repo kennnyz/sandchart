@@ -55,7 +55,7 @@ Download the file for your system from the [Releases](../../releases) page:
 
 The builds are not signed with an OS code-signing certificate yet, so the operating system will warn you the first time. Updates are signed with the project's own key (see [Updates](#updates)).
 
-Each version may migrate the local database (watchlist, cache, indicator settings, drawings, alerts). The data is kept, but an older version refuses to open a migrated database: 0.6 moved it to schema 7, which 0.5 cannot read; 0.7 keeps schema 7. Back up the file first if you may want to go back. `sandchart-mcp` never migrates a database an older app still uses; update the app first.
+Each version may migrate the local database (watchlist, cache, indicator settings, drawings, alerts). The data is kept, but an older version refuses to open a migrated database: 0.6 moved it to schema 7, which 0.5 cannot read; 0.7 keeps schema 7; 0.8 moves it to schema 8 (settings and modules), which 0.7 and its `sandchart-mcp` cannot read. Back up the file first if you may want to go back. `sandchart-mcp` never migrates a database an older app still uses; update the app first.
 
 ### macOS
 
@@ -231,7 +231,11 @@ Contributors and coding agents: see [AGENTS.md](AGENTS.md).
 
 ## Privacy and network
 
-Sandchart holds no exchange API keys, has no accounts and sends no telemetry. The only outgoing connections are to the hosts of its modules:
+Sandchart holds no exchange API keys, has no accounts and sends no telemetry. The only outgoing connections are to the hosts of its modules. **Settings → Modules** (Cmd/Ctrl+comma) lists every module with its hosts and its switch. A module that is off makes no requests: the app refuses a connection to a host that no module that is on declares, before anything is sent. Its cached candles stay and its charts open from the cache; its alerts wait until it is on again. **Clear data** on a module that is off deletes its cached candles and nothing you made.
+
+The list is what Sandchart's own code contacts. A system proxy, the system's DNS resolver and certificate checks of the operating system work as for any program.
+
+The modules:
 
 **Binance spot** (on until you turn it off):
 
@@ -244,7 +248,7 @@ Sandchart holds no exchange API keys, has no accounts and sends no telemetry. Th
 - `github.com` (the static update file `latest.json`, and the download link for an update, which redirects to the next host)
 - `*.githubusercontent.com` (the update file itself; today GitHub serves it from `release-assets.githubusercontent.com`, and it has moved it between hosts under this name before)
 
-The update requests are plain downloads of public files. Nothing about you or your charts is sent. To stop the automatic check, click the version in the status bar and turn off **Check automatically**.
+The update requests are plain downloads of public files. Nothing about you or your charts is sent. To stop the automatic check, turn off **Check automatically** in **Settings → About** or in the menu of the version in the status bar.
 
 Alerts add no host: their live prices come from the same WebSocket hosts as the chart's, and their notifications are shown by your operating system, with no push service in between.
 

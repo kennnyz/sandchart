@@ -78,7 +78,7 @@ Every tool returns one JSON object, as structured content and as the same JSON i
 
 ### search_instruments
 
-Finds pairs by symbol. The first call after the server starts refreshes the pair list from the exchange; if that fails, the cached list answers with a `warning`.
+Finds pairs by symbol. The first call after the server starts refreshes the pair list from the exchange; if that fails, the cached list answers with a `warning`. While the pair's module is off in the app, its pairs are not offered and the tool fails with `cannot refresh the instrument list: the module "binance" is off; turn it on in the settings`.
 
 | Input | |
 | --- | --- |
@@ -125,7 +125,7 @@ Candles, oldest first, from the local cache; candles that are missing are fetche
 }
 ```
 
-`ticks` is `[open, high, low, close, volume]` in ticks. `atHistoryStart` is true when nothing older exists. `warning` is set when the exchange could not be reached and the cache answered.
+`ticks` is `[open, high, low, close, volume]` in ticks. `atHistoryStart` is true when nothing older exists. `warning` is set when the exchange could not be reached and the cache answered, or when the pair's module is off in the app: then no request is made and only cached candles come back.
 
 ### list_indicators
 
@@ -903,14 +903,16 @@ The server and the app may run at the same time. Both use the same SQLite file i
 - Drawings the agent saves appear on your chart the next time the app loads that pair.
 - Indicators you install or remove in the app reach the server when it starts again (most agents restart it with a new session).
 - Alerts the agent sets or deletes are armed or disarmed by a running app within a few seconds, and show in its alerts panel. While the app is closed they are stored and start when the app starts.
+- Modules you turn off or on in the app's settings reach a running server within about 2 seconds. A module that is off makes no request from the server either: candle tools answer from the cache with a `warning`. The server has no tool to switch a module.
 - The server works while the app is closed too: candles, indicators, drawings and replays need only the database (and the exchange for candles that are not cached yet).
 
 ## Privacy
 
-The server adds no host. It talks only to the market-data hosts in [Privacy and network](../README.md#privacy-and-network) (`data-api.binance.vision` for the instrument list and candles, or Binance's other public hosts when that one does not work), through the same client as the app: the instrument list once per process, the newest candles on each candle call, older ones only when they are not cached. It opens no port and listens on no network; it only reads stdin and writes stdout. In [agent replay mode](#agent-replay-mode) the server adds no outgoing host either; the model is called by your own agent program, not by Sandchart. Outside Sandchart's own folders (its database, installed indicators and compiled-module cache) it reads only the `.replay` file you name through `run_replay`. In agent replay mode `replay_save` also writes: it creates a new `.replay` file at the absolute path the agent names, in a folder that exists, and never overwrites a file. Your agent sees what the tools return; what the agent does with it is up to the agent and its provider.
+The server adds no host and follows the app's module switches. It talks only to the market-data hosts in [Privacy and network](../README.md#privacy-and-network) (`data-api.binance.vision` for the instrument list and candles, or Binance's other public hosts when that one does not work), through the same client as the app: the instrument list once per process, the newest candles on each candle call, older ones only when they are not cached. It opens no port and listens on no network; it only reads stdin and writes stdout. In [agent replay mode](#agent-replay-mode) the server adds no outgoing host either; the model is called by your own agent program, not by Sandchart. Outside Sandchart's own folders (its database, installed indicators and compiled-module cache) it reads only the `.replay` file you name through `run_replay`. In agent replay mode `replay_save` also writes: it creates a new `.replay` file at the absolute path the agent names, in a folder that exists, and never overwrites a file. Your agent sees what the tools return; what the agent does with it is up to the agent and its provider.
 
 ## Troubleshooting
 
+- **"the module "binance" is off; turn it on in the settings"**: the module was turned off in the app (**Settings → Modules**). Turn it on there; the server follows within 2 seconds.
 - **"database schema version 7 is newer than supported version 6"**: the app is newer than the server. Install the server of the same version.
 - **"database schema version 5 is older than this program's version 6; update the Sandchart app first"**: the server is newer than the app. Update the app and start it once; it upgrades its database, and the server then opens it.
 - **"database is locked"**: the other program held a write for more than 5 seconds. Try again.
