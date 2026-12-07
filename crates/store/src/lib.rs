@@ -1,5 +1,5 @@
 //! SQLite cache for instruments, candles, history-start markers, the watchlist, the chart
-//! indicators, drawings and alerts.
+//! indicators, drawings, alerts and the app's settings.
 //!
 //! All prices and volumes are stored as `INTEGER` ticks; floats never touch the database.
 
@@ -421,6 +421,44 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Every stored setting as `(key, JSON text)`, ordered by key. A key the user never
+    /// set has no row.
+    pub fn settings(&self) -> Result<Vec<(String, String)>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT key, value FROM settings ORDER BY key")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Writes settings as `(key, JSON text)` in one transaction and returns how many of
+    /// `items` were written, in their order. With `keep_existing` a key that already has
+    /// a row is left as it is. `now` is milliseconds since the epoch.
+    pub fn set_settings(
+        &mut self,
+        items: &[(&str, &str)],
+        now: i64,
+        keep_existing: bool,
+    ) -> Result<Vec<bool>, StoreError> {
+        let tx = write(&mut self.conn)?;
+        let mut written = Vec::with_capacity(items.len());
+        {
+            let mut stmt = tx.prepare_cached(if keep_existing {
+                "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (key) DO NOTHING"
+            } else {
+                "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value,
+                                                 updated_at = excluded.updated_at"
+            })?;
+            for (key, value) in items {
+                written.push(stmt.execute(params![key, value, now])? > 0);
+            }
+        }
+        tx.commit()?;
+        Ok(written)
     }
 
     pub fn watchlist(&self) -> Result<Vec<InstrumentId>, StoreError> {

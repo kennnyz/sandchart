@@ -202,12 +202,12 @@ fn migrations_go_down_and_up() {
     {
         let mut store = Store::open(&path).unwrap();
         store.upsert_instruments(&[instrument("BTCUSDT")]).unwrap();
-        assert_eq!(table_count(&path), 9);
+        assert_eq!(table_count(&path), 10);
         store.migrate_down_to(0).unwrap();
         assert_eq!(table_count(&path), 0);
     }
     let store = Store::open(&path).unwrap();
-    assert_eq!(table_count(&path), 9);
+    assert_eq!(table_count(&path), 10);
     assert_eq!(store.instrument(&id("BTCUSDT")).unwrap(), None);
 }
 
@@ -242,7 +242,7 @@ fn indicator_migration_goes_down_to_1_and_up_again() {
         assert_eq!(rusqlite_count(&path), 4);
     }
     let store = Store::open(&path).unwrap();
-    assert_eq!(rusqlite_count(&path), 9);
+    assert_eq!(rusqlite_count(&path), 10);
     assert!(store.indicator_modules().unwrap().is_empty());
 }
 
@@ -320,7 +320,7 @@ fn drawing_migration_goes_down_to_2_and_up_again() {
         assert_eq!(store.indicator_modules().unwrap().len(), 1);
     }
     let store = Store::open(&path).unwrap();
-    assert_eq!(rusqlite_count(&path), 9);
+    assert_eq!(rusqlite_count(&path), 10);
     assert!(store.drawings(&id("BTCUSDT")).unwrap().is_empty());
 }
 
@@ -561,7 +561,7 @@ fn alert_migration_goes_down_to_3_and_up_again() {
         assert_eq!(rows, 1);
     }
     let store = Store::open(&path).unwrap();
-    assert_eq!(rusqlite_count(&path), 9);
+    assert_eq!(rusqlite_count(&path), 10);
     assert!(store.alerts().unwrap().is_empty());
 }
 
@@ -828,7 +828,7 @@ fn two_processes_opening_an_old_file_migrate_it_once() {
     let version: u32 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 7);
+    assert_eq!(version, 8);
 }
 
 #[test]
@@ -861,7 +861,7 @@ fn a_second_process_never_migrates_an_older_apps_database() {
             err,
             StoreError::SchemaTooOld {
                 found: 3,
-                supported: 7
+                supported: 8
             }
         ),
         "{err:?}"
@@ -1116,4 +1116,131 @@ fn delete_drawings_removes_them_and_their_alerts_together() {
         .collect();
     assert_eq!(left, vec!["c".to_owned()]);
     assert!(store.alerts().unwrap().is_empty());
+}
+
+#[test]
+fn settings_migration_goes_down_to_7_and_up_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sandchart.db");
+    {
+        let mut store = Store::open(&path).unwrap();
+        store
+            .set_settings(&[("appearance.theme", "\"light\"")], 1, false)
+            .unwrap();
+        store.upsert_instruments(&[instrument("BTCUSDT")]).unwrap();
+        store.migrate_down_to(7).unwrap();
+        assert_eq!(rusqlite_count(&path), 9);
+    }
+    let store = Store::open(&path).unwrap();
+    assert_eq!(rusqlite_count(&path), 10);
+    assert_eq!(store.settings().unwrap(), vec![], "every default again");
+    assert!(
+        store.instrument(&id("BTCUSDT")).unwrap().is_some(),
+        "nothing else is touched"
+    );
+}
+
+fn setting_rows(path: &std::path::Path) -> Vec<(String, String, i64)> {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    let mut stmt = conn
+        .prepare("SELECT key, value, updated_at FROM settings ORDER BY key")
+        .unwrap();
+    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn settings_are_written_replaced_and_read_ordered_by_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sandchart.db");
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.settings().unwrap(), vec![]);
+
+    let written = store
+        .set_settings(
+            &[("chart.magnet", "true"), ("appearance.theme", "\"light\"")],
+            10,
+            false,
+        )
+        .unwrap();
+    assert_eq!(written, [true, true]);
+    assert_eq!(
+        store.settings().unwrap(),
+        [
+            ("appearance.theme".to_owned(), "\"light\"".to_owned()),
+            ("chart.magnet".to_owned(), "true".to_owned()),
+        ]
+    );
+
+    store
+        .set_settings(&[("chart.magnet", "false")], 20, false)
+        .unwrap();
+    assert_eq!(
+        setting_rows(&path),
+        [
+            ("appearance.theme".to_owned(), "\"light\"".to_owned(), 10),
+            ("chart.magnet".to_owned(), "false".to_owned(), 20),
+        ]
+    );
+}
+
+#[test]
+fn keep_existing_leaves_a_stored_setting_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sandchart.db");
+    let mut store = Store::open(&path).unwrap();
+    store
+        .set_settings(&[("chart.magnet", "true")], 10, false)
+        .unwrap();
+    let written = store
+        .set_settings(
+            &[("chart.magnet", "false"), ("updates.auto", "false")],
+            20,
+            true,
+        )
+        .unwrap();
+    assert_eq!(written, [false, true]);
+    assert_eq!(
+        setting_rows(&path),
+        [
+            ("chart.magnet".to_owned(), "true".to_owned(), 10),
+            ("updates.auto".to_owned(), "false".to_owned(), 20),
+        ]
+    );
+}
+
+#[test]
+fn a_second_process_sees_a_written_setting() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sandchart.db");
+    let mut app = Store::open(&path).unwrap();
+    let server = Store::open_existing(&path).unwrap();
+    let before = server.data_version().unwrap();
+    app.set_settings(&[("module.binance.enabled", "false")], 1, false)
+        .unwrap();
+    assert_ne!(server.data_version().unwrap(), before);
+    assert_eq!(
+        server.settings().unwrap(),
+        [("module.binance.enabled".to_owned(), "false".to_owned())]
+    );
+}
+
+#[test]
+fn a_second_process_refuses_a_database_without_the_settings_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sandchart.db");
+    Store::open(&path).unwrap().migrate_down_to(7).unwrap();
+    let err = Store::open_existing(&path).err().expect("refused");
+    assert!(
+        matches!(
+            err,
+            StoreError::SchemaTooOld {
+                found: 7,
+                supported: 8
+            }
+        ),
+        "{err:?}"
+    );
 }
