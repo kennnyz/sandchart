@@ -29,6 +29,8 @@ type Opened = Vec<(Timeframe, mpsc::UnboundedSender<LiveItem>)>;
 struct FakeProvider {
     instruments: Mutex<Vec<Instrument>>,
     opened: Mutex<HashMap<String, Opened>>,
+    /// The timeframes of the streams opened as background ones, in order.
+    background: Mutex<Vec<Timeframe>>,
 }
 
 #[async_trait]
@@ -61,6 +63,11 @@ impl Provider for FakeProvider {
             .push((tf, tx));
         futures::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|i| (i, rx)) })
             .boxed()
+    }
+
+    fn live_background(&self, inst: &Instrument, tf: Timeframe) -> BoxStream<'static, LiveItem> {
+        self.background.lock().unwrap().push(tf);
+        self.live(inst, tf)
     }
 }
 
@@ -355,6 +362,8 @@ async fn the_charts_stream_is_shared_and_the_own_one_comes_back_when_it_ends() {
         f.provider.open("BTCUSDT") == [Timeframe::H1]
     })
     .await;
+    // Only the engine's own stream is a background one: the chart's streams connect first.
+    assert_eq!(*f.provider.background.lock().unwrap(), [Timeframe::M1]);
 
     let p = &f.provider;
     p.send("BTCUSDT", Timeframe::H1, bar(0, 10_010, 10_100, 10_050));
@@ -850,14 +859,22 @@ async fn every_alert_of_a_burst_is_reported_to_a_receiver_that_reads_late() {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    // The engine writes a fired alert to the store first and reports it after, so the last
+    // report can come a moment after the store shows every alert as fired.
     let mut fired = 0;
-    loop {
-        match late.try_recv() {
-            Ok(AlertEvent::Fired(_)) => fired += 1,
-            Ok(AlertEvent::Changed) => {}
-            Err(broadcast::error::TryRecvError::Empty) => break,
-            Err(e) => panic!("{e}"),
+    for _ in 0..500 {
+        loop {
+            match late.try_recv() {
+                Ok(AlertEvent::Fired(_)) => fired += 1,
+                Ok(AlertEvent::Changed) => {}
+                Err(broadcast::error::TryRecvError::Empty) => break,
+                Err(e) => panic!("{e}"),
+            }
         }
+        if fired == sandchart_store::MAX_ACTIVE_ALERTS {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(fired, sandchart_store::MAX_ACTIVE_ALERTS);
 }

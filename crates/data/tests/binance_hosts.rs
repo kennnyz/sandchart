@@ -193,3 +193,53 @@ async fn when_every_host_fails_the_current_hosts_error_is_returned() {
         "{err}"
     );
 }
+
+/// A host that answers the first request of every connection and nothing after it, like a
+/// kept connection whose link died while it sat unused (a VPN that went away and came
+/// back). Counts the connections it accepted.
+async fn host_with_dying_connections() -> (Url, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let counter = accepted.clone();
+    tokio::spawn(async move {
+        while let Ok((mut tcp, _)) = listener.accept().await {
+            counter.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let _ = tcp.read(&mut buf).await;
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                    KLINES.len()
+                );
+                let _ = tcp.write_all(head.as_bytes()).await;
+                let _ = tcp.write_all(KLINES.as_bytes()).await;
+                // Later requests on this connection are read and never answered.
+                while matches!(tcp.read(&mut buf).await, Ok(n) if n > 0) {}
+            });
+        }
+    });
+    (url, accepted)
+}
+
+/// Issue 18: the first request after the network came back must not wait out the stall
+/// timeout on a connection kept from before.
+#[tokio::test]
+async fn a_connection_kept_unused_for_a_while_is_not_trusted() {
+    let (host, accepted) = host_with_dying_connections().await;
+    let p = provider(vec![host]);
+    p.history(&instrument(), Timeframe::H1, None, 1000)
+        .await
+        .unwrap();
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
+
+    tokio::time::sleep(STALL).await;
+    let started = Instant::now();
+    let candles = p
+        .history(&instrument(), Timeframe::H1, None, 1000)
+        .await
+        .unwrap();
+    assert!(!candles.is_empty());
+    assert!(started.elapsed() < STALL, "{:?}", started.elapsed());
+    assert_eq!(accepted.load(Ordering::SeqCst), 2, "a new connection");
+}

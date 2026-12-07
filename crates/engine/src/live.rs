@@ -177,7 +177,11 @@ async fn run(
     stream_slot: StreamGuard,
     own: bool,
 ) {
-    let mut stream = provider.live(&inst, tf);
+    let mut stream = if own {
+        provider.live_background(&inst, tf)
+    } else {
+        provider.live(&inst, tf)
+    };
     let mut gap = GapGuard {
         shared: shared.clone(),
         open: false,

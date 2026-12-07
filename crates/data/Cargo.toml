@@ -20,5 +20,5 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["c
 url = "2"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "test-util", "time"] }
 wiremock = "0.6"

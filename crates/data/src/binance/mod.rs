@@ -5,8 +5,9 @@ mod wire;
 mod ws;
 
 use std::{
+    collections::VecDeque,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -15,6 +16,7 @@ use std::{
 use async_trait::async_trait;
 use futures::stream::BoxStream;
 use sandchart_core::{Candle, Instrument, Timeframe};
+use tokio::time::{self, Instant};
 use url::Url;
 
 use crate::{DayChange, LiveCandle, Provider, ProviderError};
@@ -47,6 +49,14 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 const STALL_TIMEOUT: Duration = Duration::from_secs(10);
 const RECONNECT_INITIAL: Duration = Duration::from_secs(1);
 const RECONNECT_MAX: Duration = Duration::from_secs(30);
+/// Binance allows 300 connections per 5 minutes per IP ("WebSocket Streams", limits). All
+/// live streams of the provider together stay a third under it, on every host taken as one:
+/// an attempt that timed out or met a link that froze later may still have arrived.
+const CONNECT_BUDGET: usize = 200;
+const CONNECT_WINDOW: Duration = Duration::from_secs(300);
+/// Places of the budget that background streams (alerts) leave free, so the stream of a
+/// chart connects at once when the network is back after they used up their share.
+const CONNECT_RESERVE: usize = 20;
 
 pub struct Binance {
     rest: Hosts,
@@ -88,8 +98,8 @@ impl Binance {
         self
     }
 
-    /// Override how long the live stream may stay silent before it is
-    /// treated as dropped (default 60 s).
+    /// Override how long the live stream may stay silent before it is pinged; as long
+    /// again without an answer and it is treated as dropped (default 5 s).
     pub fn with_idle_timeout(mut self, idle: Duration) -> Binance {
         self.idle = idle;
         self
@@ -106,10 +116,14 @@ impl Binance {
     }
 }
 
+/// A kept connection that sat unused for half the stall timeout is not used again: its
+/// link may have died meanwhile (a VPN that went away), and a request on it would wait out
+/// the whole stall timeout. Requests in a row, as when paging, still share one connection.
 fn http_client(stall: Duration) -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(TIMEOUT)
         .read_timeout(stall)
+        .pool_idle_timeout(stall / 2)
         .user_agent(concat!("sandchart/", env!("CARGO_PKG_VERSION")))
         .build()
         .expect("HTTP client with static configuration must build")
@@ -121,6 +135,8 @@ fn http_client(stall: Duration) -> reqwest::Client {
 pub(super) struct Hosts {
     urls: Arc<[Url]>,
     current: Arc<AtomicUsize>,
+    /// When the connection attempts of the last [`CONNECT_WINDOW`] began, oldest first.
+    connects: Arc<Mutex<VecDeque<Instant>>>,
 }
 
 impl Hosts {
@@ -129,6 +145,35 @@ impl Hosts {
         Hosts {
             urls: urls.into(),
             current: Arc::new(AtomicUsize::new(0)),
+            connects: Arc::default(),
+        }
+    }
+
+    /// Takes a place in the connection budget, waiting for one when the last
+    /// [`CONNECT_WINDOW`] already saw [`CONNECT_BUDGET`] attempts. Whatever the streams do,
+    /// no window of that length holds more attempts than the budget; while it is used up
+    /// the streams take turns as places come free. A `background` stream stops
+    /// [`CONNECT_RESERVE`] places earlier, so a chart's stream waits only once chart streams
+    /// alone made that many attempts in the window, and then gets the next free place.
+    pub(super) async fn connect_slot(&self, background: bool) {
+        let limit = CONNECT_BUDGET - if background { CONNECT_RESERVE } else { 0 };
+        loop {
+            let free_at = {
+                let mut log = self.connects.lock().unwrap_or_else(PoisonError::into_inner);
+                let now = Instant::now();
+                while log.front().is_some_and(|t| now - *t >= CONNECT_WINDOW) {
+                    log.pop_front();
+                }
+                // Fewer than `limit` attempts remain once this one is a window old.
+                match log.len().checked_sub(limit).and_then(|i| log.get(i)) {
+                    Some(blocking) => *blocking + CONNECT_WINDOW,
+                    None => {
+                        log.push_back(now);
+                        return;
+                    }
+                }
+            };
+            time::sleep_until(free_at).await;
         }
     }
 
@@ -178,10 +223,131 @@ impl Provider for Binance {
         inst: &Instrument,
         tf: Timeframe,
     ) -> BoxStream<'static, Result<LiveCandle, ProviderError>> {
-        self.live_stream(inst, tf)
+        self.live_stream(inst, tf, false)
+    }
+
+    fn live_background(
+        &self,
+        inst: &Instrument,
+        tf: Timeframe,
+    ) -> BoxStream<'static, Result<LiveCandle, ProviderError>> {
+        self.live_stream(inst, tf, true)
     }
 
     async fn day_changes(&self, insts: &[Instrument]) -> Result<Vec<DayChange>, ProviderError> {
         self.fetch_day_changes(insts).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hosts() -> Hosts {
+        Hosts::new(vec![Url::parse("ws://127.0.0.1:1").unwrap()])
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_connection_budget_is_free_until_it_is_used_up() {
+        let hosts = hosts();
+        let start = Instant::now();
+        for _ in 0..CONNECT_BUDGET {
+            hosts.connect_slot(false).await;
+        }
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        // The next attempt waits until the oldest one is a whole window old.
+        hosts.connect_slot(false).await;
+        assert_eq!(start.elapsed(), CONNECT_WINDOW);
+    }
+
+    /// Issue 18 with many alerts: 31 background streams that reconnect without end use up
+    /// their share, and the chart's stream still connects at once, every time it asks at the
+    /// pace of an unreachable exchange (an attempt every 15 s); the total stays in the budget.
+    #[tokio::test(start_paused = true)]
+    async fn a_chart_stream_does_not_wait_behind_background_streams() {
+        let hosts = hosts();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let background: Vec<_> = (0..31)
+            .map(|_| {
+                let (hosts, log) = (hosts.clone(), log.clone());
+                tokio::spawn(async move {
+                    loop {
+                        hosts.connect_slot(true).await;
+                        log.lock().unwrap().push(Instant::now());
+                        time::sleep(Duration::from_secs(1)).await;
+                    }
+                })
+            })
+            .collect();
+        // The background streams have been at it for two windows when the chart opens.
+        time::sleep(CONNECT_WINDOW * 2).await;
+        for _ in 0..(CONNECT_WINDOW * 2).as_secs() / 15 {
+            let asked = Instant::now();
+            hosts.connect_slot(false).await;
+            assert_eq!(asked.elapsed(), Duration::ZERO, "the chart waited");
+            log.lock().unwrap().push(Instant::now());
+            time::sleep(Duration::from_secs(15)).await;
+        }
+        background.iter().for_each(|s| s.abort());
+
+        let mut at = log.lock().unwrap().clone();
+        at.sort();
+        for (i, first) in at.iter().enumerate() {
+            let within = at[i..]
+                .iter()
+                .take_while(|t| **t - *first < CONNECT_WINDOW)
+                .count();
+            assert!(within <= CONNECT_BUDGET, "{within} attempts in one window");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn background_streams_leave_the_reserve_free() {
+        let hosts = hosts();
+        let start = Instant::now();
+        for _ in 0..CONNECT_BUDGET - CONNECT_RESERVE {
+            hosts.connect_slot(true).await;
+        }
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        hosts.connect_slot(true).await;
+        assert_eq!(start.elapsed(), CONNECT_WINDOW, "a background stream waits");
+    }
+
+    /// Hypothesis 3 of the December review: 32 streams (the engine's `MAX_LIVE_STREAMS`)
+    /// that are dropped at once and reconnect as fast as their delays allow passed 300
+    /// connections in 5 minutes. With the shared budget no 5 minutes hold more than 200.
+    #[tokio::test(start_paused = true)]
+    async fn streams_that_reconnect_without_end_stay_inside_the_budget() {
+        let hosts = hosts();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let streams: Vec<_> = (0..32)
+            .map(|_| {
+                let (hosts, log) = (hosts.clone(), log.clone());
+                tokio::spawn(async move {
+                    loop {
+                        hosts.connect_slot(false).await;
+                        log.lock().unwrap().push(Instant::now());
+                        time::sleep(Duration::from_secs(1)).await;
+                    }
+                })
+            })
+            .collect();
+        time::sleep(CONNECT_WINDOW * 4).await;
+        streams.iter().for_each(|s| s.abort());
+
+        let mut at = log.lock().unwrap().clone();
+        at.sort();
+        assert!(
+            at.len() >= 4 * CONNECT_BUDGET,
+            "the budget is used: {}",
+            at.len()
+        );
+        for (i, first) in at.iter().enumerate() {
+            let within = at[i..]
+                .iter()
+                .take_while(|t| **t - *first < CONNECT_WINDOW)
+                .count();
+            assert!(within <= CONNECT_BUDGET, "{within} attempts in one window");
+        }
     }
 }

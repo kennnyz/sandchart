@@ -68,6 +68,17 @@ pub trait Provider: Send + Sync {
         tf: Timeframe,
     ) -> BoxStream<'static, Result<LiveCandle, ProviderError>>;
 
+    /// Live updates nobody is looking at (the engine's alert streams): the same stream as
+    /// [`Provider::live`], but its connection attempts may wait so that a chart's stream
+    /// connects first when attempts are scarce. The default makes no difference.
+    fn live_background(
+        &self,
+        inst: &Instrument,
+        tf: Timeframe,
+    ) -> BoxStream<'static, Result<LiveCandle, ProviderError>> {
+        self.live(inst, tf)
+    }
+
     /// 24 h changes for the given instruments. Sources without quotes keep
     /// the default, which returns nothing.
     async fn day_changes(&self, _insts: &[Instrument]) -> Result<Vec<DayChange>, ProviderError> {
