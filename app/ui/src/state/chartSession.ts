@@ -193,8 +193,9 @@ export class ChartSession {
     try {
       const older = await this.backend.getCandles(id, tf, first.time);
       if (gen !== this.gen) return;
-      // An empty page with a warning is a failure, not the start of history.
-      if (older.warning && older.time.length === 0) {
+      // An empty page with a warning is a failure, not the start of history; a module that is
+      // off has only its cache, and the end of it is the end of what there is.
+      if (older.warning && older.warning.code !== "module_off" && older.time.length === 0) {
         this.fail("older", older.warning);
         return;
       }
@@ -266,6 +267,11 @@ export class ChartSession {
     this.replaceOnLoad = false;
     this.set({ status: "ready", instrument: page.instrument });
     this.bump();
+    if (page.warning?.code === "module_off") {
+      // Nothing to retry and no live stream: the chart is opened again when the module is on.
+      this.warn("latest", page.warning);
+      return;
+    }
     if (page.warning) this.fail("latest", page.warning);
     else this.recovered("latest");
     if (this.liveGen !== gen) await this.subscribe(gen);

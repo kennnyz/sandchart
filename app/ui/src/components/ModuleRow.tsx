@@ -1,0 +1,146 @@
+import { ChevronDown, ChevronRight } from "lucide-react";
+import { useState } from "react";
+import type { ModuleHost, ModuleInfo } from "../backend/types";
+import { t } from "../i18n";
+import { moduleTitle, optional } from "../labels";
+import type { ModuleController } from "../state/modules";
+
+/** "1 204 310": thousands apart, in every language. */
+export function formatCount(n: number): string {
+  return String(n).replace(/\B(?=(\d{3})+$)/g, " ");
+}
+
+/** A host as the user types it: the port only when it is not the scheme's own. */
+function hostName(h: ModuleHost): string {
+  const usual = h.scheme === "http" || h.scheme === "ws" ? 80 : 443;
+  return h.port === usual ? h.name : `${h.name}:${h.port}`;
+}
+
+export interface ModuleRowProps {
+  module: ModuleInfo;
+  modules: ModuleController;
+  /** The update check runs by itself; shown in the row of the module that has no data. */
+  autoCheck: boolean;
+}
+
+/**
+ * One module in the settings: what it is, its switch, and behind the arrow the hosts it
+ * contacts and the button that deletes its cached candles.
+ */
+export function ModuleRow({ module: m, modules, autoCheck }: ModuleRowProps) {
+  const [open, setOpen] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const title = moduleTitle(m.id);
+  const desc = optional(`module.${m.id}.desc`);
+  const busy = modules.busy.has(m.id);
+  const data =
+    m.sources.length === 0
+      ? t(autoCheck ? "modules.autoCheck.on" : "modules.autoCheck.off")
+      : m.candles > 0
+        ? t("modules.candles", { n: formatCount(m.candles) })
+        : t("modules.noData");
+  const detail = `module-detail-${m.id}`;
+  return (
+    <div className="module" data-testid={`module-${m.id}`} data-enabled={m.enabled}>
+      <div className="module-head">
+        <button
+          type="button"
+          className="icon-button"
+          aria-expanded={open}
+          aria-controls={detail}
+          aria-label={t(open ? "modules.hide" : "modules.show", { name: title })}
+          title={t(open ? "modules.hide" : "modules.show", { name: title })}
+          data-testid={`module-expand-${m.id}`}
+          onClick={() => setOpen(!open)}
+        >
+          {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+        </button>
+        <div className="module-main">
+          <div className="module-title">{title}</div>
+          {desc && <div className="settings-hint">{desc}</div>}
+          <div className="settings-hint mono" data-testid={`module-meta-${m.id}`}>
+            {t("modules.hosts", { n: m.hosts.length })} · {data}
+          </div>
+        </div>
+        {m.switch === "fixed" ? (
+          <span className="settings-hint module-fixed">{t("modules.state.fixed")}</span>
+        ) : (
+          <button
+            type="button"
+            className="settings-switch module-switch"
+            role="switch"
+            aria-checked={m.enabled}
+            aria-label={title}
+            disabled={busy}
+            data-testid={`module-switch-${m.id}`}
+            onClick={() => void modules.setEnabled(m.id, !m.enabled)}
+          >
+            <span className="settings-hint">{t(m.enabled ? "modules.state.on" : "modules.state.off")}</span>
+            <span className="switch" />
+          </button>
+        )}
+      </div>
+      {open && (
+        <div className="module-detail" id={detail}>
+          <table className="module-hosts">
+            <thead>
+              <tr>
+                <th>{t("modules.col.host")}</th>
+                <th>{t("modules.col.kind")}</th>
+                <th>{t("modules.col.purpose")}</th>
+                <th>{t("modules.col.when")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {m.hosts.map((h) => (
+                <tr key={`${h.scheme}://${h.name}:${h.port}`}>
+                  <td className="mono selectable">{hostName(h)}</td>
+                  <td>{h.scheme === "wss" || h.scheme === "ws" ? "WS" : "REST"}</td>
+                  <td>{optional(`host.purpose.${h.purpose}`) ?? h.purpose}</td>
+                  <td>{t(`modules.role.${h.role}`)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {m.sources.length > 0 &&
+            (asking ? (
+              <div className="module-ask" role="alertdialog" aria-labelledby={`${detail}-ask`} data-testid={`module-clear-ask-${m.id}`}>
+                <div id={`${detail}-ask`}>
+                  <div>{t("modules.clear.title", { name: title })}</div>
+                  <div className="settings-hint">{t("modules.clear.text", { n: formatCount(m.candles) })}</div>
+                </div>
+                {/* Focus is on Cancel: Enter must not delete by accident. */}
+                <button type="button" className="text-button" autoFocus data-testid={`module-clear-cancel-${m.id}`} onClick={() => setAsking(false)}>
+                  {t("modules.clear.cancel")}
+                </button>
+                <button
+                  type="button"
+                  className="text-button bordered"
+                  data-testid={`module-clear-ok-${m.id}`}
+                  onClick={() => {
+                    setAsking(false);
+                    void modules.clear(m.id);
+                  }}
+                >
+                  {t("modules.clear")}
+                </button>
+              </div>
+            ) : (
+              <div className="module-clear">
+                <button
+                  type="button"
+                  className="text-button bordered"
+                  disabled={m.enabled || m.candles === 0 || busy}
+                  data-testid={`module-clear-${m.id}`}
+                  onClick={() => setAsking(true)}
+                >
+                  {t("modules.clear")}
+                </button>
+                {m.enabled && <span className="settings-hint">{t("modules.clear.hint")}</span>}
+              </div>
+            ))}
+        </div>
+      )}
+    </div>
+  );
+}

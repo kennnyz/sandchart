@@ -435,6 +435,51 @@ describe("ChartSession", () => {
   });
 });
 
+describe("ChartSession with the module off", () => {
+  it("shows the cached candles with the reason, opens no stream and retries nothing", async () => {
+    vi.useFakeTimers();
+    const mock = createMockBackend({ candles: 3000 });
+    await mock.setModuleEnabled("binance", false);
+    let subscribed = 0;
+    let pages = 0;
+    const backend: Backend = {
+      ...mock,
+      getCandles(...args) {
+        pages++;
+        return mock.getCandles(...args);
+      },
+      async subscribeLive(...args) {
+        subscribed++;
+        return mock.subscribeLive(...args);
+      },
+    };
+    const { chart, session, last } = setup(backend);
+    await session.open(BTC, "1h");
+    expect(chart.count).toBe(1000);
+    expect(last().status).toBe("ready");
+    expect(last().problem).toMatchObject({ code: "module_off" });
+    expect(subscribed).toBe(0);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(pages).toBe(1);
+
+    // Older cached pages still load; the end of the cache is not a failure.
+    await session.loadOlder();
+    expect(chart.count).toBe(2000);
+    await mock.clearModuleData("binance");
+    await session.loadOlder();
+    expect(chart.count).toBe(2000);
+    expect(last().status).toBe("ready");
+    expect(last().problem).toMatchObject({ code: "module_off" });
+
+    // Turned on and opened again: live, and the reason is gone.
+    await mock.setModuleEnabled("binance", true);
+    await session.open(BTC, "1h");
+    expect(last().problem).toBeNull();
+    expect(subscribed).toBe(1);
+    session.close();
+  });
+});
+
 describe("ChartSession in a replay", () => {
   it("shows the revealed bars without live updates or older pages, and open goes live again", async () => {
     const listeners: { stopped: boolean }[] = [];

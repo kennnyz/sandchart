@@ -17,6 +17,7 @@ import { AlertsPanel, AlertToast } from "./components/AlertsPanel";
 import { useLanguage } from "./i18n";
 import { sourceName } from "./labels";
 import { alertStore } from "./state/alerts";
+import { moduleStore } from "./state/modules";
 import { settings } from "./state/appSettings";
 import { useSetting } from "./state/settings";
 import { drawingStore } from "./state/drawings";
@@ -53,6 +54,16 @@ export function App() {
   const [replay] = useState(() => replayStore(backend, settings));
   const [alerts] = useState(() => alertStore(backend));
   useEffect(() => alerts.state.start(), [alerts]);
+  const [modules] = useState(() => moduleStore(backend));
+  useEffect(() => modules.state.start(), [modules]);
+  // The sources of the modules that are off, as a stable key: their pairs show no live data.
+  const offKey = useSyncExternalStore(modules.subscribe, () =>
+    modules.state.list
+      .filter((m) => !m.enabled)
+      .flatMap((m) => m.sources)
+      .join(","),
+  );
+  const offSources = useMemo(() => offKey.split(",").filter(Boolean), [offKey]);
   // OS notifications of fired alerts are written in Rust, in the UI's language.
   useEffect(() => {
     backend.setLanguage(lang).catch((e: unknown) => console.error("setting the language failed", e));
@@ -258,6 +269,8 @@ export function App() {
               drawings={drawings}
               replay={replay}
               alerts={alerts}
+              modules={modules}
+              onModuleSettings={() => setSettingsSection("modules")}
             />
           )}
         </div>
@@ -269,17 +282,23 @@ export function App() {
               savedVersion={savedVersion}
               current={current}
               replaying={replaying}
+              offSources={offSources}
               onOpen={openPair}
               onChange={saveWatchlist}
               onAdd={() => setSearchMode("add")}
               onHide={() => showWatchlist(false)}
             />
-            <AlertsPanel store={alerts} drawings={drawings} replaying={replaying} onOpen={openPair} />
+            <AlertsPanel store={alerts} drawings={drawings} replaying={replaying} offSources={offSources} onOpen={openPair} />
           </div>
         )}
         <AlertToast store={alerts} />
       </div>
-      <StatusBar source={sourceName(current?.source ?? "binance")} connection={connection} updates={updates} />
+      <StatusBar
+        source={sourceName(current?.source ?? "binance")}
+        connection={connection}
+        moduleOff={current !== null && offSources.includes(current.source)}
+        updates={updates}
+      />
       {indicatorsOpen && (
         <IndicatorsDialog backend={backend} store={indicators} onClose={() => setIndicatorsOpen(false)} />
       )}
@@ -291,6 +310,8 @@ export function App() {
           drawings={drawings}
           replay={replay}
           updates={updates}
+          modules={modules}
+          backend={backend}
         />
       )}
       {searchMode && (

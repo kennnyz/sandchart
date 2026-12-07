@@ -13,10 +13,12 @@ export interface BannerProps {
   dismiss?: { label: string; onDismiss: () => void };
   /** `info`: news, not trouble (neutral colours, an info icon). Default `warning`. */
   tone?: "warning" | "info";
+  /** A button that does something about it. */
+  action?: { label: string; testId: string; onAction: () => void };
 }
 
 /** The warning strip at the top of the chart (Design Reference, States). */
-export function Banner({ text, retryAt, retryLabel, detail, testId = "banner", dismiss, tone = "warning" }: BannerProps) {
+export function Banner({ text, retryAt, retryLabel, detail, testId = "banner", dismiss, tone = "warning", action }: BannerProps) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (retryAt === null) return;
@@ -30,6 +32,11 @@ export function Banner({ text, retryAt, retryLabel, detail, testId = "banner", d
       {tone === "info" ? <Info size={14} /> : <TriangleAlert size={14} />}
       <span className="text">{text}</span>
       {seconds !== null && <span className="retry mono">{retryLabel(seconds)}</span>}
+      {action && (
+        <button type="button" className="text-button bordered" data-testid={action.testId} onClick={action.onAction}>
+          {action.label}
+        </button>
+      )}
       {dismiss && (
         <button type="button" className="icon-button" aria-label={dismiss.label} title={dismiss.label} onClick={dismiss.onDismiss}>
           <X size={14} />

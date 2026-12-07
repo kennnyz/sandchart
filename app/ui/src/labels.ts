@@ -30,7 +30,19 @@ export function sourceName(source: string): string {
   return name === key ? source : name;
 }
 
+/** The string of `key`, or undefined when there is none (a module or a purpose newer than the strings). */
+export function optional(key: string): string | undefined {
+  const text = t(key);
+  return text === key ? undefined : text;
+}
+
+/** Display name of a module id ("binance" -> "Binance spot"); unknown ids as they are. */
+export function moduleTitle(id: string): string {
+  return optional(`module.${id}.title`) ?? id;
+}
+
 const BANNER_KEYS: Record<ProblemCode, string> = {
+  module_off: "banner.moduleOff",
   network: "banner.network",
   rate_limited: "banner.rateLimited",
   blocked: "banner.blocked",
@@ -41,10 +53,11 @@ const BANNER_KEYS: Record<ProblemCode, string> = {
 /**
  * The banner sentence for a problem: what went wrong, then what the chart shows.
  * `cachedUpTo` is the clock time of the newest candle on the chart, null without one.
+ * For `module_off`, `source` is the module's name.
  */
 export function bannerText(code: ProblemCode, source: string, cachedUpTo: string | null): string {
   const cause = t(BANNER_KEYS[code], { source });
-  if (code === "unsafe_ticks") return cause;
+  if (code === "unsafe_ticks" || code === "module_off") return cause;
   const shown = cachedUpTo === null ? t("banner.noCache") : t("banner.cachedUpTo", { time: cachedUpTo });
   return `${cause} ${shown}`;
 }

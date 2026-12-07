@@ -8,6 +8,7 @@ const MOCK_WATCHLIST_KEY = "sandchart.mock.watchlist";
 const MOCK_DRAWINGS_KEY = "sandchart.mock.drawings";
 const MOCK_ALERTS_KEY = "sandchart.mock.alerts";
 const MOCK_SETTINGS_KEY = "sandchart.mock.settings";
+const MOCK_MODULES_KEY = "sandchart.mock.modules";
 
 /** A value kept in localStorage as JSON; without storage it lasts for this page load. */
 function localStore<T>(key: string): { load(): T | null; save(v: T): void } {
@@ -51,8 +52,10 @@ if (inTauri) void resetSubscriptions();
  * `checkUpdate` finds; `0.3.0` when only the next two are set), `mockUpdateError=check|install` (every check
  * fails, or every download fails halfway), `mockUpdateBlocker=translocated|not_appimage` (the update cannot be
  * installed here), `mockUpdateDelay` (ms until the first automatic check) and `mockSettingsError=1` (every setting write
- * fails). The watchlist, the drawings, the alerts and the settings
- * are kept in localStorage (`sandchart.mock.drawings`, `sandchart.mock.alerts`, `sandchart.mock.settings`), so a reload sees the same ones. Calls
+ * fails), `mockModules=example` (adds a module that is off until turned on) and `mockModuleError=1` (every module
+ * switch fails). The watchlist, the drawings, the alerts, the settings and which modules are on
+ * are kept in localStorage (`sandchart.mock.drawings`, `sandchart.mock.alerts`, `sandchart.mock.settings`,
+ * `sandchart.mock.modules`), so a reload sees the same ones. Calls
  * are counted in `window.__sandchartMock` (`drawingWrites`: every drawing save or delete call; its `replayFile()` returns the text of the last replay save and
  * `emitLive(event)` pushes a live event into the open subscriptions, which also feeds the alerts; `agent.begin(opts)`, `step(n)`,
  * `open(side, stop, take)`, `close()`, `end()`, `corrupt()`, `stale()`, `draw(shape, label?)`, `erase(id)`,
@@ -111,6 +114,11 @@ function browserMock(): Backend {
     drawingStore: localStore<Drawing[]>(MOCK_DRAWINGS_KEY),
     alertStore: localStore<Alert[]>(MOCK_ALERTS_KEY),
     settings: { store: localStore<Record<string, SettingValue>>(MOCK_SETTINGS_KEY), error: q.get("mockSettingsError") === "1" },
+    modules: {
+      store: localStore<Record<string, boolean>>(MOCK_MODULES_KEY),
+      optIn: q.get("mockModules") === "example",
+      error: q.get("mockModuleError") === "1",
+    },
   });
   enableChartDebug();
   const stats = {

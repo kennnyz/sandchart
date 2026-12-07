@@ -1,19 +1,25 @@
 import { X } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
 import { version } from "../../package.json";
+import type { Backend, DataInfo } from "../backend/types";
+import { toProblem } from "../backend/types";
 import { hasRing, restoreFocus } from "../focus";
 import { t } from "../i18n";
 import { shortcutSections } from "../shortcuts";
 import { settings, settingsLoadError, startSettings } from "../state/appSettings";
 import type { DrawingStore } from "../state/drawings";
+import type { ModuleStore } from "../state/modules";
 import type { ReplayStore } from "../state/replay";
 import { useSetting } from "../state/settings";
 import type { UpdateStore } from "../state/update";
+import { ModuleRow } from "./ModuleRow";
 import { useDismiss } from "./useDismiss";
 import { updateStatusText } from "./VersionPopover";
 
-export const SETTINGS_SECTIONS = ["appearance", "chart", "shortcuts", "about"] as const;
+export const SETTINGS_SECTIONS = ["appearance", "chart", "modules", "data", "shortcuts", "about"] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
+/** The sections whose controls show stored settings: without the settings they are off. */
+const STORED_SECTIONS: readonly SettingsSection[] = ["appearance", "chart", "about"];
 
 export interface SettingsProps {
   section: SettingsSection;
@@ -22,6 +28,8 @@ export interface SettingsProps {
   drawings: DrawingStore;
   replay: ReplayStore;
   updates: UpdateStore;
+  modules: ModuleStore;
+  backend: Pick<Backend, "getDataInfo">;
 }
 
 /** One of a few choices, as a row of buttons; the arrow keys move the choice. */
@@ -167,6 +175,80 @@ function Chart({ drawings, replay }: Pick<SettingsProps, "drawings" | "replay">)
   );
 }
 
+function Modules({ modules, updates }: Pick<SettingsProps, "modules" | "updates">) {
+  useSyncExternalStore(modules.subscribe, modules.version);
+  useSyncExternalStore(updates.subscribe, updates.version);
+  const s = modules.state;
+  // The candle counts move while the app runs: read them when the section opens.
+  useEffect(() => void s.load(), [s]);
+  return (
+    <>
+      <p className="settings-note module-intro">{t("modules.intro")}</p>
+      {s.loadError !== null && (
+        <div className="settings-hint pop-error" data-testid="modules-load-error">
+          {t("modules.loadFailed", { error: s.loadError })}
+        </div>
+      )}
+      {s.list.map((m) => (
+        <ModuleRow key={m.id} module={m} modules={s} autoCheck={updates.state.auto} />
+      ))}
+      {s.error !== null && (
+        <div className="settings-hint pop-error module-error" data-testid="modules-error">
+          {t("modules.failed", { error: s.error })}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** "46.0": megabytes with one decimal. */
+function megabytes(bytes: number): string {
+  return (bytes / (1024 * 1024)).toFixed(1);
+}
+
+function Data({ modules, backend }: Pick<SettingsProps, "modules" | "backend">) {
+  useSyncExternalStore(modules.subscribe, modules.version);
+  const [info, setInfo] = useState<DataInfo | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    backend
+      .getDataInfo()
+      .then((i) => alive && setInfo(i))
+      .catch((e: unknown) => alive && setError(toProblem(e).message));
+    return () => {
+      alive = false;
+    };
+  }, [backend]);
+  return (
+    <>
+      <div className="ind-section">{t("settings.group.data")}</div>
+      <div className="settings-row settings-value">
+        <span className="settings-label">{t("settings.dataFolder")}</span>
+        <span className="mono selectable" data-testid="settings-data-folder">
+          {info?.dataDir ?? (error === null ? "…" : "—")}
+        </span>
+      </div>
+      <Row label={t("settings.dbSize")}>
+        <span className="mono" data-testid="settings-db-size">
+          {info ? t("settings.dbSize.value", { n: megabytes(info.dbBytes) }) : error === null ? "…" : "—"}
+        </span>
+      </Row>
+      {error !== null && (
+        <div className="settings-hint pop-error" data-testid="settings-data-error">
+          {error}
+        </div>
+      )}
+      <div className="ind-section">{t("settings.group.network")}</div>
+      <Row label={t("modules.allowed")} hint={t("modules.allowed.hint")}>
+        <span className="mono" data-testid="settings-allowed-hosts">
+          {modules.state.loaded ? modules.state.allowedHosts() : "…"}
+        </span>
+      </Row>
+    </>
+  );
+}
+
 function Shortcuts() {
   return (
     <div className="shortcuts-body" data-testid="shortcuts">
@@ -281,9 +363,11 @@ export function Settings(p: SettingsProps) {
           </div>
           <div className="settings-panel" id="settings-panel" role="tabpanel" aria-labelledby={`settings-tab-${p.section}`} data-section={p.section}>
             {/* Without the settings the controls would show defaults that are not the user's. */}
-            <fieldset className="settings-fields" disabled={loadError !== null && p.section !== "shortcuts"}>
+            <fieldset className="settings-fields" disabled={loadError !== null && STORED_SECTIONS.includes(p.section)}>
               {p.section === "appearance" && <Appearance />}
               {p.section === "chart" && <Chart drawings={p.drawings} replay={p.replay} />}
+              {p.section === "modules" && <Modules modules={p.modules} updates={p.updates} />}
+              {p.section === "data" && <Data modules={p.modules} backend={p.backend} />}
               {p.section === "shortcuts" && <Shortcuts />}
               {p.section === "about" && <About updates={p.updates} />}
             </fieldset>

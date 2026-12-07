@@ -1,0 +1,197 @@
+import { expect, test, type Page } from "@playwright/test";
+
+// The Modules and Data sections against the browser mock (src/backend/index.ts), which keeps
+// the switches in localStorage under `sandchart.mock.modules`. The mock's pairs belong to the
+// Binance module.
+
+async function openApp(page: Page, query = ""): Promise<void> {
+  await page.goto(`/${query}`);
+  await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
+}
+
+async function openModules(page: Page): Promise<void> {
+  await page.getByTestId("settings-button").click();
+  await page.getByTestId("settings-tab-modules").click();
+  await expect(page.getByTestId("module-binance")).toBeVisible();
+}
+
+async function seedAlert(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const alert = {
+      id: "a1",
+      instrument: { source: "mock", symbol: "BTCUSDT" },
+      priceScale: 2,
+      kind: { kind: "price", price: 1 },
+      direction: "cross",
+      active: true,
+      createdAt: 1,
+      triggeredAt: null,
+      triggeredPrice: null,
+    };
+    if (localStorage.getItem("sandchart.mock.alerts") === null) localStorage.setItem("sandchart.mock.alerts", JSON.stringify([alert]));
+  });
+}
+
+const row = (page: Page, id: string) => page.getByTestId(`module-${id}`);
+const toggle = (page: Page, id: string) => page.getByTestId(`module-switch-${id}`);
+const storedModules = (page: Page) => page.evaluate(() => JSON.parse(localStorage.getItem("sandchart.mock.modules") ?? "{}") as Record<string, boolean>);
+
+test("lists_the_modules_with_their_hosts_and_data", async ({ page }) => {
+  await openApp(page);
+  await openModules(page);
+  await expect(page.locator(".module")).toHaveCount(2);
+  await expect(row(page, "binance")).toContainText("Binance spot");
+  await expect(page.getByTestId("module-meta-binance")).toHaveText("Hosts: 10 · Candles: 200 000");
+  await expect(toggle(page, "binance")).toHaveAttribute("aria-checked", "true");
+  // The update check has no switch here and no data.
+  await expect(row(page, "updates")).toContainText("Always on");
+  await expect(toggle(page, "updates")).toHaveCount(0);
+  await expect(page.getByTestId("module-meta-updates")).toHaveText("Hosts: 2 · Automatic check: on");
+
+  const expand = page.getByTestId("module-expand-binance");
+  await expect(expand).toHaveAttribute("aria-expanded", "false");
+  await expand.click();
+  await expect(expand).toHaveAttribute("aria-expanded", "true");
+  const hosts = row(page, "binance").locator("tbody tr");
+  await expect(hosts).toHaveCount(10);
+  await expect(hosts.first()).toHaveText("data-api.binance.visionRESTPairs, candles, quotesAlways");
+  await expect(row(page, "binance").locator("tbody")).toContainText("api.binance.com");
+  await expect(row(page, "binance").locator("tbody")).toContainText("WS");
+  // Its data is cleared only when it is off.
+  await expect(page.getByTestId("module-clear-binance")).toBeDisabled();
+  await expect(row(page, "binance")).toContainText("Turn the module off to clear its cached candles.");
+
+  await page.getByTestId("module-expand-updates").click();
+  await expect(row(page, "updates").locator("tbody tr")).toHaveCount(2);
+  await expect(page.getByTestId("module-clear-updates")).toHaveCount(0);
+});
+
+test("a_module_that_is_off_stops_its_pairs_everywhere_and_comes_back", async ({ page }) => {
+  await seedAlert(page);
+  await openApp(page);
+  await expect(page.getByTestId("status-line")).not.toContainText("module off");
+  await expect(page.getByTestId("alert-row")).toContainText("Active");
+  await openModules(page);
+  await toggle(page, "binance").click();
+  await expect(toggle(page, "binance")).toHaveAttribute("aria-checked", "false");
+  await expect(row(page, "binance")).toHaveAttribute("data-enabled", "false");
+  expect(await storedModules(page)).toEqual({ binance: false });
+  await page.keyboard.press("Escape");
+
+  // The chart keeps its cached candles and says why nothing moves.
+  const banner = page.getByTestId("module-off");
+  await expect(banner).toContainText("The Binance spot module is off. The chart shows cached candles.");
+  await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
+  await expect(page.getByTestId("status-line")).toContainText("module off");
+  for (const r of await page.getByTestId("watchlist-row").all()) await expect(r).toHaveAttribute("data-off", "true");
+  await expect(page.getByTestId("alert-row")).toContainText("Paused: module off");
+
+  // The state is kept over a reload.
+  await page.reload();
+  await expect(banner).toBeVisible();
+  await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
+
+  // The banner opens the settings on the modules; on again, everything is live.
+  await page.getByTestId("module-off-settings").click();
+  await expect(page.getByTestId("settings-tab-modules")).toHaveAttribute("aria-selected", "true");
+  await toggle(page, "binance").click();
+  await expect(toggle(page, "binance")).toHaveAttribute("aria-checked", "true");
+  await page.keyboard.press("Escape");
+  await expect(banner).toHaveCount(0);
+  await expect(page.getByTestId("status-line")).not.toContainText("module off");
+  await expect(page.getByTestId("watchlist-row").first()).not.toHaveAttribute("data-off", "true");
+  await expect(page.getByTestId("alert-row")).toContainText("Active");
+  expect(await storedModules(page)).toEqual({ binance: true });
+});
+
+test("clears_the_data_of_a_module_that_is_off_after_a_confirmation", async ({ page }) => {
+  await openApp(page);
+  await openModules(page);
+  await toggle(page, "binance").click();
+  await page.getByTestId("module-expand-binance").click();
+  const clear = page.getByTestId("module-clear-binance");
+  await expect(clear).toBeEnabled();
+  await clear.click();
+  const ask = page.getByTestId("module-clear-ask-binance");
+  await expect(ask).toContainText("Delete the cached candles of Binance spot?");
+  await expect(ask).toContainText("Candles to delete: 200 000.");
+  // Enter must not delete: the focus is on Cancel.
+  await expect(page.getByTestId("module-clear-cancel-binance")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(ask).toHaveCount(0);
+  await expect(page.getByTestId("module-meta-binance")).toContainText("Candles: 200 000");
+
+  await clear.click();
+  await page.getByTestId("module-clear-ok-binance").click();
+  await expect(page.getByTestId("module-meta-binance")).toHaveText("Hosts: 10 · No cached data");
+  await expect(clear).toBeDisabled();
+  // The chart is empty now, and still says why.
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("module-off")).toBeVisible();
+  await expect(page.getByTestId("legend")).not.toHaveAttribute("data-time", /^\d+$/);
+
+  // Turned on again, the candles are loaded anew.
+  await page.getByTestId("module-off-settings").click();
+  await toggle(page, "binance").click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("module-off")).toHaveCount(0);
+  await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
+});
+
+test("an_optional_module_is_off_until_it_is_turned_on", async ({ page }) => {
+  await openApp(page, "?mockModules=example");
+  await openModules(page);
+  await expect(page.locator(".module")).toHaveCount(3);
+  await expect(toggle(page, "example")).toHaveAttribute("aria-checked", "false");
+  await page.keyboard.press("Escape");
+  // Its being off does not touch the pairs of another module.
+  await expect(page.getByTestId("module-off")).toHaveCount(0);
+
+  await page.getByTestId("settings-button").click();
+  await page.getByTestId("settings-tab-data").click();
+  await expect(page.getByTestId("settings-allowed-hosts")).toHaveText("12");
+  await page.getByTestId("settings-tab-modules").click();
+  await toggle(page, "example").click();
+  await expect(toggle(page, "example")).toHaveAttribute("aria-checked", "true");
+  await page.getByTestId("settings-tab-data").click();
+  await expect(page.getByTestId("settings-allowed-hosts")).toHaveText("14");
+  await page.reload();
+  await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
+  await openModules(page);
+  await expect(toggle(page, "example")).toHaveAttribute("aria-checked", "true");
+});
+
+test("a_switch_that_fails_says_why_and_keeps_the_state", async ({ page }) => {
+  await openApp(page, "?mockModuleError=1");
+  await openModules(page);
+  await toggle(page, "binance").click();
+  await expect(page.getByTestId("modules-error")).toHaveText("Could not change the module: mock: cannot save the module state");
+  await expect(toggle(page, "binance")).toHaveAttribute("aria-checked", "true");
+  await expect(toggle(page, "binance")).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("module-off")).toHaveCount(0);
+});
+
+test("the_data_section_shows_the_folder_the_size_and_the_allowed_hosts", async ({ page }) => {
+  await openApp(page);
+  await page.getByTestId("settings-button").click();
+  await page.getByTestId("settings-tab-data").click();
+  await expect(page.getByTestId("settings-data-folder")).toHaveText("/Users/mock/Library/Application Support/Sandchart");
+  await expect(page.getByTestId("settings-db-size")).toHaveText("46.0 MB");
+  await expect(page.getByTestId("settings-allowed-hosts")).toHaveText("12");
+  await page.getByTestId("settings-tab-modules").click();
+  await page.getByTestId("module-switch-binance").click();
+  await page.getByTestId("settings-tab-data").click();
+  await expect(page.getByTestId("settings-allowed-hosts")).toHaveText("2");
+});
+
+test("the_modules_read_in_russian", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("sandchart.mock.settings", JSON.stringify({ "appearance.language": "ru" })));
+  await openApp(page);
+  await openModules(page);
+  await expect(page.getByTestId("settings-tab-modules")).toHaveText("Модули");
+  await expect(page.getByTestId("module-meta-binance")).toHaveText("Хостов: 10 · Свечей: 200 000");
+  await toggle(page, "binance").click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("module-off")).toContainText("Модуль «Binance спот» выключен");
+});

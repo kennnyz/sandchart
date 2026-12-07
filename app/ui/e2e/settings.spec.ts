@@ -22,7 +22,7 @@ test("opens_with_the_button_the_shortcut_and_the_question_mark", async ({ page }
   await expect(win(page)).toBeVisible();
   await expect(win(page)).toHaveAttribute("aria-modal", "true");
   await expect(tab(page, "appearance")).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByRole("tab")).toHaveText(["Appearance", "Chart", "Shortcuts", "About"]);
+  await expect(page.getByRole("tab")).toHaveText(["Appearance", "Chart", "Modules", "Data and network", "Shortcuts", "About"]);
   await page.getByTestId("settings-close").click();
   await expect(win(page)).toHaveCount(0);
 
