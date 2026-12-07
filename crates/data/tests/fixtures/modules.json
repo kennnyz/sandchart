@@ -1,0 +1,129 @@
+{
+  "about": "Snapshot of the module registry (ADR 0012), written by hand. crates/data/tests/modules.rs fails when REGISTRY differs from `modules`, and the browser mock's copy is checked against it too (app/ui/src/backend/mockModules.test.ts). `hostsByRev` keeps the endpoints of every revision of every module: adding a host means a new revision and a new entry here, never an edit of an old one.",
+  "modules": [
+    {
+      "id": "binance",
+      "rev": 1,
+      "switch": "default_on",
+      "hosts": [
+        {
+          "scheme": "https",
+          "name": "data-api.binance.vision",
+          "port": 443,
+          "role": "primary",
+          "purpose": "market_data"
+        },
+        {
+          "scheme": "https",
+          "name": "api.binance.com",
+          "port": 443,
+          "role": "fallback",
+          "purpose": "market_data"
+        },
+        {
+          "scheme": "https",
+          "name": "api-gcp.binance.com",
+          "port": 443,
+          "role": "fallback",
+          "purpose": "market_data"
+        },
+        {
+          "scheme": "https",
+          "name": "api1.binance.com",
+          "port": 443,
+          "role": "fallback",
+          "purpose": "market_data"
+        },
+        {
+          "scheme": "https",
+          "name": "api2.binance.com",
+          "port": 443,
+          "role": "fallback",
+          "purpose": "market_data"
+        },
+        {
+          "scheme": "https",
+          "name": "api3.binance.com",
+          "port": 443,
+          "role": "fallback",
+          "purpose": "market_data"
+        },
+        {
+          "scheme": "https",
+          "name": "api4.binance.com",
+          "port": 443,
+          "role": "fallback",
+          "purpose": "market_data"
+        },
+        {
+          "scheme": "wss",
+          "name": "data-stream.binance.vision",
+          "port": 443,
+          "role": "primary",
+          "purpose": "live_candles"
+        },
+        {
+          "scheme": "wss",
+          "name": "stream.binance.com",
+          "port": 9443,
+          "role": "fallback",
+          "purpose": "live_candles"
+        },
+        {
+          "scheme": "wss",
+          "name": "stream.binance.com",
+          "port": 443,
+          "role": "fallback",
+          "purpose": "live_candles"
+        }
+      ],
+      "sources": [
+        "binance"
+      ]
+    },
+    {
+      "id": "updates",
+      "rev": 1,
+      "switch": "fixed",
+      "hosts": [
+        {
+          "scheme": "https",
+          "name": "github.com",
+          "port": 443,
+          "role": "primary",
+          "purpose": "update_check"
+        },
+        {
+          "scheme": "https",
+          "name": "*.githubusercontent.com",
+          "port": 443,
+          "role": "on_demand",
+          "purpose": "update_file"
+        }
+      ],
+      "sources": []
+    }
+  ],
+  "hostsByRev": {
+    "binance": {
+      "1": [
+        "https://data-api.binance.vision:443",
+        "https://api.binance.com:443",
+        "https://api-gcp.binance.com:443",
+        "https://api1.binance.com:443",
+        "https://api2.binance.com:443",
+        "https://api3.binance.com:443",
+        "https://api4.binance.com:443",
+        "wss://data-stream.binance.vision:443",
+        "wss://stream.binance.com:9443",
+        "wss://stream.binance.com:443"
+      ]
+    },
+    "updates": {
+      "1": [
+        "https://github.com:443",
+        "https://*.githubusercontent.com:443"
+      ]
+    }
+  }
+}

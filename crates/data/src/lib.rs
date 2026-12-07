@@ -4,6 +4,7 @@
 //! holds providers as `Arc<dyn Provider>`.
 
 pub mod binance;
+pub mod modules;
 pub mod net;
 
 use async_trait::async_trait;

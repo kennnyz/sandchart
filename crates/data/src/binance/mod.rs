@@ -15,6 +15,7 @@ use std::{
 
 use async_trait::async_trait;
 use futures::stream::BoxStream;
+use sandchart_core::module::{Host, ModuleDef, Role, Scheme, Switch};
 use sandchart_core::{Candle, Instrument, Timeframe};
 use tokio::time::{self, Instant};
 use url::Url;
@@ -24,27 +25,66 @@ use crate::{DayChange, LiveCandle, Provider, ProviderError};
 
 const SOURCE: &str = "binance";
 /// Binance serves the same public market data from several hosts (Spot API docs:
-/// "General API Information" and "Market Data Only"). The first is the market-data-only
-/// host Binance recommends for public data; the others are the main API's base
-/// endpoints, `api1`-`api4` last as the docs call them less stable. They are tried in
-/// turn when a network cuts or freezes the first (Russian ISPs freeze `binance.vision`
-/// after ~16 KB of a response while the main API works).
-const REST_HOSTS: [&str; 7] = [
-    "https://data-api.binance.vision",
-    "https://api.binance.com",
-    "https://api-gcp.binance.com",
-    "https://api1.binance.com",
-    "https://api2.binance.com",
-    "https://api3.binance.com",
-    "https://api4.binance.com",
+/// "General API Information" and "Market Data Only"). REST: the first is the
+/// market-data-only host Binance recommends for public data; the others are the main
+/// API's base endpoints, `api1`-`api4` last as the docs call them less stable. They are
+/// tried in turn when a network cuts or freezes the first (Russian ISPs freeze
+/// `binance.vision` after ~16 KB of a response while the main API works). Market streams:
+/// the market-data-only host, then the main stream host on both ports the docs list (some
+/// networks only let 443 through). The order within a scheme is the order they are tried.
+const HOSTS: [Host; 10] = [
+    host(Scheme::Https, "data-api.binance.vision", 443, Role::Primary),
+    host(Scheme::Https, "api.binance.com", 443, Role::Fallback),
+    host(Scheme::Https, "api-gcp.binance.com", 443, Role::Fallback),
+    host(Scheme::Https, "api1.binance.com", 443, Role::Fallback),
+    host(Scheme::Https, "api2.binance.com", 443, Role::Fallback),
+    host(Scheme::Https, "api3.binance.com", 443, Role::Fallback),
+    host(Scheme::Https, "api4.binance.com", 443, Role::Fallback),
+    host(
+        Scheme::Wss,
+        "data-stream.binance.vision",
+        443,
+        Role::Primary,
+    ),
+    host(Scheme::Wss, "stream.binance.com", 9443, Role::Fallback),
+    host(Scheme::Wss, "stream.binance.com", 443, Role::Fallback),
 ];
-/// Market streams: the market-data-only host, then the main stream host on both ports
-/// the docs list (some networks only let 443 through).
-const WS_HOSTS: [&str; 3] = [
-    "wss://data-stream.binance.vision",
-    "wss://stream.binance.com:9443",
-    "wss://stream.binance.com:443",
-];
+
+const fn host(scheme: Scheme, name: &'static str, port: u16, role: Role) -> Host {
+    let purpose = match scheme {
+        Scheme::Wss | Scheme::Ws => "live_candles",
+        Scheme::Https | Scheme::Http => "market_data",
+    };
+    Host {
+        scheme,
+        name,
+        port,
+        role,
+        purpose,
+    }
+}
+
+/// Binance spot as a module (ADR 0012): on until the user turns it off.
+pub const MODULE: ModuleDef = ModuleDef {
+    id: "binance",
+    rev: 1,
+    switch: Switch::DefaultOn,
+    hosts: &HOSTS,
+    sources: &[SOURCE],
+};
+
+/// The base URLs of the module's hosts of one kind, in the order they are tried.
+fn base_urls(websocket: bool) -> Vec<Url> {
+    HOSTS
+        .iter()
+        .filter(|h| matches!(h.scheme, Scheme::Wss | Scheme::Ws) == websocket)
+        .map(|h| {
+            Url::parse(&format!("{}://{}:{}", h.scheme.as_str(), h.name, h.port))
+                .expect("static URL")
+        })
+        .collect()
+}
+
 /// No byte for this long means a frozen connection: give up on it and try the next host.
 const STALL_TIMEOUT: Duration = Duration::from_secs(10);
 const RECONNECT_INITIAL: Duration = Duration::from_secs(1);
@@ -116,14 +156,15 @@ impl Binance {
         self
     }
 
+    /// Binance's own hosts, behind a gate that holds exactly them.
     pub fn default_hosts() -> Binance {
-        let parse = |hosts: &[&str]| {
-            hosts
-                .iter()
-                .map(|h| Url::parse(h).expect("static URL"))
-                .collect()
-        };
-        Binance::with_hosts(parse(&REST_HOSTS), parse(&WS_HOSTS))
+        Binance::with_hosts(base_urls(false), base_urls(true))
+    }
+
+    /// Binance's own hosts behind a shared gate: they are contacted only while the gate
+    /// allows them, which is while the module is on.
+    pub fn behind(gate: Arc<HostGate>) -> Binance {
+        Binance::with_gate(base_urls(false), base_urls(true), gate)
     }
 }
 

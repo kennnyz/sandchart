@@ -231,13 +231,18 @@ Contributors and coding agents: see [AGENTS.md](AGENTS.md).
 
 ## Privacy and network
 
-Sandchart holds no exchange API keys, has no accounts and sends no telemetry. The only outgoing connections are to these hosts:
+Sandchart holds no exchange API keys, has no accounts and sends no telemetry. The only outgoing connections are to the hosts of its modules:
+
+**Binance spot** (on until you turn it off):
 
 - `data-api.binance.vision` (REST: instruments, candles, 24 h change)
 - `data-stream.binance.vision` (WebSocket: live candles)
-- only when those do not work from your network: Binance's other public hosts for the same data, `api.binance.com`, `api-gcp.binance.com`, `api1.binance.com` to `api4.binance.com` (REST) and `stream.binance.com` on port 9443 or 443 (WebSocket). A host that cannot connect, sends nothing for 10 seconds, or answers with something other than the data is left for the next one, and the one that works is used from then on until the app closes. Some networks freeze `binance.vision` connections after the first few kilobytes; this is what keeps charts loading there.
+- only when those do not work from your network: Binance's other public hosts for the same data, `api.binance.com`, `api-gcp.binance.com`, `api1.binance.com`, `api2.binance.com`, `api3.binance.com` and `api4.binance.com` (REST) and `stream.binance.com` on port 9443 or 443 (WebSocket). A host that cannot connect, sends nothing for 10 seconds, or answers with something other than the data is left for the next one, and the one that works is used from then on until the app closes. Some networks freeze connections to the first two hosts after the first few kilobytes; this is what keeps charts loading there.
+
+**Updates** (always on):
+
 - `github.com` (the static update file `latest.json`, and the download link for an update, which redirects to the next host)
-- `release-assets.githubusercontent.com` (the update file itself)
+- `*.githubusercontent.com` (the update file itself; today GitHub serves it from `release-assets.githubusercontent.com`, and it has moved it between hosts under this name before)
 
 The update requests are plain downloads of public files. Nothing about you or your charts is sent. To stop the automatic check, click the version in the status bar and turn off **Check automatically**.
 

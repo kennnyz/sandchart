@@ -56,6 +56,16 @@ pub enum Scheme {
 }
 
 impl Scheme {
+    /// The scheme as a URL writes it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Scheme::Https => "https",
+            Scheme::Wss => "wss",
+            Scheme::Http => "http",
+            Scheme::Ws => "ws",
+        }
+    }
+
     /// The scheme of a URL, if it is one a module may use.
     pub fn parse(scheme: &str) -> Option<Scheme> {
         match scheme {
