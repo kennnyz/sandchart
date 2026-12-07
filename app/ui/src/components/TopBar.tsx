@@ -1,6 +1,6 @@
-import { ChevronDown, Rewind, Moon, PanelRightOpen, SquareFunction, Sun } from "lucide-react";
+import { ChevronDown, Rewind, Moon, PanelRightOpen, Settings, SquareFunction, Sun } from "lucide-react";
 import type { ConnectionState, InstrumentId, TimeframeCode } from "../backend/types";
-import { getLanguage, t } from "../i18n";
+import { t } from "../i18n";
 import type { ReplayPhase } from "../state/replay";
 import { shortcutLabel, sourceName } from "../labels";
 import { TimeframePicker } from "./TimeframePicker";
@@ -14,7 +14,7 @@ export interface TopBarProps {
   connection: ConnectionState;
   theme: "dark" | "light";
   onTheme: (t: "dark" | "light") => void;
-  onLanguage: (lang: "en" | "ru") => void;
+  onSettings: () => void;
   onSearch: () => void;
   onIndicators: () => void;
   /** Off: the button starts picking a replay start; otherwise it ends the replay. */
@@ -37,7 +37,6 @@ function LogoMark() {
 }
 
 export function TopBar(p: TopBarProps) {
-  const lang = getLanguage();
   return (
     <header className="topbar">
       <div className="brand">
@@ -94,20 +93,22 @@ export function TopBar(p: TopBarProps) {
         {t(`conn.${p.connection}`)}
       </div>
       <button
-        className="text-button mono"
-        data-testid="lang-button"
-        title={t("topbar.lang.title")}
-        onClick={() => p.onLanguage(lang === "en" ? "ru" : "en")}
-      >
-        {lang.toUpperCase()}
-      </button>
-      <button
         className="icon-button"
         data-testid="theme-button"
         title={p.theme === "dark" ? t("topbar.theme.toLight") : t("topbar.theme.toDark")}
         onClick={() => p.onTheme(p.theme === "dark" ? "light" : "dark")}
       >
         {p.theme === "dark" ? <Moon size={16} /> : <Sun size={16} />}
+      </button>
+      <button
+        className="icon-button"
+        data-testid="settings-button"
+        aria-haspopup="dialog"
+        title={t("settings.open.title", { shortcut: shortcutLabel(",") })}
+        aria-label={t("settings.title")}
+        onClick={p.onSettings}
+      >
+        <Settings size={16} />
       </button>
       {p.watchlistHidden && (
         <button

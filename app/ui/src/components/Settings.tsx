@@ -1,0 +1,309 @@
+import { X } from "lucide-react";
+import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
+import { version } from "../../package.json";
+import { hasRing, restoreFocus } from "../focus";
+import { t } from "../i18n";
+import { shortcutSections } from "../shortcuts";
+import { settings, settingsLoadError, startSettings } from "../state/appSettings";
+import type { DrawingStore } from "../state/drawings";
+import type { ReplayStore } from "../state/replay";
+import { useSetting } from "../state/settings";
+import type { UpdateStore } from "../state/update";
+import { useDismiss } from "./useDismiss";
+import { updateStatusText } from "./VersionPopover";
+
+export const SETTINGS_SECTIONS = ["appearance", "chart", "shortcuts", "about"] as const;
+export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
+
+export interface SettingsProps {
+  section: SettingsSection;
+  onSection: (s: SettingsSection) => void;
+  onClose: () => void;
+  drawings: DrawingStore;
+  replay: ReplayStore;
+  updates: UpdateStore;
+}
+
+/** One of a few choices, as a row of buttons; the arrow keys move the choice. */
+function Segment<T extends string>(p: {
+  label: string;
+  value: T;
+  options: readonly (readonly [value: T, text: string])[];
+  onChange: (v: T) => void;
+  testid: string;
+}) {
+  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+    if (step === 0) return;
+    e.preventDefault();
+    const at = p.options.findIndex(([v]) => v === p.value);
+    const next = p.options[(at + step + p.options.length) % p.options.length]![0];
+    p.onChange(next);
+    e.currentTarget.querySelector<HTMLElement>(`[data-value="${next}"]`)?.focus();
+  };
+  return (
+    <div className="settings-seg" role="radiogroup" aria-label={p.label} data-testid={p.testid} onKeyDown={onKey}>
+      {p.options.map(([v, text]) => (
+        <button
+          key={v}
+          type="button"
+          role="radio"
+          aria-checked={v === p.value}
+          tabIndex={v === p.value ? 0 : -1}
+          data-value={v}
+          className="text-button"
+          onClick={() => p.onChange(v)}
+        >
+          {text}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+  return (
+    <div className="settings-row">
+      <span className="settings-label">
+        {label}
+        {hint && <span className="settings-hint">{hint}</span>}
+      </span>
+      {children}
+    </div>
+  );
+}
+
+/** A setting that is on or off: the whole row is the switch. */
+function SwitchRow(p: { label: string; hint?: string; on: boolean; onChange: (on: boolean) => void; testid: string }) {
+  return (
+    <button type="button" className="settings-row settings-switch" role="switch" aria-checked={p.on} data-testid={p.testid} onClick={() => p.onChange(!p.on)}>
+      <span className="settings-label">
+        {p.label}
+        {p.hint && <span className="settings-hint">{p.hint}</span>}
+      </span>
+      <span className="switch" />
+    </button>
+  );
+}
+
+function Appearance() {
+  const theme = useSetting(settings, "appearance.theme");
+  const language = useSetting(settings, "appearance.language");
+  const watchlist = useSetting(settings, "layout.watchlistVisible");
+  return (
+    <>
+      <div className="ind-section">{t("settings.group.interface")}</div>
+      <Row label={t("settings.theme")}>
+        <Segment
+          label={t("settings.theme")}
+          testid="settings-theme"
+          value={theme}
+          options={[
+            ["dark", t("settings.theme.dark")],
+            ["light", t("settings.theme.light")],
+          ]}
+          onChange={(v) => void settings.set("appearance.theme", v)}
+        />
+      </Row>
+      <Row label={t("settings.language")}>
+        <Segment
+          label={t("settings.language")}
+          testid="settings-language"
+          value={language}
+          options={[
+            ["auto", t("settings.language.auto")],
+            // A language is named in itself, whatever the UI language.
+            ["en", "English"],
+            ["ru", "Русский"],
+          ]}
+          onChange={(v) => void settings.set("appearance.language", v)}
+        />
+      </Row>
+      <div className="ind-section">{t("settings.group.layout")}</div>
+      <SwitchRow
+        label={t("settings.watchlist")}
+        hint={t("settings.watchlist.hint")}
+        testid="settings-watchlist"
+        on={watchlist}
+        onChange={(on) => void settings.set("layout.watchlistVisible", on)}
+      />
+    </>
+  );
+}
+
+function Chart({ drawings, replay }: Pick<SettingsProps, "drawings" | "replay">) {
+  useSyncExternalStore(drawings.subscribe, drawings.version);
+  useSyncExternalStore(replay.subscribe, replay.version);
+  const qtyMode = useSetting(settings, "replay.qtyMode");
+  return (
+    <>
+      <div className="ind-section">{t("settings.group.drawings")}</div>
+      <SwitchRow
+        label={t("settings.magnet")}
+        testid="settings-magnet"
+        on={drawings.state.magnet}
+        onChange={(on) => on !== drawings.state.magnet && drawings.state.toggleMagnet()}
+      />
+      <div className="ind-section">{t("settings.group.replay")}</div>
+      <Row label={t("settings.replay.qtyMode")}>
+        <Segment
+          label={t("settings.replay.qtyMode")}
+          testid="settings-qty-mode"
+          value={qtyMode}
+          options={[
+            ["qty", t("settings.replay.qtyMode.qty")],
+            ["quote", t("settings.replay.qtyMode.quote")],
+          ]}
+          onChange={(v) => replay.state.setQtyMode(v)}
+        />
+      </Row>
+      <SwitchRow
+        label={t("settings.replay.resultsCollapsed")}
+        testid="settings-results-collapsed"
+        on={replay.state.resultsCollapsed}
+        onChange={(on) => on !== replay.state.resultsCollapsed && replay.state.toggleResults()}
+      />
+    </>
+  );
+}
+
+function Shortcuts() {
+  return (
+    <div className="shortcuts-body" data-testid="shortcuts">
+      {shortcutSections().map((s) => (
+        <section key={s.id} className="shortcuts-section" data-testid={`shortcuts-${s.id}`}>
+          <div className="ind-section">{s.title}</div>
+          {s.rows.map((r) => (
+            <div key={r.keys} className="shortcuts-row">
+              <span>{r.label}</span>
+              <kbd className="mono">{r.keys}</kbd>
+            </div>
+          ))}
+        </section>
+      ))}
+    </div>
+  );
+}
+
+function About({ updates }: Pick<SettingsProps, "updates">) {
+  useSyncExternalStore(updates.subscribe, updates.version);
+  const s = updates.state;
+  const checkFailed = s.phase === "error" && s.failed === "check";
+  const busy = s.phase === "checking" || s.phase === "downloading" || s.phase === "installing" || s.phase === "restarting";
+  return (
+    <>
+      <div className="settings-about">
+        Sandchart <span className="mono">{version}</span>
+      </div>
+      <div className="ind-section">{t("settings.group.updates")}</div>
+      <div className="settings-row settings-check">
+        <button className="text-button bordered" data-testid="settings-update-check" disabled={busy} onClick={() => void s.checkNow()}>
+          {checkFailed ? t("update.retry") : t("update.check")}
+        </button>
+        <span className={checkFailed ? "settings-hint pop-error" : "settings-hint"} data-testid="settings-update-status">
+          {updateStatusText(s)}
+        </span>
+      </div>
+      <SwitchRow label={t("update.auto")} hint={t("update.hosts")} testid="settings-update-auto" on={s.auto} onChange={(on) => s.setAuto(on)} />
+    </>
+  );
+}
+
+/**
+ * The settings window: sections on the left, the chosen one on the right. A change applies at
+ * once. Esc, × or a press outside closes it; while it is open the rest of the app is inert, so
+ * Tab stays inside.
+ */
+export function Settings(p: SettingsProps) {
+  const scrimRef = useRef<HTMLDivElement>(null);
+  const ref = useRef<HTMLDivElement>(null);
+  useDismiss(true, p.onClose, ref);
+  const failure = useSyncExternalStore(
+    (cb) => settings.subscribe(() => cb()),
+    () => settings.failure,
+  );
+  const [loadError, setLoadError] = useState(settingsLoadError);
+
+  // The rest of the app takes no focus while the window is open; focus goes into the window
+  // and back to where it was on close.
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    const ring = hasRing(before);
+    const scrim = scrimRef.current;
+    const others = [...(scrim?.parentElement?.children ?? [])].filter((el): el is HTMLElement => el !== scrim && el instanceof HTMLElement && !el.inert);
+    for (const el of others) el.inert = true;
+    ref.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+    return () => {
+      for (const el of others) el.inert = false;
+      if (before) restoreFocus(before, ring);
+    };
+  }, []);
+
+  const onTabKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+    if (step === 0) return;
+    e.preventDefault();
+    const at = SETTINGS_SECTIONS.indexOf(p.section);
+    const next = SETTINGS_SECTIONS[(at + step + SETTINGS_SECTIONS.length) % SETTINGS_SECTIONS.length]!;
+    p.onSection(next);
+    e.currentTarget.querySelector<HTMLElement>(`#settings-tab-${next}`)?.focus();
+  };
+
+  const retry = () => void startSettings().then(() => setLoadError(settingsLoadError()));
+
+  return (
+    <div className="scrim" ref={scrimRef}>
+      <div ref={ref} className="ind-dialog settings" role="dialog" aria-modal="true" aria-label={t("settings.title")} data-testid="settings">
+        <div className="ind-dialog-header">
+          <span>{t("settings.title")}</span>
+          <button className="icon-button" aria-label={t("settings.close")} title={t("settings.close")} data-testid="settings-close" onClick={p.onClose}>
+            <X size={16} />
+          </button>
+        </div>
+        <div className="settings-main">
+          <div className="settings-nav" role="tablist" aria-orientation="vertical" aria-label={t("settings.title")} onKeyDown={onTabKey}>
+            {SETTINGS_SECTIONS.map((s) => (
+              <button
+                key={s}
+                id={`settings-tab-${s}`}
+                type="button"
+                role="tab"
+                aria-selected={s === p.section}
+                aria-controls="settings-panel"
+                tabIndex={s === p.section ? 0 : -1}
+                className="settings-tab"
+                data-testid={`settings-tab-${s}`}
+                onClick={() => p.onSection(s)}
+              >
+                {t(`settings.section.${s}`)}
+              </button>
+            ))}
+          </div>
+          <div className="settings-panel" id="settings-panel" role="tabpanel" aria-labelledby={`settings-tab-${p.section}`} data-section={p.section}>
+            {/* Without the settings the controls would show defaults that are not the user's. */}
+            <fieldset className="settings-fields" disabled={loadError !== null && p.section !== "shortcuts"}>
+              {p.section === "appearance" && <Appearance />}
+              {p.section === "chart" && <Chart drawings={p.drawings} replay={p.replay} />}
+              {p.section === "shortcuts" && <Shortcuts />}
+              {p.section === "about" && <About updates={p.updates} />}
+            </fieldset>
+            {(p.section === "appearance" || p.section === "chart") && <p className="settings-note">{t("settings.applied")}</p>}
+          </div>
+        </div>
+        {loadError !== null && (
+          <div className="ind-dialog-error" data-testid="settings-load-error">
+            <span>{t("settings.loadFailed", { error: loadError })}</span>
+            <button className="text-button bordered" onClick={retry}>
+              {t("settings.retry")}
+            </button>
+          </div>
+        )}
+        {failure && (
+          <div className="ind-dialog-error" data-testid="settings-save-error">
+            {t("settings.saveFailed", { error: failure.message })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

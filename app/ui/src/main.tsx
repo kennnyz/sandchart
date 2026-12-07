@@ -17,12 +17,10 @@ if (!root) throw new Error("missing #root");
 // The first frame is painted in the cached theme; the app renders once the settings are read,
 // so nothing is drawn with one value and redrawn with another. Without them it runs on defaults.
 document.documentElement.dataset.theme = settings.get("appearance.theme");
-void startSettings()
-  .catch((e: unknown) => console.error("reading the settings failed", e))
-  .then(() =>
-    createRoot(root).render(
-      <StrictMode>
-        <App />
-      </StrictMode>,
-    ),
-  );
+void startSettings().then(() =>
+  createRoot(root).render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  ),
+);

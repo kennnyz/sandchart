@@ -1,4 +1,5 @@
 import { backend } from "../backend";
+import { toProblem } from "../backend/types";
 import { pageStorage, readBoot, writeBoot } from "../boot";
 import { resolveLanguage, setLanguage } from "../i18n";
 import { SettingsStore, loadSettings } from "./settings";
@@ -17,7 +18,23 @@ settings.subscribe((key) => {
   writeBoot(pageStorage(), { theme: settings.get("appearance.theme"), language });
 });
 
-/** Reads the settings from the engine; called once, before the first render. */
-export function startSettings(): Promise<void> {
-  return loadSettings(settings, backend, pageStorage());
+let loadError: string | null = null;
+
+/** Why the settings could not be read at the last try; null when they were. */
+export function settingsLoadError(): string | null {
+  return loadError;
+}
+
+/**
+ * Reads the settings from the engine: once before the first render, and again when the user asks
+ * after a failure. It never rejects: without the settings the app runs on the defaults.
+ */
+export async function startSettings(): Promise<void> {
+  try {
+    await loadSettings(settings, backend, pageStorage());
+    loadError = null;
+  } catch (e) {
+    console.error("reading the settings failed", e);
+    loadError = toProblem(e).message;
+  }
 }

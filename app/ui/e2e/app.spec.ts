@@ -246,7 +246,7 @@ test("old_preferences_are_imported_once_and_removed", async ({ page }) => {
   }, OLD);
   await openApp(page);
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-  await expect(page.getByTestId("lang-button")).toHaveText("RU");
+  await expect(page.getByTestId("status-bar")).toContainText("подключено");
   await expect(page.getByTestId("watchlist")).toHaveCount(0);
   await expect(page.getByTestId("tool-magnet")).toHaveAttribute("aria-pressed", "true");
   expect(await storedSettings(page)).toEqual({
@@ -268,7 +268,7 @@ test("old_preferences_are_imported_once_and_removed", async ({ page }) => {
   await page.reload();
   await expect(legend(page)).toHaveAttribute("data-time", /^\d+$/);
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-  await expect(page.getByTestId("lang-button")).toHaveText("RU");
+  await expect(page.getByTestId("status-bar")).toContainText("подключено");
 });
 
 test("a_setting_that_cannot_be_saved_goes_back", async ({ page }) => {
@@ -280,15 +280,17 @@ test("a_setting_that_cannot_be_saved_goes_back", async ({ page }) => {
 
 test("language_switch", async ({ page }) => {
   await openApp(page);
-  await expect(page.getByTestId("lang-button")).toHaveText("EN");
-  await page.getByTestId("lang-button").click();
-  await expect(page.getByTestId("lang-button")).toHaveText("RU");
+  await expect(page.getByTestId("status-bar")).toContainText("connected");
+  await page.getByTestId("settings-button").click();
+  await page.getByTestId("settings-language").getByRole("radio", { name: "Русский" }).click();
+  await page.keyboard.press("Escape");
   await expect(page.getByTestId("status-bar")).toContainText("подключено");
   await expect(page.getByTestId("watchlist")).toContainText("Список");
   // Legend letters are translated too.
   await expect(legend(page)).toContainText("Макс");
   await page.reload();
-  await expect(page.getByTestId("lang-button")).toHaveText("RU");
+  await expect(legend(page)).toHaveAttribute("data-time", /^\d+$/);
+  await expect(page.getByTestId("status-bar")).toContainText("подключено");
 });
 
 test("empty_watchlist_state", async ({ page }, info) => {
@@ -370,26 +372,30 @@ test("watchlist_can_be_hidden_and_shown", async ({ page }) => {
 test("question_mark_lists_the_keyboard_shortcuts_in_the_ui_language", async ({ page }) => {
   await openApp(page);
   await page.keyboard.press("Shift+Slash");
+  const window = page.getByTestId("settings");
   const sheet = page.getByTestId("shortcuts");
   await expect(sheet).toBeVisible();
-  await expect(sheet).toContainText("Keyboard shortcuts");
+  await expect(page.getByTestId("settings-tab-shortcuts")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("shortcuts-general")).toContainText("Settings");
   await expect(page.getByTestId("shortcuts-tools")).toContainText("Trend line");
   await expect(page.getByTestId("shortcuts-replay")).toContainText("⇧B");
   await expect(page.getByTestId("shortcuts-alerts")).toContainText("Price alert at the crosshair price");
   await page.keyboard.press("Escape");
-  await expect(sheet).toHaveCount(0);
+  await expect(window).toHaveCount(0);
 
   // Not while typing in a field.
   await page.getByTestId("symbol-button").click();
   await page.getByTestId("search").locator("input").press("Shift+Slash");
-  await expect(sheet).toHaveCount(0);
+  await expect(window).toHaveCount(0);
   await page.keyboard.press("Escape");
 
-  await page.getByTestId("lang-button").click();
+  // From another section it moves to the shortcuts, in the UI language.
+  await page.getByTestId("settings-button").click();
+  await page.getByTestId("settings-language").getByRole("radio", { name: "Русский" }).click();
   await page.keyboard.press("Shift+Slash");
-  await expect(sheet).toContainText("Горячие клавиши");
-  await sheet.getByRole("button").click();
-  await expect(sheet).toHaveCount(0);
+  await expect(page.getByTestId("shortcuts-tools")).toContainText("Инструменты рисования");
+  await page.getByTestId("settings-close").click();
+  await expect(window).toHaveCount(0);
 });
 
 test("the_watchlist_remove_button_never_covers_the_24h_change", async ({ page }) => {

@@ -5,7 +5,7 @@ import type { UpdateState, UpdateStore } from "../state/update";
 import { useDismiss } from "./useDismiss";
 
 /** The answer of the last manual check, or what is going on now. */
-function statusText(s: UpdateState): string {
+export function updateStatusText(s: UpdateState): string {
   if (s.phase === "checking") return t("update.checking");
   if (s.phase === "upToDate") return t("update.upToDate");
   if (s.phase === "error" && s.failed === "check") return t("update.failed", { error: s.error ?? "" });
@@ -49,7 +49,7 @@ export function VersionPopover({ store }: { store: UpdateStore }) {
               {checkFailed ? t("update.retry") : t("update.check")}
             </button>
             <span className={checkFailed ? "pop-text pop-error" : "pop-text"} data-testid="update-status">
-              {statusText(s)}
+              {updateStatusText(s)}
             </span>
           </div>
           <button

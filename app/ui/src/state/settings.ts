@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { Backend } from "../backend/types";
+import { type Backend, toProblem } from "../backend/types";
 import { DEFAULTS, LEGACY_KEYS, type SettingKey, type SettingTypes, type SettingValue, withFitting } from "../settings";
 
 /**
@@ -15,6 +15,8 @@ export class SettingsStore {
   /** The number of the newest write of each key: an older write that fails changes nothing. */
   private readonly writes = new Map<SettingKey, number>();
   private readonly listeners = new Set<(key: SettingKey) => void>();
+  /** The last write the engine refused, until the next write: the settings window shows it. */
+  failure: { key: SettingKey; message: string } | null = null;
 
   constructor(
     private readonly backend: Pick<Backend, "setSetting">,
@@ -41,11 +43,14 @@ export class SettingsStore {
     if (this.values[key] === value) return;
     const n = (this.writes.get(key) ?? 0) + 1;
     this.writes.set(key, n);
+    this.failure = null;
     this.show(key, value);
     try {
       await this.backend.setSetting(key, value);
       this.stored = { ...this.stored, [key]: value };
     } catch (e) {
+      // Set before the value goes back, so the listeners that hears of it see the reason.
+      if (this.writes.get(key) === n) this.failure = { key, message: toProblem(e).message };
       this.onError(e);
     }
     if (this.writes.get(key) !== n) return;

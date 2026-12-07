@@ -5,8 +5,8 @@ import { dark, light } from "./chart/theme";
 import { ChartView, Loading } from "./components/ChartView";
 import { DrawingToolbar } from "./components/DrawingToolbar";
 import { IndicatorsDialog } from "./components/IndicatorsDialog";
-import { ShortcutsDialog } from "./components/ShortcutsDialog";
-import { helpKey } from "./shortcuts";
+import { Settings, type SettingsSection } from "./components/Settings";
+import { helpKey, settingsKey } from "./shortcuts";
 import { markPointerFocus } from "./focus";
 import { StatusBar } from "./components/StatusBar";
 import { tfLabel } from "./components/TimeframePicker";
@@ -46,7 +46,8 @@ export function App() {
   const [waitingDefault, setWaitingDefault] = useState(true);
   const [indicators] = useState(() => indicatorStore(backend));
   const [indicatorsOpen, setIndicatorsOpen] = useState(false);
-  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  /** The open settings window's section; null when closed. */
+  const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
   const [drawings] = useState(() => drawingStore(backend, settings));
   const [updates] = useState(() => updateStore(backend, settings));
   const [replay] = useState(() => replayStore(backend, settings));
@@ -180,17 +181,19 @@ export function App() {
     if (!watchlist.some((id) => sameId(id, i.id))) saveWatchlist([...watchlist, i.id]);
   };
 
-  // ? lists the keyboard shortcuts.
+  // ⌘, / Ctrl+, opens the settings; ? opens them on the keyboard shortcuts.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!helpKey(e)) return;
+      const section: SettingsSection | null = helpKey(e) ? "shortcuts" : settingsKey(e) ? "appearance" : null;
+      if (!section) return;
       e.preventDefault();
-      setShortcutsOpen(true);
+      // An open window keeps its section on ⌘, and moves to the shortcuts on ?.
+      setSettingsSection((open) => (open && section === "appearance" ? open : section));
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-  const closeShortcuts = useCallback(() => setShortcutsOpen(false), []);
+  const closeSettings = useCallback(() => setSettingsSection(null), []);
 
   // ⌘K / Ctrl+K opens the search from anywhere.
   useEffect(() => {
@@ -225,7 +228,7 @@ export function App() {
         connection={connection}
         theme={themeName}
         onTheme={changeTheme}
-        onLanguage={(l) => void settings.set("appearance.language", l)}
+        onSettings={() => setSettingsSection("appearance")}
         onSearch={() => setSearchMode("open")}
         onIndicators={() => setIndicatorsOpen(true)}
         replayPhase={replayPhase}
@@ -280,7 +283,16 @@ export function App() {
       {indicatorsOpen && (
         <IndicatorsDialog backend={backend} store={indicators} onClose={() => setIndicatorsOpen(false)} />
       )}
-      {shortcutsOpen && <ShortcutsDialog onClose={closeShortcuts} />}
+      {settingsSection && (
+        <Settings
+          section={settingsSection}
+          onSection={setSettingsSection}
+          onClose={closeSettings}
+          drawings={drawings}
+          replay={replay}
+          updates={updates}
+        />
+      )}
       {searchMode && (
         <SymbolSearch
           backend={backend}

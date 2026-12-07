@@ -60,6 +60,10 @@ describe("SettingsStore", () => {
     expect(store.get("appearance.theme")).toBe("light");
     expect(seen).toEqual(["appearance.theme", "appearance.theme", "appearance.theme"]);
     expect(errors).toEqual([{ code: "other", message: "no" }]);
+    expect(store.failure).toEqual({ key: "appearance.theme", message: "no" });
+    // The next write clears it.
+    void store.set("chart.magnet", true);
+    expect(store.failure).toBeNull();
   });
 
   it("does not write a value that is already shown", async () => {
