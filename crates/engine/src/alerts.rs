@@ -110,6 +110,8 @@ pub(crate) struct Hub {
     events: broadcast::Sender<AlertEvent>,
     next_key: AtomicU64,
     reloads: AtomicU64,
+    /// The sources of the modules that are off: their alerts are not armed.
+    off: Mutex<HashSet<&'static str>>,
 }
 
 impl Default for Hub {
@@ -120,6 +122,7 @@ impl Default for Hub {
             events: broadcast::channel(EVENT_BUFFER).0,
             next_key: AtomicU64::new(1),
             reloads: AtomicU64::new(0),
+            off: Mutex::default(),
         }
     }
 }
@@ -246,11 +249,16 @@ impl Hub {
         }
     }
 
+    /// Sets the sources whose alerts wait; the next [`Hub::reload`] applies it.
+    pub(crate) fn set_off(&self, sources: HashSet<&'static str>) {
+        *self.off.lock().unwrap_or_else(PoisonError::into_inner) = sources;
+    }
+
     pub(crate) fn events(&self) -> broadcast::Receiver<AlertEvent> {
         self.events.subscribe()
     }
 
-    fn send(&self, e: AlertEvent) {
+    pub(crate) fn send(&self, e: AlertEvent) {
         // No receiver (no UI yet) is fine: the store has the state.
         let _ = self.events.send(e);
     }
@@ -268,7 +276,13 @@ impl Hub {
     /// so two reloads that finish out of order cannot leave the older one armed.
     fn reload(&self, store: &Mutex<Store>, now: i64) -> Result<(), StoreError> {
         let generation = self.reloads.fetch_add(1, Ordering::AcqRel) + 1;
-        let fresh = read_armed(&lock(store))?;
+        // Read after the generation is taken: a reload with an older set cannot win.
+        let off = self
+            .off
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let fresh = read_armed(&lock(store), &off)?;
         let mut st = self.state();
         if generation <= st.applied {
             return Ok(());
@@ -313,10 +327,12 @@ impl Hub {
 }
 
 /// The active alerts with their levels at their instrument's current price scale. An alert
-/// whose instrument, drawing or price no longer works is left out and logged.
-fn read_armed(s: &Store) -> Result<Vec<(Alert, Level)>, StoreError> {
+/// whose instrument, drawing or price no longer works is left out and logged. The alerts
+/// of the sources in `off` wait: they stay active and are armed when their module is on.
+fn read_armed(s: &Store, off: &HashSet<&str>) -> Result<Vec<(Alert, Level)>, StoreError> {
     let mut out = Vec::new();
-    for a in s.alerts()?.into_iter().filter(|a| a.active) {
+    let waits = |a: &Alert| off.contains(a.instrument.source.as_str());
+    for a in s.alerts()?.into_iter().filter(|a| a.active && !waits(a)) {
         match armed_level(s, &a)? {
             Ok(armed) => out.push(armed),
             Err(e) => eprintln!("alert {} is not armed: {e}", a.id),
@@ -413,6 +429,11 @@ impl Engine {
     }
 
     async fn arm(&self, a: Alert) -> Result<Alert, EngineError> {
+        if let crate::modules::Access::Off { module } = self.provider(&a.instrument.source) {
+            return Err(EngineError::Alert(format!(
+                "the module {module:?} is off: turn it on in the settings to set an alert on its pairs"
+            )));
+        }
         let full = {
             let st = self.shared.alerts.state();
             !st.streams.contains_key(&a.instrument) && st.open >= MAX_LIVE_STREAMS

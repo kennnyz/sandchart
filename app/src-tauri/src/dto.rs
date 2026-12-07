@@ -981,6 +981,7 @@ mod tests {
             candles,
             at_history_start: false,
             warning: None,
+            module_off: None,
         }
     }
 

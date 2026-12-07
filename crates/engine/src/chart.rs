@@ -3,6 +3,7 @@
 use sandchart_core::{Candle, Instrument, InstrumentId, Timeframe};
 use sandchart_data::{Provider, ProviderError};
 
+use crate::modules::Access;
 use crate::{Engine, EngineError, PAGE, blocking};
 
 /// Fallback candle length for calendar months when judging staleness.
@@ -17,6 +18,9 @@ pub struct ChartPage {
     pub at_history_start: bool,
     /// Set when the provider failed and the cache was served instead.
     pub warning: Option<ProviderError>,
+    /// The id of the pair's module when it is off: the page is the cache and nothing was
+    /// asked from the provider.
+    pub module_off: Option<&'static str>,
 }
 
 struct CacheView {
@@ -58,15 +62,23 @@ impl Engine {
             .ok_or_else(|| EngineError::UnknownInstrument(id.clone()))?;
         let cache = self.read_cache(id, tf, before).await?;
 
-        let Some(provider) = self.provider(&id.source) else {
-            // Cache-only source (CSV): a short page means we are at the oldest candle.
-            let at_history_start = cache.candles.len() < usize::from(PAGE);
-            return Ok(ChartPage {
-                instrument,
-                candles: cache.candles,
-                at_history_start,
-                warning: None,
-            });
+        let provider = match self.provider(&id.source) {
+            Access::Provider(p) => p,
+            // Only the cache (CSV, or a module that is off): a short page means we are at
+            // the oldest candle there is to show.
+            other => {
+                let at_history_start = cache.candles.len() < usize::from(PAGE);
+                return Ok(ChartPage {
+                    instrument,
+                    candles: cache.candles,
+                    at_history_start,
+                    warning: None,
+                    module_off: match other {
+                        Access::Off { module } => Some(module),
+                        _ => None,
+                    },
+                });
+            }
         };
 
         let need_fetch = match before {
@@ -138,6 +150,7 @@ impl Engine {
             at_history_start: reached_start(&fresh.candles, fresh.history_start),
             candles: fresh.candles,
             warning,
+            module_off: None,
         })
     }
 

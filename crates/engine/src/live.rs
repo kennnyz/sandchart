@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
+use futures::future::{Either, select};
 use sandchart_core::{Candle, Instrument, InstrumentId, Timeframe};
 use sandchart_data::{LiveCandle, Provider, ProviderError};
 use tokio::sync::mpsc;
@@ -12,6 +13,7 @@ use tokio::time::Instant;
 
 use crate::alerts::{StreamGuard, record_fired};
 use crate::chart::{Fetched, fetch_catch_up};
+use crate::modules::Access;
 use crate::{Engine, EngineError, Shared, blocking};
 
 const EVENT_BUFFER: usize = 256;
@@ -86,9 +88,11 @@ impl Engine {
         own: bool,
     ) -> Result<LiveHandle, EngineError> {
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| EngineError::NoRuntime)?;
-        let provider = self
-            .provider(&id.source)
-            .ok_or_else(|| EngineError::UnknownSource(id.source.clone()))?;
+        let provider = match self.provider(&id.source) {
+            Access::Provider(p) => p,
+            Access::Off { module } => return Err(EngineError::ModuleOff { module }),
+            Access::CacheOnly => return Err(EngineError::UnknownSource(id.source.clone())),
+        };
         let instrument = crate::lock(&self.shared.store)
             .instrument(id)?
             .ok_or_else(|| EngineError::UnknownInstrument(id.clone()))?;
@@ -168,6 +172,9 @@ impl Backoff {
 /// them: nothing reads its candles, so it stores none, feeds no indicator bars, sends no
 /// events and fills no gaps (the alert rule compares the update after a gap with the last
 /// one before, which is what a gap needs).
+///
+/// The stream ends when the module of its source is turned off: the provider's stream is
+/// dropped, which closes its connection.
 async fn run(
     shared: Shared,
     provider: Arc<dyn Provider>,
@@ -187,7 +194,17 @@ async fn run(
         open: false,
     };
     let mut backoff = Backoff::default();
-    while let Some(item) = stream.next().await {
+    let modules = Arc::clone(&shared.modules);
+    let mut changes = modules.changes();
+    loop {
+        let item = {
+            let off = std::pin::pin!(modules.until_off(&inst.id.source, &mut changes));
+            match select(off, stream.next()).await {
+                Either::Left(_) => return,
+                Either::Right((item, _)) => item,
+            }
+        };
+        let Some(item) = item else { return };
         if own {
             if let Ok(live) = item {
                 shared.note_ok();

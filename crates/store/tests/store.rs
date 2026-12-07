@@ -175,11 +175,78 @@ fn search_orders_exact_prefix_substring() {
             instrument("BTCUSDC"),
         ])
         .unwrap();
-    let exact = store.search_instruments("btcusdt", 10).unwrap();
+    let exact = store.search_instruments("btcusdt", 10, &[]).unwrap();
     assert_eq!(symbols(&exact), ["BTCUSDT", "WBTCUSDT"]);
-    let loose = store.search_instruments("btc", 10).unwrap();
+    let loose = store.search_instruments("btc", 10, &[]).unwrap();
     assert_eq!(symbols(&loose), ["BTCUSDC", "BTCUSDT", "WBTCUSDT"]);
-    assert_eq!(store.search_instruments("btc", 1).unwrap().len(), 1);
+    assert_eq!(store.search_instruments("btc", 1, &[]).unwrap().len(), 1);
+}
+
+#[test]
+fn search_leaves_out_the_excepted_sources() {
+    let mut store = Store::open_in_memory().unwrap();
+    let mut other = instrument("BTCUSDT");
+    other.id.source = "other".into();
+    store
+        .upsert_instruments(&[instrument("BTCUSDT"), other])
+        .unwrap();
+    let sources = |except: &[&str]| -> Vec<String> {
+        store
+            .search_instruments("btc", 10, except)
+            .unwrap()
+            .into_iter()
+            .map(|i| i.id.source)
+            .collect()
+    };
+    assert_eq!(sources(&[]), ["binance", "other"]);
+    assert_eq!(sources(&["binance"]), ["other"]);
+    assert_eq!(sources(&["binance", "other"]), Vec::<String>::new());
+    // The limit counts what is left, not what was left out.
+    assert_eq!(
+        store.search_instruments("btc", 1, &["binance"]).unwrap()[0]
+            .id
+            .source,
+        "other"
+    );
+}
+
+#[test]
+fn market_data_of_a_source_is_counted_and_deleted_alone() {
+    let mut store = Store::open_in_memory().unwrap();
+    let mut other = id("BTCUSDT");
+    other.source = "other".into();
+    store
+        .upsert_candles(&id("BTCUSDT"), Timeframe::M1, &series(5))
+        .unwrap();
+    store
+        .upsert_candles(&id("ETHUSDT"), Timeframe::H1, &series(3))
+        .unwrap();
+    store
+        .set_history_start(&id("BTCUSDT"), Timeframe::M1, 0)
+        .unwrap();
+    store
+        .upsert_candles(&other, Timeframe::M1, &series(2))
+        .unwrap();
+    store.set_history_start(&other, Timeframe::M1, 0).unwrap();
+    store.upsert_instruments(&[instrument("BTCUSDT")]).unwrap();
+    store.set_watchlist(&[id("BTCUSDT")]).unwrap();
+
+    assert_eq!(store.candle_count(&["binance"]).unwrap(), 8);
+    assert_eq!(store.candle_count(&["binance", "other"]).unwrap(), 10);
+    assert_eq!(store.candle_count(&[]).unwrap(), 0);
+
+    assert_eq!(store.delete_market_data(&["binance"]).unwrap(), 8);
+    assert_eq!(store.candle_count(&["binance"]).unwrap(), 0);
+    assert_eq!(
+        store.history_start(&id("BTCUSDT"), Timeframe::M1).unwrap(),
+        None
+    );
+    // The other source, the instruments and the watchlist are as they were.
+    assert_eq!(store.candle_count(&["other"]).unwrap(), 2);
+    assert_eq!(store.history_start(&other, Timeframe::M1).unwrap(), Some(0));
+    assert!(store.instrument(&id("BTCUSDT")).unwrap().is_some());
+    assert_eq!(store.watchlist().unwrap(), vec![id("BTCUSDT")]);
+    assert_eq!(store.delete_market_data(&["binance"]).unwrap(), 0);
 }
 
 #[test]
