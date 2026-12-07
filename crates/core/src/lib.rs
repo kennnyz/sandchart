@@ -9,6 +9,7 @@ pub mod decimal;
 pub mod drawing;
 pub mod marks;
 pub mod model;
+pub mod module;
 pub mod orders;
 pub mod position;
 pub mod replay;
