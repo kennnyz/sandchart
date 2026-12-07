@@ -8,6 +8,7 @@
 //! * [`Engine::set_alert`] and [`Engine::run_alerts`] keep price and line alerts.
 //! * [`Engine::agent_publish`] writes an agent's session; [`Engine::replay_follow`] and
 //!   [`Engine::run_follow`] show one written by another process.
+//! * [`Engine::settings`] and [`Engine::set_setting`] keep the app's settings.
 
 mod agent;
 mod alerts;
@@ -17,6 +18,7 @@ mod drawings;
 mod indicators;
 mod live;
 mod replay;
+mod settings;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -26,7 +28,7 @@ use sandchart_core::{DecimalError, Instrument, InstrumentId};
 use sandchart_data::{DayChange, Provider, ProviderError};
 use sandchart_indicators::{Limits, Runtime};
 use sandchart_store::{Store, StoreError};
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
 pub use agent::{FOLLOW_CHECK, FOLLOW_NOTE_DWELL, FOLLOW_STALE, FollowEvent};
 pub use alerts::{AlertEvent, MAX_LIVE_STREAMS};
@@ -41,6 +43,7 @@ pub use replay::{
     Stopped, Until,
 };
 pub use sandchart_store::AgentSessionRow;
+pub use settings::{Settings, SettingsChanged};
 
 /// Candles per provider request and per chart page.
 pub const PAGE: u16 = 1000;
@@ -82,6 +85,9 @@ pub enum EngineError {
     /// An alert the UI sent breaks a rule, or cannot be armed.
     #[error("{0}")]
     Alert(String),
+    /// A setting that is unknown, does not fit its kind or is not the UI's to write.
+    #[error("{0}")]
+    Setting(String),
 }
 
 type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
@@ -124,6 +130,8 @@ pub struct Engine {
     agent_updates: tokio::sync::Mutex<HashMap<String, i64>>,
     /// The loop that follows an agent's session ([`Engine::run_follow`]).
     follow: agent::FollowHub,
+    /// Changes of the settings ([`Engine::settings_events`]).
+    settings: broadcast::Sender<settings::SettingsChanged>,
     /// Held by a test to stop [`Engine::replay_mark`] between its module check and its append.
     #[cfg(test)]
     pub(crate) mark_gate: tokio::sync::RwLock<()>,
@@ -308,6 +316,7 @@ impl Engine {
             #[cfg(test)]
             mark_gate: tokio::sync::RwLock::default(),
             follow: agent::FollowHub::default(),
+            settings: broadcast::channel(settings::EVENT_BUFFER).0,
         })
     }
 

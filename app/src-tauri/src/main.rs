@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use sandchart_data::{Binance, ProviderError};
-use sandchart_engine::{Engine, EngineError, FollowEvent};
+use sandchart_engine::{Engine, EngineError, FollowEvent, SettingsChanged};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::broadcast;
 
@@ -61,6 +61,33 @@ async fn forward_follow(mut events: broadcast::Receiver<FollowEvent>, app: AppHa
         };
         if let Err(e) = app.emit("agent-session", dto::AgentSessionEventDto::from(event)) {
             eprintln!("cannot emit agent-session: {e}");
+        }
+    }
+}
+
+/// Forwards changed settings as `settings-changed` until the engine goes away.
+async fn forward_settings(engine: Arc<Engine>, app: AppHandle) {
+    let mut events = engine.settings_events();
+    loop {
+        let changed = match events.recv().await {
+            Ok(e) => e,
+            // Missed events: send every setting, which covers whatever changed.
+            Err(broadcast::error::RecvError::Lagged(_)) => match engine.settings().await {
+                Ok(all) => SettingsChanged(
+                    all.values
+                        .into_iter()
+                        .map(|(key, value)| (key.to_owned(), value))
+                        .collect(),
+                ),
+                Err(e) => {
+                    eprintln!("cannot read the settings: {e}");
+                    continue;
+                }
+            },
+            Err(broadcast::error::RecvError::Closed) => return,
+        };
+        if let Err(e) = app.emit("settings-changed", dto::to_settings_changed(changed)) {
+            eprintln!("cannot emit settings-changed: {e}");
         }
     }
 }
@@ -118,6 +145,8 @@ fn main() {
                 engine.follow_events(),
                 app.handle().clone(),
             ));
+
+            tauri::async_runtime::spawn(forward_settings(engine.clone(), app.handle().clone()));
 
             app.manage(AppState::new(engine, ready, russian));
             Ok(())
@@ -180,6 +209,9 @@ fn main() {
             commands::rearm_alert,
             commands::delete_alert,
             commands::set_language,
+            commands::get_settings,
+            commands::set_setting,
+            commands::import_legacy_settings,
             update::check_update,
             update::install_update,
         ])

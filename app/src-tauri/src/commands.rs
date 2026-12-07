@@ -25,7 +25,7 @@ use crate::dto::{
     AgentSessionDto, AlertDto, AlertInputDto, CandlesDto, DayChangeDto, DrawingDto,
     DrawingInputDto, FollowStatusDto, IndicatorInfoDto, IndicatorListDto, InspectionDto,
     InstanceDto, InstanceResultDto, InstrumentDto, InstrumentIdDto, LiveDto, MarksDto,
-    PositionInputDto, PositionOutcomeDto, ProblemDto, ReplayStateDto, connection_name,
+    PositionInputDto, PositionOutcomeDto, ProblemDto, ReplayStateDto, SettingsDto, connection_name,
     to_agent_session_dtos, to_candles_dto, to_day_change_dto, to_live_dto, to_marks_dto,
     to_replay_state_dto,
 };
@@ -626,6 +626,31 @@ pub async fn rearm_alert(state: State<'_, AppState>, id: String) -> CmdResult<Al
 #[tauri::command]
 pub async fn delete_alert(state: State<'_, AppState>, id: String) -> CmdResult<()> {
     Ok(state.engine.delete_alert(&id).await?)
+}
+
+/// Every setting with its value.
+#[tauri::command]
+pub async fn get_settings(state: State<'_, AppState>) -> CmdResult<SettingsDto> {
+    Ok(state.engine.settings().await?.into())
+}
+
+/// Stores one setting; the `settings-changed` event follows.
+#[tauri::command]
+pub async fn set_setting(
+    state: State<'_, AppState>,
+    key: String,
+    value: serde_json::Value,
+) -> CmdResult<()> {
+    Ok(state.engine.set_setting(&key, value).await?)
+}
+
+/// Imports the `localStorage` preferences of 0.7, once; `old` holds them by their old keys.
+#[tauri::command]
+pub async fn import_legacy_settings(
+    state: State<'_, AppState>,
+    old: HashMap<String, String>,
+) -> CmdResult<SettingsDto> {
+    Ok(state.engine.import_legacy_settings(old).await?.into())
 }
 
 /// The UI's language, for the text of OS notifications (`en` unless `ru`).

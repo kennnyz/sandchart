@@ -13,7 +13,7 @@ use sandchart_data::{DayChange, ProviderError};
 use sandchart_engine::{
     AgentSessionRow, ChartPage, Computed, ConnectionState, EngineError, FailedIndicator,
     FollowEvent, FollowStatus, IndicatorInfo, IndicatorList, Inspection, Instance, InstanceResult,
-    LiveEvent, ReplayState,
+    LiveEvent, ReplayState, Settings, SettingsChanged,
 };
 use sandchart_indicators::{
     Marker, Meta, ParamKind, ParamSpec, ParamValue, SeriesData, SeriesOut, SeriesSpec,
@@ -892,6 +892,36 @@ impl From<FollowEvent> for AgentSessionEventDto {
     }
 }
 
+// Settings.
+
+/// What `get_settings` and `import_legacy_settings` return.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsDto {
+    /// Every setting by its key, defaults filled in.
+    pub values: serde_json::Map<String, serde_json::Value>,
+    /// The old `localStorage` preferences were imported; the UI may delete them.
+    pub legacy_imported: bool,
+}
+
+impl From<Settings> for SettingsDto {
+    fn from(s: Settings) -> Self {
+        Self {
+            values: s
+                .values
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value))
+                .collect(),
+            legacy_imported: s.legacy_imported,
+        }
+    }
+}
+
+/// The payload of the `settings-changed` event: the changed settings by their keys.
+pub fn to_settings_changed(e: SettingsChanged) -> serde_json::Map<String, serde_json::Value> {
+    e.0.into_iter().collect()
+}
+
 // Updates.
 
 /// Why this copy cannot update itself in place; the UI shows a link to the release instead.
@@ -1618,6 +1648,32 @@ mod tests {
             json(FollowEvent::Failed("candles differ".into())),
             serde_json::json!({ "kind": "failed", "message": "candles differ" })
         );
+    }
+
+    #[test]
+    fn settings_match_the_ui_types() {
+        let dto = SettingsDto::from(Settings {
+            values: vec![
+                ("appearance.theme", serde_json::json!("light")),
+                ("chart.magnet", serde_json::json!(true)),
+            ],
+            legacy_imported: true,
+        });
+        assert_eq!(
+            serde_json::to_value(dto).unwrap(),
+            serde_json::json!({
+                "values": { "appearance.theme": "light", "chart.magnet": true },
+                "legacyImported": true
+            })
+        );
+        let changed = SettingsChanged(vec![("updates.auto".to_owned(), serde_json::json!(false))]);
+        assert_eq!(
+            serde_json::Value::Object(to_settings_changed(changed)),
+            serde_json::json!({ "updates.auto": false })
+        );
+        let p = ProblemDto::from(EngineError::Setting("unknown setting \"x\"".into()));
+        assert_eq!(p.code, ProblemCode::Other);
+        assert_eq!(p.message, "unknown setting \"x\"");
     }
 
     #[test]
