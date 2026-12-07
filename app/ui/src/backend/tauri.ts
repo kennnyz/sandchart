@@ -1,5 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import type { SettingValue } from "../settings";
 import type {
   AgentSessionEvent,
   Alert,
@@ -148,6 +149,10 @@ export const tauriBackend: Backend = {
   deleteAlert: (id) => invoke("delete_alert", { id }),
   onAlertFired: (cb) => listen<Alert>("alert-fired", (e) => cb(e.payload)),
   onAlertsChanged: (cb) => listen("alerts-changed", () => cb()),
+  getSettings: () => invoke("get_settings"),
+  setSetting: (key, value) => invoke("set_setting", { key, value }),
+  importLegacySettings: (old) => invoke("import_legacy_settings", { old }),
+  onSettingsChanged: (cb) => listen<Record<string, SettingValue>>("settings-changed", (e) => cb(e.payload)),
   setLanguage: (lang) => invoke("set_language", { lang }),
   checkUpdate: () => invoke("check_update"),
   async installUpdate(onProgress) {

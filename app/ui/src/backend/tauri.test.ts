@@ -156,4 +156,22 @@ describe("tauri backend", () => {
     ]);
     expect(seen[7]![1]).toBeInstanceOf(Uint8Array);
   });
+
+  it("sends setting commands with the Rust argument names", async () => {
+    const seen: [string, unknown][] = [];
+    const core = await import("@tauri-apps/api/core");
+    vi.mocked(core.invoke).mockImplementation(((cmd: string, args: unknown) => {
+      seen.push([cmd, args]);
+      return Promise.resolve(null);
+    }) as never);
+    const { tauriBackend } = await import("./tauri");
+    await tauriBackend.getSettings();
+    await tauriBackend.setSetting("appearance.theme", "light");
+    await tauriBackend.importLegacySettings({ "sandchart.theme": "light" });
+    expect(seen).toEqual([
+      ["get_settings", undefined],
+      ["set_setting", { key: "appearance.theme", value: "light" }],
+      ["import_legacy_settings", { old: { "sandchart.theme": "light" } }],
+    ]);
+  });
 });

@@ -33,6 +33,7 @@ import {
   type UpdateInfo,
 } from "./types";
 import { type MockUpdate, mockFires, mockLevelOf, mockValidateAlert } from "./mockAlerts";
+import { type MockSettingsOptions, createMockSettings } from "./mockSettings";
 import {
   MOCK_MAX_REPLAY_CANDLES,
   type MockCandle,
@@ -146,6 +147,8 @@ export interface MockOptions {
   drawingStore?: { load(): Drawing[] | null; save(all: Drawing[]): void };
   /** Keeps the alerts across page loads (the browser mock uses localStorage). */
   alertStore?: { load(): Alert[] | null; save(all: Alert[]): void };
+  /** The settings: where they are kept and whether every write fails. */
+  settings?: MockSettingsOptions;
 }
 
 // The store's alert caps (MAX_ACTIVE_ALERTS, MAX_ALERT_PAIRS, MAX_ALERTS).
@@ -1956,6 +1959,8 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     },
 
     async setLanguage() {},
+
+    ...createMockSettings(opts.settings ?? {}),
 
     async getPositionOutcomes(id, tf, positions) {
       await delayFor(id.symbol);

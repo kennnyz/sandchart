@@ -1,0 +1,75 @@
+import { useSyncExternalStore } from "react";
+import type { Backend } from "../backend/types";
+import { DEFAULTS, type SettingKey, type SettingTypes, type SettingValue, withFitting } from "../settings";
+
+/**
+ * The app's settings in the UI. The engine keeps them; this holds the values it last sent and the
+ * ones being written. A write shows at once and goes back to the stored value when the engine
+ * refuses it.
+ */
+export class SettingsStore {
+  /** What the UI shows. */
+  private values: SettingTypes = { ...DEFAULTS };
+  /** What the engine has. */
+  private stored: SettingTypes = { ...DEFAULTS };
+  /** The number of the newest write of each key: an older write that fails changes nothing. */
+  private readonly writes = new Map<SettingKey, number>();
+  private readonly listeners = new Set<(key: SettingKey) => void>();
+
+  constructor(
+    private readonly backend: Pick<Backend, "setSetting">,
+    /** Called with the error of a refused write. */
+    private readonly onError: (e: unknown) => void = (e) => console.error("the setting was not saved", e),
+  ) {}
+
+  get<K extends SettingKey>(key: K): SettingTypes[K] {
+    return this.values[key];
+  }
+
+  /** Takes values the engine sent (all of them, or the changed ones). */
+  apply(raw: Record<string, unknown>): void {
+    const next = withFitting(this.stored, raw);
+    this.stored = next;
+    for (const key of Object.keys(next) as SettingKey[]) {
+      // A key being written keeps the value the user chose; its write settles it.
+      if (!this.writes.has(key)) this.show(key, next[key]);
+    }
+  }
+
+  /** Shows `value` at once and stores it; resolves when the engine answered, also when it refused. */
+  async set<K extends SettingKey>(key: K, value: SettingTypes[K]): Promise<void> {
+    if (this.values[key] === value) return;
+    const n = (this.writes.get(key) ?? 0) + 1;
+    this.writes.set(key, n);
+    this.show(key, value);
+    try {
+      await this.backend.setSetting(key, value);
+      this.stored = { ...this.stored, [key]: value };
+    } catch (e) {
+      this.onError(e);
+    }
+    if (this.writes.get(key) !== n) return;
+    this.writes.delete(key);
+    this.show(key, this.stored[key]);
+  }
+
+  /** Calls `cb` with the key of every value that changed. Returns the function that stops it. */
+  subscribe(cb: (key: SettingKey) => void): () => void {
+    this.listeners.add(cb);
+    return () => this.listeners.delete(cb);
+  }
+
+  private show(key: SettingKey, value: SettingValue): void {
+    if (this.values[key] === value) return;
+    this.values = { ...this.values, [key]: value };
+    for (const l of this.listeners) l(key);
+  }
+}
+
+/** The value of `key` in `store`; the component re-renders when it changes. */
+export function useSetting<K extends SettingKey>(store: SettingsStore, key: K): SettingTypes[K] {
+  return useSyncExternalStore(
+    (cb) => store.subscribe((changed) => changed === key && cb()),
+    () => store.get(key),
+  );
+}

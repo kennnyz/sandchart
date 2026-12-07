@@ -1,6 +1,8 @@
 // Wire types shared with the Rust side (src-tauri/src/dto.rs). Tick values are
 // integers that fit in a JS number (Rust rejects anything beyond 2^53 - 1).
 
+import type { SettingValue } from "../settings";
+
 export interface InstrumentId {
   source: string;
   symbol: string;
@@ -522,6 +524,13 @@ export type UpdateProgress =
   | { kind: "chunk"; downloaded: number }
   | { kind: "installing" };
 
+/** What `getSettings` answers. */
+export interface Settings {
+  values: Record<string, SettingValue>;
+  /** The old `localStorage` preferences were imported and may be removed. */
+  legacyImported: boolean;
+}
+
 export interface Backend {
   searchInstruments(q: string): Promise<Instrument[]>;
   /** Up to 1000 candles ending before `before` (newest when omitted), ascending. */
@@ -649,6 +658,17 @@ export interface Backend {
   onAlertFired(cb: (a: Alert) => void): Promise<() => void>;
   /** Called when alerts were added, changed or removed (also by deleting a drawing). */
   onAlertsChanged(cb: () => void): Promise<() => void>;
+  /** Every setting with its value, defaults filled in. */
+  getSettings(): Promise<Settings>;
+  /** Stores one setting; rejects an unknown key, a value that does not fit and the `module.` and `meta.` keys. */
+  setSetting(key: string, value: SettingValue): Promise<void>;
+  /**
+   * Imports the `localStorage` preferences of 0.7 (`old` holds them by their old keys) and resolves to the
+   * settings after it. Only the first call writes, and it never replaces a stored setting.
+   */
+  importLegacySettings(old: Record<string, string>): Promise<Settings>;
+  /** Called with the settings that changed. Resolves to the function that stops listening. */
+  onSettingsChanged(cb: (changed: Record<string, SettingValue>) => void): Promise<() => void>;
   /** The UI's language, for the text of OS notifications. */
   setLanguage(lang: "en" | "ru"): Promise<void>;
   /** A newer version than this one, or null. Also remembers it for `installUpdate`. */
