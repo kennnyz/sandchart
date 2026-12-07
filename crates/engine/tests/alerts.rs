@@ -859,14 +859,22 @@ async fn every_alert_of_a_burst_is_reported_to_a_receiver_that_reads_late() {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    // The engine writes a fired alert to the store first and reports it after, so the last
+    // report can come a moment after the store shows every alert as fired.
     let mut fired = 0;
-    loop {
-        match late.try_recv() {
-            Ok(AlertEvent::Fired(_)) => fired += 1,
-            Ok(AlertEvent::Changed) => {}
-            Err(broadcast::error::TryRecvError::Empty) => break,
-            Err(e) => panic!("{e}"),
+    for _ in 0..500 {
+        loop {
+            match late.try_recv() {
+                Ok(AlertEvent::Fired(_)) => fired += 1,
+                Ok(AlertEvent::Changed) => {}
+                Err(broadcast::error::TryRecvError::Empty) => break,
+                Err(e) => panic!("{e}"),
+            }
         }
+        if fired == sandchart_store::MAX_ACTIVE_ALERTS {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(fired, sandchart_store::MAX_ACTIVE_ALERTS);
 }
