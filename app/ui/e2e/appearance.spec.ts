@@ -586,7 +586,7 @@ for (const lang of ["en", "ru"] as const) {
     // A digit opens the timeframe window; a bare number is minutes.
     await page.keyboard.type("15");
     await expect(page.getByTestId("interval-input")).toHaveValue("15");
-    await expect(page.getByTestId("interval-meaning")).toHaveText(lang === "en" ? "15 minutes" : "15 минут");
+    await expect(page.getByTestId("interval-meaning")).toHaveText(lang === "en" ? "15m · 15 minutes" : "15m · 15 минут");
     await shot(page, info, `type-timeframe-${lang}`);
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("interval")).toHaveCount(0);
@@ -601,14 +601,25 @@ for (const lang of ["en", "ru"] as const) {
     await expect(page.getByTestId("interval-meaning")).toHaveAttribute("data-ok", "false");
     await page.keyboard.press("Backspace");
     await page.keyboard.type("5");
-    await expect(page.getByTestId("interval-meaning")).toHaveText(lang === "en" ? "Not available" : "Нет такого");
+    await expect(page.getByTestId("interval-meaning")).toHaveText(lang === "en" ? "No such timeframe" : "Нет такого таймфрейма");
+    await expect(page.getByTestId("interval-choices")).toHaveText("1m 3m 5m 15m 30m 1h 2h 4h 6h 8h 12h 1D 3D 1W 1M");
+    await shot(page, info, `type-timeframe-none-${lang}`);
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("interval")).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("interval")).toHaveCount(0);
     await page.keyboard.type("1");
     await page.keyboard.press("Shift+KeyM");
-    await expect(page.getByTestId("interval-meaning")).toHaveText(lang === "en" ? "1 month" : "1 месяц");
+    await expect(page.getByTestId("interval-meaning")).toHaveText(lang === "en" ? "1M · 1 month" : "1M · 1 месяц");
+    // Caps Lock: an M typed without Shift is a minute.
+    await page.keyboard.press("Backspace");
+    await pressLayout(page, "M", "KeyM", "focus");
+    await expect(page.getByTestId("interval-input")).toHaveValue("1m");
+    // A typed 1D keeps its case and reads as a day.
+    await page.keyboard.press("Backspace");
+    await page.keyboard.press("Shift+KeyD");
+    await expect(page.getByTestId("interval-input")).toHaveValue("1D");
+    await expect(page.getByTestId("interval-meaning")).toHaveText(lang === "en" ? "1D · 1 day" : "1D · 1 день");
     // A click outside closes it without a change.
     await page.mouse.click(10, 400);
     await expect(page.getByTestId("interval")).toHaveCount(0);

@@ -3,6 +3,7 @@ import { TIMEFRAME_CODES, type TimeframeCode } from "../backend/types";
 import { typeLatin } from "../chart/drawings/keys";
 import { t } from "../i18n";
 import { timeframeWords } from "../labels";
+import { tfLabel } from "./TimeframePicker";
 import { parseInterval } from "../timeframes";
 
 export interface IntervalInputProps {
@@ -59,8 +60,14 @@ export function IntervalInput({ initial, onPick, onClose }: IntervalInputProps) 
           onBlur={onClose}
         />
         <div id="interval-meaning" className="interval-meaning" data-testid="interval-meaning" data-tf={tf ?? ""} data-ok={tf !== null}>
-          {tf ? timeframeWords(tf) : text.trim() === "" ? "" : t("interval.none")}
+          {tf ? `${tfLabel(tf)} · ${timeframeWords(tf)}` : text.trim() === "" ? "" : t("interval.none")}
         </div>
+        {!tf && text.trim() !== "" && (
+          <div className="interval-choices mono" data-testid="interval-choices">
+            {TIMEFRAME_CODES.map(tfLabel).join(" ")}
+          </div>
+        )}
+        <div className="interval-hint">{t("interval.hint")}</div>
       </div>
     </div>
   );

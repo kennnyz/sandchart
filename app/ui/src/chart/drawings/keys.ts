@@ -78,14 +78,15 @@ export function typeKey(e: TypedKey): { search: string } | { interval: string } 
 }
 
 /**
- * In a field that takes pair symbols or timeframes: a non-Latin letter or digit, or a letter
- * whose case came from Caps Lock, goes in as `latinKey` says (by `insertText`, so ⌘Z still
- * undoes it). Not while an IME composes. Returns whether it replaced the key.
+ * In a field that takes pair symbols or timeframes: a non-Latin letter or digit goes in as
+ * `latinKey` says (by `insertText`, so ⌘Z still undoes it), and so does an m whose case came
+ * from Caps Lock, the one letter whose case changes a timeframe. Any other case is kept as typed.
+ * Not while an IME composes. Returns whether it replaced the key.
  */
 export function typeLatin(e: KeyboardEvent, input: HTMLInputElement): boolean {
   if (e.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey) return false;
   const c = latinKey(e);
-  if (c === null || c === e.key) return false;
+  if (c === null || c === e.key || (c.toLowerCase() === e.key.toLowerCase() && c.toLowerCase() !== "m")) return false;
   e.preventDefault();
   if (!document.execCommand("insertText", false, c)) {
     input.setRangeText(c, input.selectionStart ?? input.value.length, input.selectionEnd ?? input.value.length, "end");

@@ -2486,3 +2486,14 @@ button.settings-row:hover {
 .interval-meaning[data-ok="false"] {
   color: var(--muted);
 }
+.interval-choices {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--muted);
+}
+.interval-hint {
+  margin-top: 10px;
+  font-size: 11px;
+  color: var(--muted);
+}
