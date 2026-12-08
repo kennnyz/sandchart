@@ -4,25 +4,14 @@ import type { Account, OrderSide, OrderType } from "../backend/types";
 import { formatPrice, parseTicks } from "../chart/format";
 import { t } from "../i18n";
 import { defaultLevels, defaultQty, TRADE_RR, type ReplayController, type ReplayView, type TicketRequest } from "../state/replay";
+import { affordableQty, pctOf, qtyAt, qtyFor, roundDiv, sizeProblem, valueOf } from "./orderSize";
+import { SizeSlider } from "./SizeSlider";
 
 type QtyMode = "qty" | "quote";
 
 /** Parts per million in one percent: a fee is typed in percent with this many decimals. */
 const FEE_SCALE = 4;
 const MAX_FEE_PPM = 100_000;
-
-const pow10 = (n: number) => 10n ** BigInt(n);
-const roundDiv = (a: bigint, b: bigint) => (a + b / 2n) / b;
-/** The quote value of `qty` at `price`, in quote price ticks. */
-export const valueOf = (qty: number, price: number, qtyScale: number) => roundDiv(BigInt(qty) * BigInt(price), pow10(qtyScale));
-/** The whole quantity ticks `amount` (quote price ticks) buys at `price`. */
-const qtyFor = (amount: number, price: number, qtyScale: number) => (price > 0 ? Number((BigInt(amount) * pow10(qtyScale)) / BigInt(price)) : 0);
-
-/** The most whole quantity ticks `free` (quote price ticks) pays for at `price`, fee included. */
-export function affordableQty(free: number, price: number, feePpm: number, qtyScale: number): number {
-  if (free <= 0 || price <= 0) return 0;
-  return Number((BigInt(free) * pow10(qtyScale) * 1_000_000n) / (BigInt(price) * BigInt(1_000_000 + feePpm)));
-}
 
 /** A decimal with its trailing zeros (and a bare point) dropped: "0.1000" -> "0.1". */
 const trimmed = (s: string) => (s.includes(".") ? s.replace(/0+$/, "").replace(/\.$/, "") : s);
@@ -38,7 +27,9 @@ function autoTake(buy: boolean, entry: number, stop: number): number | null {
  * the size as a quantity or a quote amount (the choice is remembered), and while flat the stop
  * and take of the position it opens. Until typed over, the size risks about 1 % of the balance
  * to the stop (no more than the free funds buy), the stop is 1.5 % away and the take at 2R. It shows the risk to the stop and the
- * fee; the engine checks the order and its refusal shows as the replay's message.
+ * fee. A size the free funds do not pay for (an entry or an add) or above the position (a reduce) is
+ * marked and cannot be placed; the slider sets the size as a share of that most. The engine checks
+ * the order again, and its refusal shows in the ticket as well as in the replay's message.
  */
 export function OrderTicket({ replay: r, view: v, request }: { replay: ReplayController; view: ReplayView; request: TicketRequest }) {
   const { priceScale: ps, qtyScale: qs, base, quote } = v.instrument;
@@ -50,7 +41,11 @@ export function OrderTicket({ replay: r, view: v, request }: { replay: ReplayCon
   const [qtyText, setQtyText] = useState<string | null>(null);
   const [stopText, setStopText] = useState<string | null>(null);
   const [takeText, setTakeText] = useState<string | null>(null);
+  /** The size the slider set, exact (a quote amount would round it), and the percent it was set at. */
+  const [sized, setSized] = useState<{ qty: number; pct: number } | null>(null);
   const [busy, setBusy] = useState(false);
+  /** The engine's refusal of the order as it was placed; shown while nothing has changed since. */
+  const [refused, setRefused] = useState<{ order: string; error: string } | null>(null);
   const qtyRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     qtyRef.current?.focus();
@@ -79,34 +74,61 @@ export function OrderTicket({ replay: r, view: v, request }: { replay: ReplayCon
       ? pos.qty
       : Math.max(1, Math.min(defaultQty(v.stats.balance, at, riskStop ?? autoStop, qs), affordableQty(v.free, at, v.account.feePpm, qs)));
   const qty =
-    qtyText === null ? autoQty : mode === "qty" ? parseTicks(qtyText, qs) : ((a) => (a === null ? null : qtyFor(a, at, qs)))(parseTicks(qtyText, ps));
-  const qtyOk = qty !== null && qty >= 1 && Number.isSafeInteger(qty);
-  const shownQty = qtyText ?? (mode === "qty" ? formatPrice(autoQty, qs) : formatPrice(Number(valueOf(autoQty, at, qs)), ps));
+    sized !== null
+      ? sized.qty
+      : qtyText === null
+        ? autoQty
+        : mode === "qty"
+          ? parseTicks(qtyText, qs)
+          : ((a) => (a === null ? null : qtyFor(a, at, qs)))(parseTicks(qtyText, ps));
+  const sizeOk = qty !== null && qty >= 1 && Number.isSafeInteger(qty);
+  const inUnit = (q: number) => (mode === "qty" ? formatPrice(q, qs) : formatPrice(Number(valueOf(q, at, qs)), ps));
+  const shownQty = sized !== null ? inUnit(sized.qty) : (qtyText ?? inUnit(autoQty));
+
+  /** A reduce is held to the position; an entry or an add to what the free funds buy at its price, fee included. */
+  const reduces = pos !== null && !adds ? pos.qty : null;
+  const maxQty = reduces ?? affordableQty(v.free, at, v.account.feePpm, qs);
+  const problem = sizeOk && entryOk ? sizeProblem(qty, at, v.account.feePpm, qs, v.free, reduces) : null;
+  const qtyOk = sizeOk && problem === null;
+  const pct = sized?.pct ?? pctOf(sizeOk ? qty : null, maxQty);
   const ok = entryOk && qtyOk && stopOk && takeOk && !busy;
 
   const money = (ticks: bigint) => `${formatPrice(Number(ticks), ps)} ${quote}`;
-  const value = qtyOk ? valueOf(qty, at, qs) : null;
+  const value = sizeOk ? valueOf(qty, at, qs) : null;
   const fee = value !== null ? roundDiv(value * BigInt(v.account.feePpm), 1_000_000n) : null;
-  const risk = qtyOk && riskStop !== null ? (BigInt(qty) * BigInt(Math.abs(at - riskStop))) / pow10(qs) : null;
+  const risk = sizeOk && riskStop !== null ? (BigInt(qty) * BigInt(Math.abs(at - riskStop))) / 10n ** BigInt(qs) : null;
   const riskBp = risk !== null && v.stats.balance > 0 ? roundDiv(risk * 10_000n, BigInt(v.stats.balance)) : null;
   const orderName = t("ticket.order", {
     side: t(buy ? "ticket.order.buy" : "ticket.order.sell"),
     type: t(type === "market" ? "ticket.order.market" : "ticket.order.limit"),
-    qty: qtyOk ? formatPrice(qty, qs) : "—",
+    qty: sizeOk ? formatPrice(qty, qs) : "—",
   });
+  /** What identifies the order as placed: a refusal shows until any of it changes. */
+  const orderKey = JSON.stringify([side, type, qty, entry, flat ? stop : null, flat ? take : null]);
+  const refusal = refused !== null && refused.order === orderKey ? refused.error : null;
 
   const switchMode = () => {
     const next: QtyMode = mode === "qty" ? "quote" : "qty";
     // A typed size stays the same order in the other unit.
-    if (qtyText !== null && qtyOk) setQtyText(next === "qty" ? formatPrice(qty, qs) : formatPrice(Number(valueOf(qty, at, qs)), ps));
+    if (qtyText !== null && sized === null && sizeOk) setQtyText(next === "qty" ? formatPrice(qty, qs) : formatPrice(Number(valueOf(qty, at, qs)), ps));
     setMode(next);
     r.setQtyMode(next);
+  };
+
+  const typeQty = (text: string) => {
+    setSized(null);
+    setQtyText(text);
+  };
+  const slide = (p: number) => {
+    setSized({ qty: qtyAt(p, maxQty), pct: p });
+    setQtyText(null);
   };
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!ok) return;
     setBusy(true);
+    setRefused(null);
     void r
       .placeOrder({
         side,
@@ -117,8 +139,9 @@ export function OrderTicket({ replay: r, view: v, request }: { replay: ReplayCon
       })
       .then(() => {
         setBusy(false);
-        // Refused: the ticket stays as typed, under the replay's message.
+        // Refused: the ticket stays as typed and says why, as the replay's message does.
         if (r.error === null) r.closeTicket();
+        else setRefused({ order: orderKey, error: r.error });
       });
   };
 
@@ -207,8 +230,9 @@ export function OrderTicket({ replay: r, view: v, request }: { replay: ReplayCon
           autoComplete="off"
           spellCheck={false}
           aria-invalid={!qtyOk}
+          aria-describedby={problem !== null ? "ticket-size-problem" : undefined}
           value={shownQty}
-          onChange={(e) => setQtyText(e.target.value)}
+          onChange={(e) => typeQty(e.target.value)}
         />,
         <>
           <span className="ticket-unit">{mode === "qty" ? base : quote}</span>
@@ -224,9 +248,20 @@ export function OrderTicket({ replay: r, view: v, request }: { replay: ReplayCon
           </button>
         </>,
       )}
-      <div className="ticket-note mono" data-testid="ticket-equivalent">
-        {qtyOk ? (mode === "qty" ? `≈ ${money(valueOf(qty, at, qs))}` : `≈ ${formatPrice(qty, qs)} ${base}`) : " "}
-      </div>
+      {problem !== null ? (
+        <div className="ticket-note ticket-problem" id="ticket-size-problem" data-testid="ticket-size-problem">
+          {/* A sum never breaks across lines: its group spaces become no-break ones. */}
+          {(problem.kind === "funds"
+            ? t("ticket.funds", { need: money(problem.need), free: money(BigInt(problem.free)) })
+            : t("ticket.holds", { qty: `${formatPrice(problem.holds, qs)} ${base}` })
+          ).replace(/\u2009/g, "\u202f")}
+        </div>
+      ) : (
+        <div className="ticket-note mono" data-testid="ticket-equivalent">
+          {sizeOk ? (mode === "qty" ? `≈ ${money(valueOf(qty, at, qs))}` : `≈ ${formatPrice(qty, qs)} ${base}`) : " "}
+        </div>
+      )}
+      <SizeSlider pct={pct} label={t(reduces !== null ? "ticket.size.reduce" : "ticket.size")} disabled={maxQty <= 0} onChange={slide} />
       {flat ? (
         <>
           {field(
@@ -275,6 +310,11 @@ export function OrderTicket({ replay: r, view: v, request }: { replay: ReplayCon
         {fee !== null && <div data-testid="ticket-fee">{t("ticket.fee", { money: money(fee) })}</div>}
         <div data-testid="ticket-free">{t("ticket.free", { money: money(BigInt(v.free)) })}</div>
       </div>
+      {refusal !== null && (
+        <div className="ticket-refusal" role="alert" data-testid="ticket-refusal">
+          {refusal}
+        </div>
+      )}
       <button type="submit" className={`ticket-submit ${side}`} data-testid="ticket-submit" disabled={!ok}>
         {t("ticket.submit", { order: orderName })}
       </button>
