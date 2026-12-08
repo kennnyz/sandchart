@@ -55,6 +55,15 @@ function BodyOptions({ body, onBody }: { body: DrawingBody; onBody(b: DrawingBod
       </>
     );
   }
+  if (body.kind === "channel") {
+    return (
+      <>
+        <Toggle id="dstyle-extend-left" label={t("drawingStyle.extendLeft")} checked={body.extendLeft} onChange={(on) => onBody({ ...body, extendLeft: on })} />
+        <Toggle id="dstyle-extend-right" label={t("drawingStyle.extendRight")} checked={body.extendRight} onChange={(on) => onBody({ ...body, extendRight: on })} />
+        <Toggle id="dstyle-mid" label={t("drawingStyle.mid")} checked={body.mid} onChange={(on) => onBody({ ...body, mid: on })} />
+      </>
+    );
+  }
   if (body.kind === "rect") {
     return <Toggle id="dstyle-extend-right" label={t("drawingStyle.extendRight")} checked={body.extendRight} onChange={(on) => onBody({ ...body, extendRight: on })} />;
   }

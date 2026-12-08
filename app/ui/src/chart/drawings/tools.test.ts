@@ -4,6 +4,7 @@ import { PriceScale } from "../scale";
 import { Coords } from "./geometry";
 import { FIB_LEVELS, fibPrice } from "./tools/fib";
 import { MAX_BRUSH_POINTS } from "./tools/brush";
+import type { ChannelGeom } from "./tools/channel";
 import { mover as screenMover } from "./layer";
 import { TOOL_GROUPS, TOOLS, drawingLabelKey, toolById, toolFor, toolsOf, type Mover } from "./registry";
 
@@ -21,20 +22,20 @@ const mover = (dx: number, dy: number): Mover => ({
 
 describe("registry", () => {
   it("lists the tools with distinct shortcuts and i18n keys", () => {
-    expect(TOOLS.map((t) => t.id)).toEqual(["trend", "ray", "extended", "hline", "hray", "vline", "fib", "rect", "long", "short", "note", "brush"]);
+    expect(TOOLS.map((t) => t.id)).toEqual(["trend", "ray", "extended", "hline", "hray", "vline", "channel", "fib", "rect", "long", "short", "note", "brush"]);
     expect(new Set(TOOLS.map((t) => t.id)).size).toBe(TOOLS.length);
     expect(new Set(TOOLS.map((t) => t.labelKey)).size).toBe(TOOLS.length);
     expect(new Set(TOOLS.map((t) => t.code)).size).toBe(TOOLS.length);
     expect(toolFor("trend")?.code).toBe("KeyT");
     expect(toolFor("hline")?.code).toBe("KeyH");
-    expect(TOOLS.map((t) => t.code)).toEqual(["KeyT", "KeyY", "KeyE", "KeyH", "KeyJ", "KeyI", "KeyF", "KeyB", "KeyL", "KeyS", "KeyN", "KeyP"]);
+    expect(TOOLS.map((t) => t.code)).toEqual(["KeyT", "KeyY", "KeyE", "KeyH", "KeyJ", "KeyI", "KeyK", "KeyF", "KeyB", "KeyL", "KeyS", "KeyN", "KeyP"]);
     // Only the brush stays picked after a placement.
     expect(TOOLS.filter((t) => t.sticky).map((t) => t.kind)).toEqual(["brush"]);
   });
 
   it("puts every tool in a group, in rail order", () => {
     expect(TOOL_GROUPS.flatMap((g) => toolsOf(g).map((t) => t.id))).toEqual(TOOLS.map((t) => t.id));
-    expect(toolsOf("lines").map((t) => t.id)).toEqual(["trend", "ray", "extended", "hline", "hray", "vline"]);
+    expect(toolsOf("lines").map((t) => t.id)).toEqual(["trend", "ray", "extended", "hline", "hray", "vline", "channel"]);
     expect(toolsOf("positions").map((t) => t.id)).toEqual(["long", "short"]);
     expect(toolsOf("studies")).toEqual([]);
   });
@@ -114,6 +115,55 @@ describe("vline", () => {
     const body: DrawingBody = { kind: "vline", t: c.t(500) };
     expect(tool.moveBy(body, mover(20, 70))).toEqual({ kind: "vline", t: c.t(520) });
     expect(tool.moveHandle(body, 0, at(300, 10), false)).toEqual({ kind: "vline", t: c.t(300) });
+  });
+});
+
+describe("channel", () => {
+  const tool = toolFor("channel")!;
+  // Base from (100, 400) to (300, 200) px: 600 to 800 ticks; c 100 ticks above the base at x = 200.
+  const body = tool.create([at(100, 400), at(300, 200), at(200, 200)], c) as Extract<DrawingBody, { kind: "channel" }>;
+
+  it("is placed with three clicks: the base, then the parallel through the third point", () => {
+    expect(tool.placement.clicks).toBe(3);
+    expect(body).toEqual({ kind: "channel", a: at(100, 400), b: at(300, 200), c: at(200, 200), extendLeft: false, extendRight: false, mid: true });
+    // While the second point is placed, the parallel lies on the base line.
+    const two = tool.create([at(100, 400), at(300, 200)], c);
+    expect(tool.layout(two, c)).toMatchObject({ mid: null });
+    const g = tool.layout(body, c) as ChannelGeom;
+    expect([g.par.ay, g.par.by]).toEqual([300, 100]);
+    expect([g.mid!.ay, g.mid!.by]).toEqual([350, 150]);
+    expect(tool.handles(g)).toEqual([
+      { x: 100, y: 400 },
+      { x: 300, y: 200 },
+      { x: 100, y: 300 },
+      { x: 300, y: 100 },
+      { x: 200, y: 300 },
+    ]);
+    expect(tool.grip).toBe(4);
+  });
+
+  it("is hit on either line and inside the band, not outside it", () => {
+    const g = tool.layout(body, c);
+    expect(tool.hitTest(g, 200, 302, 6)).toBe(true);
+    expect(tool.hitTest(g, 200, 202, 6)).toBe(true);
+    expect(tool.hitTest(g, 200, 250, 6)).toBe(true);
+    expect(tool.hitTest(g, 200, 100, 6)).toBe(false);
+    expect(tool.hitTest(g, 350, 100, 6)).toBe(false);
+    expect(tool.hitTest(tool.layout({ ...body, extendRight: true }, c), 350, 100, 6)).toBe(true);
+    expect(tool.touches(g, { left: 190, top: 240, right: 210, bottom: 260 })).toBe(true);
+    expect(tool.touches(g, { left: 600, top: 240, right: 610, bottom: 260 })).toBe(false);
+  });
+
+  it("changes only the offset by a handle of the parallel, and keeps it when the base moves", () => {
+    const wider = tool.moveHandle(body, 3, at(250, 150), false) as typeof body;
+    expect(wider).toEqual({ ...body, c: { t: body.b.t, p: 850 } });
+    // On the base line: not a channel.
+    expect(tool.moveHandle(body, 2, at(10, 400), false)).toBe(body);
+    const moved = tool.moveHandle(body, 1, at(300, 100), false) as typeof body;
+    expect(moved.b).toEqual(at(300, 100));
+    const g = tool.layout(moved, c) as ChannelGeom;
+    expect([g.par.ay, g.par.by]).toEqual([300, 0]);
+    expect(tool.moveBy(body, mover(10, -10))).toEqual({ ...body, a: at(110, 390), b: at(310, 190), c: at(210, 190) });
   });
 });
 
@@ -445,6 +495,7 @@ describe("on a log price scale", () => {
     { kind: "position", side: "short", entry: la(200, 500), stop: la(0, 400).p, take: la(0, 800).p, endT: lc.t(400) },
     { kind: "brush", points: [la(100, 100), la(150, 400), la(200, 250)] },
     { kind: "hray", a: la(100, 300) },
+    { kind: "channel", a: la(100, 700), b: la(300, 500), c: la(200, 400), extendLeft: false, extendRight: false, mid: true },
   ];
 
   it("moves every price of a body by the same pixels, not by the same ticks", () => {

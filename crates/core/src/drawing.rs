@@ -64,6 +64,17 @@ pub enum DrawingBody {
     Vline {
         t: i64,
     },
+    /// A parallel channel: the base line from `a` to `b`, and a parallel through `c` (see
+    /// [`crate::alert::channel_offset`]). The extend flags work as a trend line's; `mid` draws
+    /// the middle line.
+    Channel {
+        a: Anchor,
+        b: Anchor,
+        c: Anchor,
+        extend_left: bool,
+        extend_right: bool,
+        mid: bool,
+    },
     Rect {
         a: Anchor,
         b: Anchor,
@@ -159,6 +170,18 @@ pub fn validate(d: &Drawing) -> Result<(), String> {
         DrawingBody::Hline { p } => check_int("price", *p),
         DrawingBody::Hray { a } => check_anchor("point a", *a),
         DrawingBody::Vline { t } => check_int("line time", *t),
+        DrawingBody::Channel { a, b, c, .. } => {
+            check_pair(*a, *b)?;
+            check_anchor("point c", *c)?;
+            if a.t == b.t {
+                return Err("the base line of a channel needs two different times".into());
+            }
+            match crate::alert::channel_offset(*a, *b, *c) {
+                None => Err("the third point of a channel is too far from its base line".into()),
+                Some(0) => Err("the third point of a channel must be off its base line".into()),
+                Some(_) => Ok(()),
+            }
+        }
         DrawingBody::Fib { a, b, levels } => {
             check_pair(*a, *b)?;
             if levels.is_empty() || levels.len() > MAX_FIB_LEVELS {
@@ -262,6 +285,21 @@ impl Drawing {
             }),
             DrawingBody::Brush { points } => DrawingBody::Brush {
                 points: points.iter().map(|a| anchor(*a)).collect::<Option<_>>()?,
+            },
+            DrawingBody::Channel {
+                a,
+                b,
+                c,
+                extend_left,
+                extend_right,
+                mid,
+            } => DrawingBody::Channel {
+                a: anchor(*a)?,
+                b: anchor(*b)?,
+                c: anchor(*c)?,
+                extend_left: *extend_left,
+                extend_right: *extend_right,
+                mid: *mid,
             },
             DrawingBody::Vline { .. } | DrawingBody::Note { .. } => self.body.clone(),
         };
@@ -384,6 +422,14 @@ mod tests {
             DrawingBody::Hline { p: 5 },
             DrawingBody::Hray { a: at(3, 5) },
             DrawingBody::Vline { t: 3 },
+            DrawingBody::Channel {
+                a: at(1, 100),
+                b: at(3, 200),
+                c: at(2, 180),
+                extend_left: false,
+                extend_right: true,
+                mid: true,
+            },
             fib(vec![0.236]),
             position(Side::Long, 90, 100, 120, 1_001),
             brush(3),

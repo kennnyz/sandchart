@@ -1308,3 +1308,34 @@ test("vertical_line_snaps_to_a_bar_and_tags_its_time", async ({ page }) => {
   await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
   expect((await settled(page)).drawingsPainted).toBe(1);
 });
+
+test("parallel_channel_takes_three_clicks_and_its_options_in_the_style", async ({ page }) => {
+  const plot = await openChart(page);
+  const cx = Math.round(plot.left + plot.width / 2);
+  const y = Math.round(plot.top + plot.height * 0.6);
+  await page.keyboard.press("Alt+KeyK");
+  await expect(page.getByTestId("tool-group-lines")).toHaveAttribute("data-tool", "channel");
+  await page.mouse.click(cx - 150, y);
+  await page.mouse.click(cx + 150, y - 60);
+  await storedCount(page, 0);
+  // The parallel follows the pointer before the third click.
+  await page.mouse.move(cx, y - 150, { steps: 4 });
+  await page.mouse.click(cx, y - 150);
+  const [ch] = await storedCount(page, 1);
+  expect(ch!.body).toMatchObject({ kind: "channel", mid: true, extendLeft: false, extendRight: false });
+  await nextFrame(page);
+  // Both lines and the dashed middle line run through the centre; the band between them is tinted.
+  expect(isBlue(await basePixel(page, cx, y - 30))).toBe(true);
+  expect(isBlue(await basePixel(page, cx, y - 150))).toBe(true);
+
+  // The style: extend right and no middle line.
+  await page.mouse.dblclick(cx, y - 150);
+  await expect(page.getByTestId("drawing-style")).toContainText("Parallel channel");
+  await page.locator("#dstyle-extend-right").check();
+  await page.locator("#dstyle-mid").uncheck();
+  await expect.poll(async () => (await stored(page))[0]!.body).toMatchObject({ extendRight: true, mid: false });
+  await page.keyboard.press("Escape");
+  await page.reload();
+  await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
+  expect((await settled(page)).drawingsPainted).toBe(1);
+});

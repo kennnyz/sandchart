@@ -26,6 +26,18 @@ export function levelOf(body: DrawingBody): Level | null {
   return null;
 }
 
+/**
+ * How far the parallel of a channel lies from its base line, in ticks (`channel_offset`): `c`'s
+ * price less the base line through `a` and `b`, extended both ways, at `c`'s time. Null when the
+ * base line has one time or the offset is past ±(2^53 - 1).
+ */
+export function channelOffset(a: Anchor, b: Anchor, c: Anchor): number | null {
+  const base = levelAt({ kind: "line", a, b, extendLeft: true, extendRight: true }, c.t);
+  if (base === null) return null;
+  const d = BigInt(c.p) - BigInt(base);
+  return d > MAX || d < -MAX ? null : Number(d);
+}
+
 /** The level at time `t`; null off the line (as `Level::at`). */
 export function levelAt(level: Level, t: number): number | null {
   if (level.kind === "flat") return level.p;

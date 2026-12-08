@@ -183,6 +183,21 @@ impl Level {
     }
 }
 
+/// How far the parallel of a channel lies from its base line, in ticks: `c`'s price less the
+/// base line through `a` and `b` at `c`'s time, extended both ways (rounded as [`Level::at`]).
+/// `None` when the base line has one time or the offset is past ±(2^53 - 1).
+pub fn channel_offset(a: Anchor, b: Anchor, c: Anchor) -> Option<i64> {
+    let base = Level::Line {
+        a,
+        b,
+        extend_left: true,
+        extend_right: true,
+    }
+    .at(c.t)?;
+    let d = i64::try_from(i128::from(c.p) - i128::from(base)).ok()?;
+    (d.unsigned_abs() <= JS_SAFE_MAX.unsigned_abs()).then_some(d)
+}
+
 /// Whether the price of `bar` reaches `level` in a replay (a step's touch condition): the
 /// level at the bar's open time lies inside the bar's range, or strictly between
 /// `prev_close`, the close before, and the bar's open (it gapped over the level). As for

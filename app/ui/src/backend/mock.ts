@@ -32,6 +32,7 @@ import {
   type TimeframeCode,
   type UpdateInfo,
 } from "./types";
+import { channelOffset } from "../alertLevel";
 import { type MockUpdate, mockFires, mockLevelOf, mockValidateAlert } from "./mockAlerts";
 import { type MockModulesOptions, createMockModules, moduleOffProblem } from "./mockModules";
 import { type MockSettingsOptions, createMockSettings } from "./mockSettings";
@@ -498,6 +499,14 @@ export function mockValidateDrawing(d: DrawingInput): string | null {
       return checkInt("point a time", b.a.t) ?? checkInt("point a price", b.a.p);
     case "vline":
       return checkInt("line time", b.t);
+    case "channel": {
+      const bad = checkPair(b.a, b.b) ?? checkInt("point c time", b.c.t) ?? checkInt("point c price", b.c.p);
+      if (bad) return bad;
+      if (b.a.t === b.b.t) return "the base line of a channel needs two different times";
+      const d = channelOffset(b.a, b.b, b.c);
+      if (d === null) return "the third point of a channel is too far from its base line";
+      return d === 0 ? "the third point of a channel must be off its base line" : null;
+    }
     case "fib": {
       const bad = checkPair(b.a, b.b);
       if (bad) return bad;

@@ -204,6 +204,8 @@ export type DrawingBody =
   | { kind: "hray"; a: Anchor }
   /** A line across the plot at time `t`. */
   | { kind: "vline"; t: number }
+  /** A parallel channel: the base line a-b and a parallel through `c`; `mid` draws the middle line. */
+  | { kind: "channel"; a: Anchor; b: Anchor; c: Anchor; extendLeft: boolean; extendRight: boolean; mid: boolean }
   | { kind: "rect"; a: Anchor; b: Anchor; extendRight: boolean }
   /** `levels`: 1..=16 ratios of the a-b range, each in -5..=5. */
   | { kind: "fib"; a: Anchor; b: Anchor; levels: number[] }

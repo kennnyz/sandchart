@@ -91,6 +91,17 @@ export const VerticalLineIcon = icon(
   </>,
 );
 
+/** Two parallel lines, the base one with its anchor points. */
+export const ChannelIcon = icon(
+  "ChannelIcon",
+  <>
+    <path d="M3 13 13 3M6.4 17.6l8.2-8.2" />
+    <path d="M11 21 21 11" />
+    <circle cx="5" cy="19" r="2" />
+    <circle cx="16" cy="8" r="2" />
+  </>,
+);
+
 /** Retracement levels over the dashed move they are drawn on. */
 export const FibonacciIcon = icon(
   "FibonacciIcon",

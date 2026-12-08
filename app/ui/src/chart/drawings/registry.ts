@@ -3,6 +3,7 @@ import type { Anchor, DrawingBody, DrawingKind, PositionOutcome } from "../../ba
 import type { ChartTheme } from "../theme";
 import type { Coords } from "./geometry";
 import { brushTool } from "./tools/brush";
+import { channelTool } from "./tools/channel";
 import { fibTool } from "./tools/fib";
 import { hlineTool } from "./tools/hline";
 import { hrayTool } from "./tools/hray";
@@ -137,6 +138,7 @@ export const TOOLS: readonly ToolDef[] = [
   erase(hlineTool),
   erase(hrayTool),
   erase(vlineTool),
+  erase(channelTool),
   erase(fibTool),
   erase(rectTool),
   erase(longTool),
