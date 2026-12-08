@@ -1,7 +1,7 @@
 import type { Alert, CandleColumns, Candles, Drawing, DrawingBody, Instrument, LiveCandle, PositionOutcome, TimeframeCode } from "../backend/types";
 import { AlertLevelLayer } from "./alerts";
 import { chartDebug } from "./debug";
-import { Coords, MAX_TICKS, type Step } from "./drawings/geometry";
+import { Coords, MAX_TICKS, type Ohlc, type Step } from "./drawings/geometry";
 import {
   DrawingLayer,
   type DrawingCommand,
@@ -24,6 +24,7 @@ import { AGENT_SLOT, MarksLayer, type ChartMarks, type MarksHover } from "./mark
 import { drawingCut, ReplayLayer, snapStart, type ReplayAction, type ReplayMarks } from "./replay";
 import { autoscale, PriceScale, type PriceScaleMode } from "./scale";
 import { AXIS_FONT, PRICE_AXIS_WIDTH, type ChartTheme } from "./theme";
+import { chartType, type ChartTypeDef, type ChartTypeId } from "./types/registry";
 import { gestureZoomFactor, indexToX, panBy, visibleRange, xToIndex, zoomAt, type Viewport } from "./viewport";
 
 const DEFAULT_BAR_WIDTH = 8;
@@ -74,6 +75,11 @@ function emptySeries(capacity: number): Series {
     volume: new Float64Array(capacity),
     count: 0,
   };
+}
+
+/** Every price of a bar is its close: what a line or an area draws. */
+function closes(s: Series): Ohlc {
+  return { open: s.close, high: s.close, low: s.close, close: s.close };
 }
 
 const KEYS = ["time", "open", "high", "low", "close", "volume"] as const;
@@ -139,6 +145,9 @@ export class Chart {
   private readonly buffers = new RenderBuffers();
   private readonly resizeObserver: ResizeObserver;
   private series = emptySeries(0);
+  /** What the chart type draws: `series` itself, or a series derived from it. */
+  private shown = this.series;
+  private type: ChartTypeDef = chartType("candles");
   private instrument: Instrument | null = null;
   private tf: TimeframeCode = "1h";
   private atHistoryStart = false;
@@ -271,6 +280,7 @@ export class Chart {
     for (const k of KEYS) s[k].set(c[k]);
     s.count = n;
     this.series = s;
+    this.rebuildShown(0);
     this.instrument = c.instrument;
     this.drawings.setOwner({ instrument: c.instrument.id, priceScale: c.instrument.priceScale });
     this.tf = inferTimeframe(s);
@@ -285,6 +295,7 @@ export class Chart {
   /** Drops every candle: an empty plot until the next `setData`. */
   clear(): void {
     this.series = emptySeries(0);
+    this.rebuildShown(0);
     this.instrument = null;
     this.drawings.setOwner(null);
     this.atHistoryStart = false;
@@ -329,6 +340,7 @@ export class Chart {
     }
     s.count = old.count + n;
     this.series = s;
+    this.rebuildShown(0);
     if (old.count < 2) this.tf = inferTimeframe(s);
     this.view = { barWidth: this.view.barWidth, rightIndex: this.view.rightIndex + n };
     this.afterViewChange();
@@ -354,7 +366,17 @@ export class Chart {
     t.low[i] = c.low;
     t.close[i] = c.close;
     t.volume[i] = c.volume;
+    this.rebuildShown(i);
     this.afterViewChange();
+  }
+
+  /** How the bars are drawn; prices everywhere else stay the real ones. */
+  setChartType(id: ChartTypeId): void {
+    const next = chartType(id);
+    if (next === this.type) return;
+    this.type = next;
+    this.rebuildShown(0);
+    this.invalidate();
   }
 
   setPriceMode(m: PriceScaleMode): void {
@@ -650,6 +672,11 @@ export class Chart {
     return snapStart(this.series.time, this.series.count, t);
   }
 
+  /** High and low of what is drawn at each bar, for marks placed above and below it. */
+  private extentOf(): Ohlc {
+    return this.type.extent === "bar" ? this.shown : closes(this.series);
+  }
+
   /** Price axis width in CSS px. */
   get priceAxisWidth(): number {
     return this.axisWidth;
@@ -724,6 +751,23 @@ export class Chart {
     for (const k of KEYS) s[k].set(old[k].subarray(0, old.count));
     s.count = old.count;
     this.series = s;
+    this.rebuildShown(0);
+  }
+
+  /** Fills the shown series from bar `from` on (0 after a load, the last bar for a live update). */
+  private rebuildShown(from: number): void {
+    const s = this.series;
+    const derive = this.type.derive;
+    if (!derive) {
+      this.shown = s;
+      return;
+    }
+    if (this.shown === s || this.shown.time.length !== s.time.length) {
+      this.shown = emptySeries(s.time.length);
+      from = 0;
+    }
+    this.shown.count = s.count;
+    derive.fill(s, this.shown, Math.max(0, Math.min(from, s.count - 1)));
   }
 
   /** Redraws both layers on the next frame. */
@@ -839,7 +883,8 @@ export class Chart {
       const hi = Math.max(...levels);
       extra = extra ? [Math.min(extra[0], lo), Math.max(extra[1], hi)] : [lo, hi];
     }
-    const [min, max] = autoscale(s.low, s.high, range, 0.08, this.mode, extra);
+    const b = this.type.extent === "close" ? { low: s.close, high: s.close } : this.shown;
+    const [min, max] = autoscale(b.low, b.high, range, 0.08, this.mode, extra);
     return new PriceScale(min, max, priceH, this.mode);
   }
 
@@ -923,6 +968,8 @@ export class Chart {
       height: this.height,
       axisWidth: this.axisWidth,
       series: s,
+      shown: this.shown,
+      type: this.type,
       view: this.view,
       scale,
       priceDecimals: decimals,
@@ -934,7 +981,9 @@ export class Chart {
     draw(f, this.buffers);
     // Months differ in length: 1M extrapolates by calendar months, not by 30 days.
     const step: Step = this.tf === "1M" ? "month" : (STEP_MS.get(this.tf) ?? 60 * MINUTE);
-    const coords = new Coords(s.time, s.count, this.view, scale, plotW, priceH, step, decimals, s);
+    // The magnet offers the real prices: on a line only the close, which is all it draws.
+    const snap = this.type.snap === "close" ? closes(s) : s;
+    const coords = new Coords(s.time, s.count, this.view, scale, plotW, priceH, step, decimals, snap, this.extentOf());
     // Under the drawings: a line the user drew at the same price stays on top.
     this.alertLevels.paintBase(this.ctx, coords, this.dpr, this.theme, this.instrument);
     for (const p of this.alertLevels.axisPrices()) drawingTag(this.ctx, f, this.buffers, p, this.theme.alert);

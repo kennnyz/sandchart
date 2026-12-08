@@ -6,6 +6,7 @@ import { draw, drawOverlay, priceAxisWidth, RenderBuffers, type FrameInput, type
 import type { IndicatorFrame } from "./renderIndicators";
 import { PriceScale } from "./scale";
 import { dark } from "./theme";
+import { chartType } from "./types/registry";
 import { xToIndex } from "./viewport";
 
 /** A 2D context that records property writes and method calls, in order. */
@@ -80,6 +81,8 @@ describe("draw order", () => {
         height: 426,
         axisWidth: 72,
         series,
+        shown: series,
+        type: chartType("candles"),
         view: { barWidth: 10, rightIndex: n - 1 },
         scale: new PriceScale(80, 130, 400, "linear"),
         priceDecimals: 0,
@@ -115,13 +118,16 @@ function flatSeries(n: number): Series {
 
 function frame(ctx: CanvasRenderingContext2D): FrameInput {
   const n = 200;
+  const series = flatSeries(n);
   return {
     ctx,
     dpr: 1,
     width: 500,
     height: 426,
     axisWidth: 72,
-    series: flatSeries(n),
+    series,
+    shown: series,
+    type: chartType("candles"),
     view: { barWidth: 10, rightIndex: n - 1 },
     scale: new PriceScale(80, 130, 400, "linear"),
     priceDecimals: 0,
@@ -233,13 +239,16 @@ function wavySeries(n: number): Series {
 
 function defaultFrame(ctx: CanvasRenderingContext2D, barWidth: number): FrameInput {
   const n = 300;
+  const series = wavySeries(n);
   return {
     ctx,
     dpr: 2,
     width: 1300,
     height: 626,
     axisWidth: 72,
-    series: wavySeries(n),
+    series,
+    shown: series,
+    type: chartType("candles"),
     view: { barWidth, rightIndex: n - 1 },
     scale: new PriceScale(8_900, 11_200, 600, "linear"),
     priceDecimals: 1,

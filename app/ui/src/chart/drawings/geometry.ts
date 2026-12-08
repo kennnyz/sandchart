@@ -108,6 +108,8 @@ export class Coords {
     /** Price decimals of the instrument, for labels. */
     readonly decimals = 0,
     private readonly ohlc: Ohlc | null = null,
+    /** What is drawn at each bar (the chart type's series); `ohlc` when absent. */
+    private readonly drawn: Ohlc | null = null,
   ) {
     const i = count - 1;
     this.last = ohlc && count > 0 ? [ohlc.open[i]!, ohlc.high[i]!, ohlc.low[i]!, ohlc.close[i]!] : null;
@@ -171,6 +173,14 @@ export class Coords {
     if (!o || !(i >= 0 && i < this.count)) return null;
     if (i === this.count - 1) this.lastBarRead = true;
     return [o.open[i]!, o.high[i]!, o.low[i]!, o.close[i]!];
+  }
+
+  /** High and low of what is drawn at bar `i`: marks above and below a bar keep clear of it. */
+  extent(i: number): [high: number, low: number] | null {
+    const o = this.drawn ?? this.ohlc;
+    if (!o || !(i >= 0 && i < this.count)) return null;
+    if (i === this.count - 1) this.lastBarRead = true;
+    return [o.high[i]!, o.low[i]!];
   }
 
   x(t: number): number {

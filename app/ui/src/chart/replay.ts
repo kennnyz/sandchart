@@ -455,7 +455,8 @@ export class ReplayLayer {
       for (const f of t.fills) {
         // The bar of the chart's timeframe that holds the base candle the fill was on.
         const i = Math.floor(c.index(f.time));
-        const bar = c.prices(i);
+        // Clear of the bar as drawn; the label keeps the real fill price.
+        const bar = c.extent(i);
         if (!bar) continue;
         const x = c.x(c.timeAt(i));
         if (x < -50 || x > c.plotW + 50) continue;
@@ -464,7 +465,7 @@ export class ReplayLayer {
         const k = stacked.get(key) ?? 0;
         stacked.set(key, k + 1);
         const dir = buy ? 1 : -1;
-        const tip = (buy ? c.y(bar[2]) : c.y(bar[1])) + dir * (ARROW_GAP + k * (ARROW_H + LABEL_H + 2));
+        const tip = (buy ? c.y(bar[1]) : c.y(bar[0])) + dir * (ARROW_GAP + k * (ARROW_H + LABEL_H + 2));
         ctx.fillStyle = buy ? th.up : th.down;
         ctx.beginPath();
         ctx.moveTo(x, tip);

@@ -267,7 +267,8 @@ function markerY(
 ): number | null {
   const i = offset + m.index;
   if (i < first || i > last || i >= f.series.count) return null;
-  const { scale, series: s, dpr } = f;
+  // Clear of the bar as drawn (Heikin Ashi: the shown high and low).
+  const { scale, shown: s, dpr } = f;
   if (m.shape === "up") return scale.toY(s.low[i]!) * dpr + gap + size / 2;
   if (m.shape === "down") return scale.toY(s.high[i]!) * dpr - gap - size / 2;
   return scale.toY(s.close[i]!) * dpr;

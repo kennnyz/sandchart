@@ -3,8 +3,8 @@ import { formatCrosshairTime, formatPrice, formatTimeLabel } from "./format";
 import { drawMarkers, drawPanes, drawPriceBands, drawPriceSeries, formatPaneValue, type IndicatorFrame, type PaneFrame } from "./renderIndicators";
 import type { PriceScale } from "./scale";
 import { MONO_FAMILY, PRICE_AXIS_WIDTH, SANS_FAMILY, TIME_AXIS_HEIGHT, VOLUME_HEIGHT, type ChartTheme } from "./theme";
-import { paintCandles, paintColumns } from "./types/candles";
 import { collectColumns, emptyColumns } from "./types/columns";
+import type { ChartTypeDef } from "./types/registry";
 import { drawVolume } from "./volume";
 import { indexToX, visibleRange, type Viewport } from "./viewport";
 
@@ -34,7 +34,11 @@ export interface FrameInput {
   height: number;
   /** Price axis width in CSS px (from `priceAxisWidth`). */
   axisWidth: number;
+  /** The real candles: prices, the last-price line and the volume read them. */
   series: Series;
+  /** What the chart type draws: `series` itself, or a series derived from it (Heikin Ashi). */
+  shown: Series;
+  type: ChartTypeDef;
   view: Viewport;
   /** Maps prices to CSS px rows of the price plot (the top `indicators.priceH` of the plot). */
   scale: PriceScale;
@@ -58,8 +62,9 @@ const HISTORY_TINT = "rgba(128,140,160,0.06)";
 
 /** Scratch memory reused across frames so a frame allocates (almost) nothing. */
 export class RenderBuffers {
-  /** Pixel columns of the dense path (bars under 2 px). */
+  /** Pixel columns of the dense path (bars under 2 px), of the real and of the shown series. */
   readonly cols = emptyColumns();
+  readonly shownCols = emptyColumns();
   markIndex = new Int32Array(512);
   markCount = 0;
   /** Price axis labels (price and own pane ticks) the last base frame drew: centre rows in CSS px. */
@@ -186,8 +191,8 @@ export function draw(f: FrameInput, buf: RenderBuffers): void {
   if (hasBars) {
     const cols = view.barWidth >= 2 ? null : collectColumns(s, first, last, view, plotW, buf.cols);
     drawVolume(f, s, cols, priceH, VOLUME_HEIGHT, plotW, first, last, px);
-    if (cols) paintColumns(f, cols, px);
-    else paintCandles(f, s, plotW, first, last, px);
+    if (!cols) f.type.paint(f, plotW, first, last, px);
+    else f.type.paintDense(f, f.shown === s ? cols : collectColumns(f.shown, first, last, view, plotW, buf.shownCols), px);
   }
   if (layers) {
     drawPriceSeries(f, ind, first, last, plotW);
