@@ -545,7 +545,8 @@ fn best_total(bars: &[Bar]) -> Duration {
 #[ignore = "timing; run in release: cargo test --release -p sandchart-indicators --test builtins -- --ignored perf_"]
 fn perf_builtins_100k() {
     let best = best_total(&sample_bars(100_000));
-    let budget = Duration::from_millis(50).mul_f64(slack());
+    // The six built-ins of 0.8 took about 50 ms here; the four of 0.8.1 add about 35.
+    let budget = Duration::from_millis(100).mul_f64(slack());
     println!("100k bars, best of 5: {best:?} (budget {budget:?})");
     assert!(best < budget, "{best:?} >= {budget:?}");
 }

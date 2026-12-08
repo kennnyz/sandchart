@@ -123,7 +123,7 @@ The user-facing guide for writing indicators is `docs/indicators.md`; read it fi
 3. Register it in `crates/indicators/src/builtins.rs`: add `builtin!("builtin.<name>", "builtin_<name>.wasm")` to `BUILTINS` and raise the array length. The file name is the package name with `-` turned into `_`.
 4. Add reference values: extend `crates/indicators/tests/fixtures/make_reference.py` with an independent implementation from the textbook definition (standard library only), run it to update `reference.csv`, and add a `<name>_matches_reference` test to `crates/indicators/tests/builtins.rs`. Do not generate the expected numbers with the Rust code under test.
 5. Add the same indicator to `MOCK_BUILTINS` in `app/ui/src/backend/mock.ts`, so the browser mock and the Playwright tests list and draw it.
-6. Run the indicators block under "Commands", then the root Rust checks. The six built-ins together must stay inside the timing budgets (50 ms on 100 000 bars); the `perf_` tests check it.
+6. Run the indicators block under "Commands", then the root Rust checks. The built-ins together must stay inside the timing budgets (100 ms on 100 000 bars for all ten); the `perf_` tests check it.
 7. If the module needs a new `ta` helper, add it to `indicators/sdk/src/ta.rs` with unit tests. That crate is published to users, so keep the helpers small and stable. Do not change a type in `indicator.wit` without a new contract version (see ADR 0002).
 
 ## Add a drawing tool
