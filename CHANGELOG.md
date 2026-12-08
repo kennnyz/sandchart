@@ -4,12 +4,33 @@
 
 ### Added
 
+- Settings window with Appearance, Chart, Modules, Data and network, Shortcuts and About; opens with the gear or Cmd/Ctrl+comma. Preferences are stored in the database; ones saved by 0.7 are imported once.
+- Network modules: each part of the app that goes online (Binance data, update check) lists its hosts and can be turned off in Settings → Modules. A module that is off makes no requests, its alerts pause, and its cached candles can be cleared. See [ADR 0012](docs/adr/0012-settings-and-modules.md).
+- Chart types: candles, bars, line, area and Heikin Ashi (Alt+1..5). On Heikin Ashi the last price, legend, crosshair, ruler, magnet, alerts and replay orders keep real prices.
+- Candle colour presets: monochrome (default), green and red, blue and orange.
+- Volume over the price, in its own pane, or hidden; Alt+V hides and shows it.
+- The last pair, timeframe, log scale and chart type are restored on start.
+- Chart menu on right click, and a countdown to the candle close under the last price.
+- Chart image: save to a file or copy to the clipboard with the camera button, Alt+C or the chart menu.
+- Typing at the chart: a letter opens pair search, a digit opens a timeframe window (`15`, `4h`, `1D`); can be turned off in Settings.
 - Drawing tools: ray (Alt+Y), extended line (Alt+E), horizontal ray (Alt+J), vertical line (Alt+I), parallel channel (Alt+K), text label (Alt+X) and arrow (Alt+U). See [Drawing tools](docs/drawings.md).
 - The tools rail is grouped: each group shows the tool used last in it and opens a list of its tools.
 - Alerts on horizontal rays and on either edge of a channel. See [Alerts](docs/alerts.md).
 - A sound when an alert fires, with a switch and a volume in Settings → Chart → Alerts.
 - Sloped lines remember the price scale they are straight on. A line drawn on the log scale stays straight there and its alert fires at the line as drawn; on the other scale the line curves and the alert follows the curve. The style popover switches a line between **Linear** and **Log**. See [Lines on the log scale](docs/alerts.md#lines-on-the-log-scale).
 - `save_drawing` over MCP takes the new kinds; an agent's `replay_status` lists the owner's horizontal rays and channels.
+
+### Fixed
+
+- Live charts reconnect within seconds after the network returns (a VPN that drops, for example), instead of staying frozen until the timeframe is switched.
+
+### Security
+
+- wasmtime 51.0.1 and serde_json 1.0.157 for the RustSec advisories published in December.
+
+### Install
+
+- macOS: `install.sh` installs the latest release with one command and skips the Gatekeeper warning. See the README.
 
 ### Upgrading
 
