@@ -22,13 +22,28 @@ indicator from its textbook definition, independently of the Rust code:
   every j in i-lookback..i-1 (all e[j] defined); setups_sw[i] = i >= lookback,
   low[i] < L[i] and close[i] > L[i]. setups_both is the two together (the
   module marks that bar once, with the text PB+SW).
+* ATR: true range TR[0] = high - low, TR[i] = max(high - low, |high - close[i-1]|,
+  |low - close[i-1]|); ATR = RMA(TR, 14) (Wilder; TradingView's ta.atr), also
+  with the SMA and the EMA of TR, and in percent of the close.
+* Stochastic (slow, 14/3/3): raw = 100 * (close - LL) / (HH - LL) over the last
+  14 highs and lows, 50 when HH == LL; %K = SMA(raw, 3), %D = SMA(%K, 3).
+* VWAP: within an anchor period (UTC day, Monday-based week, month, year)
+  VWAP = sum(v * p) / sum(v) and sigma = sqrt(sum(v * p^2) / sum(v) - VWAP^2),
+  p = hlc3, summed with exact fractions; bands at VWAP +- k * sigma. NaN
+  before the first period that starts inside the data. The `auto` anchor
+  looks at the spacing of the first two bars: under a day -> day, under a
+  week -> month, else year. The `_d` and `_w` columns use the same bars with
+  times one day and one week apart, starting at the first bar's time.
+* Volume MA: SMA(volume, 20) and EMA(volume, 20).
 
 Run from this directory: python3 make_reference.py
 """
 
 import csv
+import datetime
 import math
 import os
+from fractions import Fraction
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PATH = os.path.join(HERE, "reference.csv")
@@ -90,6 +105,74 @@ def rsi(xs, n):
     return out
 
 
+def nan_sma(xs, n):
+    """Mean of the last n values; NaN while the window holds a NaN."""
+    out = [NAN] * len(xs)
+    for i in range(n - 1, len(xs)):
+        w = xs[i - n + 1 : i + 1]
+        if not any(math.isnan(x) for x in w):
+            out[i] = sum(w) / n
+    return out
+
+
+def atr(high, low, close, n, smooth):
+    tr = [high[0] - low[0]] + [
+        max(high[i] - low[i], abs(high[i] - close[i - 1]), abs(low[i] - close[i - 1]))
+        for i in range(1, len(close))
+    ]
+    return {"rma": rma, "sma": sma, "ema": ema}[smooth](tr, n)
+
+
+def stoch(high, low, close, k, smooth, d):
+    raw = [NAN] * len(close)
+    for i in range(k - 1, len(close)):
+        hh = max(high[i - k + 1 : i + 1])
+        ll = min(low[i - k + 1 : i + 1])
+        raw[i] = 50.0 if hh == ll else 100.0 * (close[i] - ll) / (hh - ll)
+    pk = nan_sma(raw, smooth)
+    return pk, nan_sma(pk, d)
+
+
+def period_key(t, anchor):
+    dt = datetime.datetime.fromtimestamp(t / 1000, datetime.timezone.utc)
+    if anchor == "day":
+        return dt.date()
+    if anchor == "week":
+        return dt.date() - datetime.timedelta(days=dt.weekday())
+    if anchor == "month":
+        return (dt.year, dt.month)
+    return dt.year
+
+
+def vwap(times, price, volume, anchor, mults):
+    if anchor == "auto":
+        step = times[1] - times[0] if len(times) > 1 else 0
+        anchor = "day" if step < 86_400_000 else "month" if step < 7 * 86_400_000 else "year"
+    n = len(times)
+    line = [NAN] * n
+    bands = [([NAN] * n, [NAN] * n) for _ in mults]
+    started = False
+    sv = spv = spv2 = Fraction(0)
+    for i in range(n):
+        if i > 0 and period_key(times[i], anchor) != period_key(times[i - 1], anchor):
+            started = True
+            sv = spv = spv2 = Fraction(0)
+        p, v = Fraction(price[i]), Fraction(volume[i])
+        sv += v
+        spv += v * p
+        spv2 += v * p * p
+        if not started or sv == 0:
+            continue
+        mean = spv / sv
+        sd = math.sqrt(max(spv2 / sv - mean * mean, 0))
+        line[i] = float(mean)
+        for (up, lo), m in zip(bands, mults):
+            if m > 0:
+                up[i] = float(mean) + m * sd
+                lo[i] = float(mean) - m * sd
+    return line, bands
+
+
 def setups(high, low, close, ema_n, lookback):
     """0/1 lists for the pullback, the sweep and both on one bar."""
     e = ema(close, ema_n)
@@ -120,11 +203,24 @@ def main():
     high = [float(r[2]) for r in bars]
     low = [float(r[3]) for r in bars]
     close = [float(r[4]) for r in bars]
+    volume = [float(r[5]) for r in bars]
+    times = [int(r[0]) for r in bars]
+    hlc3 = [(h + l + c) / 3.0 for h, l, c in zip(high, low, close)]
+    days = [times[0] + i * 86_400_000 for i in range(len(times))]
+    weeks = [times[0] + i * 7 * 86_400_000 for i in range(len(times))]
 
     basis = sma(close, 20)
     dev = stdev(close, 20)
     macd = [a - b for a, b in zip(ema(close, 12), ema(close, 26))]
     signal = ema(macd, 9)
+
+    stoch_k, stoch_d = stoch(high, low, close, 14, 3, 3)
+    vw, ((u1, l1), (u2, l2)) = vwap(times, hlc3, volume, "auto", [1.0, 2.0])
+    vw_week, _ = vwap(times, hlc3, volume, "week", [])
+    vw_d, ((du1, dl1),) = vwap(days, hlc3, volume, "auto", [1.0])
+    vw_d_year, _ = vwap(days, hlc3, volume, "year", [])
+    vw_w, _ = vwap(weeks, hlc3, volume, "auto", [])
+    atr14 = atr(high, low, close, 14, "rma")
 
     pb, sw, both = setups(high, low, close, 50, 20)
     pb5, sw5, both5 = setups(high, low, close, 20, 5)
@@ -145,6 +241,25 @@ def main():
         "setups_pb_20_5": pb5,
         "setups_sw_20_5": sw5,
         "setups_both_20_5": both5,
+        "atr14": atr14,
+        "atr14_sma": atr(high, low, close, 14, "sma"),
+        "atr14_ema": atr(high, low, close, 14, "ema"),
+        "atr14_pct": [100.0 * a / c for a, c in zip(atr14, close)],
+        "stoch_k": stoch_k,
+        "stoch_d": stoch_d,
+        "vwap": vw,
+        "vwap_u1": u1,
+        "vwap_l1": l1,
+        "vwap_u2": u2,
+        "vwap_l2": l2,
+        "vwap_week": vw_week,
+        "vwap_d": vw_d,
+        "vwap_d_u1": du1,
+        "vwap_d_l1": dl1,
+        "vwap_d_year": vw_d_year,
+        "vwap_w": vw_w,
+        "vol_sma20": sma(volume, 20),
+        "vol_ema20": ema(volume, 20),
     }
 
     def cell(x):
