@@ -55,6 +55,7 @@ interface NoteGeom {
 export const noteTool: ToolDef<Note, NoteGeom> = {
   id: "note",
   kind: "note",
+  group: "notes",
   labelKey: "tools.note",
   icon: BarNoteIcon,
   code: "KeyN",

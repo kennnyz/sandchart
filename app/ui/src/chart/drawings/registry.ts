@@ -40,6 +40,11 @@ export interface Look {
  */
 export type ToolId = Exclude<DrawingKind, "position"> | "long" | "short";
 
+/** The rail groups, top to bottom. A tool names its group; the rail is built from `TOOLS`. */
+export type ToolGroup = "lines" | "fib" | "zones" | "positions" | "notes" | "studies";
+
+export const TOOL_GROUPS: readonly ToolGroup[] = ["lines", "fib", "zones", "positions", "notes", "studies"];
+
 /** A point in CSS px of the price plot. */
 export interface Point {
   x: number;
@@ -63,8 +68,11 @@ export interface Box {
 export interface ToolDef<B extends DrawingBody = DrawingBody, G = unknown> {
   id: ToolId;
   kind: B["kind"];
+  group: ToolGroup;
   /** i18n key of the tool's name. */
   labelKey: string;
+  /** i18n key of a stored drawing's name when it differs by its body (a trend with one extend flag is a ray). */
+  labelKeyOf?(body: B): string;
   icon: Icon;
   /** `KeyboardEvent.code` of its shortcut with Alt (⌥ on macOS). */
   code: string;
@@ -116,16 +124,16 @@ function erase<B extends DrawingBody, G>(t: ToolDef<B, G>): ToolDef {
   return t as unknown as ToolDef;
 }
 
-/** Every tool in toolbar order. Tools import only types from this file. */
+/** Every tool in toolbar order, group by group. Tools import only types from this file. */
 export const TOOLS: readonly ToolDef[] = [
   erase(trendTool),
   erase(hlineTool),
-  erase(rectTool),
   erase(fibTool),
+  erase(rectTool),
   erase(longTool),
   erase(shortTool),
-  erase(brushTool),
   erase(noteTool),
+  erase(brushTool),
 ];
 
 // The first tool of a kind paints it: the long and the short paint any position alike.
@@ -136,6 +144,17 @@ const BY_ID = new Map<ToolId, ToolDef>(TOOLS.map((t) => [t.id, t]));
 /** The tool that paints and edits a drawing kind; undefined for a kind this version cannot draw. */
 export function toolFor(kind: DrawingKind): ToolDef | undefined {
   return BY_KIND.get(kind);
+}
+
+/** i18n key of a stored drawing's name; null for a kind this version cannot draw. */
+export function drawingLabelKey(body: DrawingBody): string | null {
+  const tool = toolFor(body.kind);
+  return tool ? (tool.labelKeyOf?.(body) ?? tool.labelKey) : null;
+}
+
+/** The tools of a group in rail order. */
+export function toolsOf(group: ToolGroup): ToolDef[] {
+  return TOOLS.filter((t) => t.group === group);
 }
 
 /** The rail tool with this id. */

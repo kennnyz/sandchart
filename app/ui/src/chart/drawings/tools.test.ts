@@ -5,7 +5,7 @@ import { Coords } from "./geometry";
 import { FIB_LEVELS, fibPrice } from "./tools/fib";
 import { MAX_BRUSH_POINTS } from "./tools/brush";
 import { mover as screenMover } from "./layer";
-import { TOOLS, toolFor, type Mover } from "./registry";
+import { TOOL_GROUPS, TOOLS, drawingLabelKey, toolFor, toolsOf, type Mover } from "./registry";
 
 const H = 3_600_000;
 const times = new Float64Array(Array.from({ length: 100 }, (_, i) => i * H));
@@ -21,15 +21,27 @@ const mover = (dx: number, dy: number): Mover => ({
 
 describe("registry", () => {
   it("lists the tools with distinct shortcuts and i18n keys", () => {
-    expect(TOOLS.map((t) => t.id)).toEqual(["trend", "hline", "rect", "fib", "long", "short", "brush", "note"]);
+    expect(TOOLS.map((t) => t.id)).toEqual(["trend", "hline", "fib", "rect", "long", "short", "note", "brush"]);
     expect(new Set(TOOLS.map((t) => t.id)).size).toBe(TOOLS.length);
     expect(new Set(TOOLS.map((t) => t.labelKey)).size).toBe(TOOLS.length);
     expect(new Set(TOOLS.map((t) => t.code)).size).toBe(TOOLS.length);
     expect(toolFor("trend")?.code).toBe("KeyT");
     expect(toolFor("hline")?.code).toBe("KeyH");
-    expect(TOOLS.map((t) => t.code)).toEqual(["KeyT", "KeyH", "KeyB", "KeyF", "KeyL", "KeyS", "KeyP", "KeyN"]);
+    expect(TOOLS.map((t) => t.code)).toEqual(["KeyT", "KeyH", "KeyF", "KeyB", "KeyL", "KeyS", "KeyN", "KeyP"]);
     // Only the brush stays picked after a placement.
     expect(TOOLS.filter((t) => t.sticky).map((t) => t.kind)).toEqual(["brush"]);
+  });
+
+  it("puts every tool in a group, in rail order", () => {
+    expect(TOOL_GROUPS.flatMap((g) => toolsOf(g).map((t) => t.id))).toEqual(TOOLS.map((t) => t.id));
+    expect(toolsOf("lines").map((t) => t.id)).toEqual(["trend", "hline"]);
+    expect(toolsOf("positions").map((t) => t.id)).toEqual(["long", "short"]);
+    expect(toolsOf("studies")).toEqual([]);
+  });
+
+  it("names a stored drawing by its tool, and nothing for an unknown kind", () => {
+    expect(drawingLabelKey({ kind: "hline", p: 1 })).toBe("tools.hline");
+    expect(drawingLabelKey({ kind: "spiral" } as unknown as DrawingBody)).toBeNull();
   });
 });
 

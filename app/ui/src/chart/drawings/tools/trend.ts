@@ -30,6 +30,7 @@ function ends(body: Trend): { extA: boolean; extB: boolean } {
 export const trendTool: ToolDef<Trend, TrendGeom> = {
   id: "trend",
   kind: "trend",
+  group: "lines",
   labelKey: "tools.trend",
   icon: TrendLineIcon,
   code: "KeyT",

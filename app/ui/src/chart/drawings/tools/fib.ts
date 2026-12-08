@@ -39,6 +39,7 @@ interface FibGeom {
 export const fibTool: ToolDef<Fib, FibGeom> = {
   id: "fib",
   kind: "fib",
+  group: "fib",
   labelKey: "tools.fib",
   icon: FibonacciIcon,
   code: "KeyF",

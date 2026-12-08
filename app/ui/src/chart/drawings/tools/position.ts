@@ -108,6 +108,7 @@ function positionTool(side: Side): ToolDef<Position, PositionGeom> {
   return {
     id: side,
     kind: "position",
+    group: "positions",
     labelKey: side === "long" ? "tools.long" : "tools.short",
     icon: side === "long" ? ChevronsUp : ChevronsDown,
     code: side === "long" ? "KeyL" : "KeyS",

@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from
 import type { Alert, AlertDirection, DrawingBody } from "../backend/types";
 import type { StyleEdit } from "../chart/drawings/layer";
 import { typing } from "../chart/drawings/keys";
-import { toolFor } from "../chart/drawings/registry";
+import { drawingLabelKey } from "../chart/drawings/registry";
 import type { DrawingPatch } from "../chart/drawings/state";
 import { FIB_LEVELS } from "../chart/drawings/tools/fib";
 import { t } from "../i18n";
@@ -140,8 +140,8 @@ function AlertSection({ alert }: { alert: LineAlert }) {
 export function DrawingStyle({ edit, alert, palette, hostWidth, hostHeight, onChange, onDelete, onClose }: DrawingStyleProps) {
   const ref = useRef<HTMLDivElement>(null);
   const d = edit.drawing;
-  const tool = toolFor(d.body.kind);
-  const name = tool ? t(tool.labelKey) : d.body.kind;
+  const key = drawingLabelKey(d.body);
+  const name = key ? t(key) : d.body.kind;
   const [top, setTop] = useState(edit.y + GAP);
   const left = Math.min(Math.max(8, edit.x - 24), Math.max(8, hostWidth - WIDTH - 8));
 
