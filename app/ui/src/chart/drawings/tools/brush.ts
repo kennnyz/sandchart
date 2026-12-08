@@ -24,6 +24,7 @@ interface BrushGeom {
 export const brushTool: ToolDef<BrushBody, BrushGeom> = {
   id: "brush",
   kind: "brush",
+  group: "notes",
   labelKey: "tools.brush",
   icon: PencilLine,
   code: "KeyP",

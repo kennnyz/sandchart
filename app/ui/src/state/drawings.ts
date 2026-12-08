@@ -8,9 +8,11 @@ import type {
   PositionOutcome,
   TimeframeCode,
 } from "../backend/types";
+import { watchOf } from "../alertLevel";
 import { toProblem } from "../backend/types";
 import type { DrawingCommand, MenuAction, MenuEdit, StyleAction, StyleEdit, TextEdit, TextResult } from "../chart/drawings/layer";
-import type { ToolId } from "../chart/drawings/registry";
+import { toolById, toolsOf, type ToolGroup, type ToolId } from "../chart/drawings/registry";
+import type { SettingKey } from "../settings";
 import type { DrawingChange, DrawingPatch } from "../chart/drawings/state";
 import { type Prefs, memorySettings } from "./settings";
 
@@ -73,8 +75,16 @@ function positionOf(d: Drawing | null | undefined): PositionBody | null {
   return { side, entry, stop, take, endT };
 }
 
+/** The settings that keep the last tool picked in each group of more than one tool. */
+const SLOT_KEYS: Partial<Record<ToolGroup, SettingKey>> = {
+  lines: "toolbar.linesTool",
+  positions: "toolbar.positionsTool",
+  notes: "toolbar.notesTool",
+};
+
 const sameId = (a: InstrumentId, b: InstrumentId) => a.source === b.source && a.symbol === b.symbol;
-const isLine = (d: Drawing) => d.body.kind === "hline" || d.body.kind === "trend";
+/** Whether an alert can follow the drawing. */
+const isLine = (d: Drawing) => watchOf(d.body) !== null;
 
 /**
  * Keeps the chart's drawings and the backend in step: loads the instrument's drawings,
@@ -109,7 +119,7 @@ export class DrawingController {
   hidden = false;
   /** Why the last store or load failed; null once a store succeeds or another instrument opens. */
   error: DrawingError | null = null;
-  /** The shown pair's horizontal and trend lines, by id: what a line alert follows. */
+  /** The shown pair's drawings an alert can follow, by id. */
   private lines = new Map<string, Drawing>();
   /** Ids of the shown pair's drawings hidden one by one (stored `hidden`). */
   private hiddenIds = new Set<string>();
@@ -149,6 +159,8 @@ export class DrawingController {
     surface.onDrawingCommit((c) => this.store(c));
     surface.onDrawingTool((id) => {
       this.tool = id;
+      const key = id && SLOT_KEYS[toolById(id)!.group];
+      if (key) void this.prefs.set(key, id as never);
       this.onChange();
     });
     surface.onDrawingText((edit) => {
@@ -256,6 +268,14 @@ export class DrawingController {
   }
 
   /** Picking a tool shows hidden drawings again: a new one should not be placed unseen. */
+  /** The tool a group's button shows: the last one picked in the group, else its first. */
+  slot(group: ToolGroup): ToolId | null {
+    const tools = toolsOf(group);
+    const key = SLOT_KEYS[group];
+    const kept = key && this.prefs.get(key);
+    return (tools.find((t) => t.id === kept) ?? tools[0])?.id ?? null;
+  }
+
   toggleTool(id: ToolId): void {
     if (this.tool !== id) this.setHidden(false);
     this.surface?.setDrawingTool(this.tool === id ? null : id);

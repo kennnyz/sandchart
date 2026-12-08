@@ -1,22 +1,65 @@
 import { Bell, BellRing, RotateCcw, X } from "lucide-react";
 import { useEffect, useRef, useSyncExternalStore } from "react";
-import { levelAt, levelOf } from "../alertLevel";
+import { type Level, levelAt, watchOf } from "../alertLevel";
+import { drawingLabelKey } from "../chart/drawings/registry";
 import type { Alert, InstrumentId } from "../backend/types";
 import { formatPrice, formatUtcClock } from "../chart/format";
 import { t } from "../i18n";
 import type { AlertStore } from "../state/alerts";
 import type { DrawingStore } from "../state/drawings";
 
+/** The line drawing an alert follows, when `drawings` has it (the pair on the chart). */
+function followed(a: Alert, drawings?: DrawingStore) {
+  return a.kind.kind === "drawing" ? drawings?.state.line(a.kind.drawingId) : undefined;
+}
+
 /**
- * What an alert watches, for a label: the price; for a line alert the line's price now when
- * `drawings` has the line (the pair on the chart), else "Line".
+ * The direction of an alert, for a label, after the kind of drawing it follows when
+ * `drawings` has it ("Horizontal ray · Cross"); a channel's names the edge it watches.
+ */
+export function alertDirection(a: Alert, drawings?: DrawingStore): string {
+  const body = followed(a, drawings)?.body;
+  const dir = t(body?.kind === "channel" ? `drawingStyle.edge.${a.direction}` : `alerts.dir.${a.direction}`);
+  const key = body ? drawingLabelKey(body) : null;
+  return key ? `${t(key)} · ${dir}` : dir;
+}
+
+/**
+ * What an alert watches, for a label: the price; for a line alert the line's price now (a
+ * channel's: the edge it watches, both edges low to high for either) when `drawings` has the
+ * line, else "Line".
  */
 export function alertLevel(a: Alert, drawings?: DrawingStore, now = Date.now()): string {
   if (a.kind.kind === "price") return formatPrice(a.kind.price, a.priceScale);
-  const d = drawings?.state.line(a.kind.drawingId);
-  const level = d ? levelOf(d.body) : null;
-  const p = level ? levelAt(level, now) : null;
-  return p === null ? t("alerts.line") : formatPrice(p, d!.priceScale);
+  const d = followed(a, drawings);
+  const w = d ? watchOf(d.body) : null;
+  const price = (l: Level) => {
+    const p = levelAt(l, now);
+    return p === null ? null : formatPrice(p, d!.priceScale);
+  };
+  if (w && "edges" in w && a.direction === "cross") {
+    const [lo, hi] = [price(w.edges.lower), price(w.edges.upper)];
+    return lo === null || hi === null ? t("alerts.line") : `${lo} – ${hi}`;
+  }
+  const level = !w ? null : "one" in w ? w.one : a.direction === "above" ? w.edges.upper : w.edges.lower;
+  return (level && price(level)) ?? t("alerts.line");
+}
+
+/**
+ * What a fired line alert reached, for its toast: the edge of a channel (for either edge the
+ * one nearer the price it fired at), else "the line".
+ */
+function reached(a: Alert, drawings?: DrawingStore): string {
+  const d = followed(a, drawings);
+  const w = d ? watchOf(d.body) : null;
+  if (!w || !("edges" in w)) return t("alerts.toastLine");
+  let upper = a.direction === "above";
+  if (a.direction === "cross" && a.triggeredAt !== null && a.triggeredPrice !== null) {
+    const hi = levelAt(w.edges.upper, a.triggeredAt);
+    const lo = levelAt(w.edges.lower, a.triggeredAt);
+    upper = hi !== null && (lo === null || Math.abs(hi - a.triggeredPrice) <= Math.abs(lo - a.triggeredPrice));
+  }
+  return t(upper ? "alerts.toastChannelUpper" : "alerts.toastChannelLower");
 }
 
 interface RowProps {
@@ -66,11 +109,11 @@ function Row({ a, unseen, selected, store, drawings, paused, moduleOff, onOpen }
       <span className="al-main">
         <span className="al-line">
           <span className="al-sym mono">{a.instrument.symbol}</span>
-          <span className="al-dir">{t(`alerts.dir.${a.direction}`)}</span>
           <span className="al-level mono" data-testid="alert-level">
             {alertLevel(a, drawings)}
           </span>
         </span>
+        <span className="al-dir">{alertDirection(a, drawings)}</span>
         <span className="al-state mono">{state}</span>
       </span>
       <span className="al-actions">
@@ -156,12 +199,12 @@ export function AlertsPanel({ store, drawings, replaying = null, offSources = []
 }
 
 /** The toast of the last alert that fired; closing it counts as seen. */
-export function AlertToast({ store }: { store: AlertStore }) {
+export function AlertToast({ store, drawings }: { store: AlertStore; drawings?: DrawingStore }) {
   useSyncExternalStore(store.subscribe, store.version);
   const s = store.state;
   const a = s.toast;
   if (!a) return null;
-  const level = a.kind.kind === "price" ? formatPrice(a.kind.price, a.priceScale) : t("alerts.toastLine");
+  const level = a.kind.kind === "price" ? formatPrice(a.kind.price, a.priceScale) : reached(a, drawings);
   const price = a.triggeredPrice === null ? "" : formatPrice(a.triggeredPrice, a.priceScale);
   return (
     <div className="alert-toast" data-testid="alert-toast" role="status">

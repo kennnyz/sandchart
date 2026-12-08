@@ -360,6 +360,7 @@ fn drawing(drawing_id: &str, symbol: &str, z: i64) -> Drawing {
             b: Anchor { t: 2, p: 200 },
             extend_left: false,
             extend_right: true,
+            log: false,
         },
         style: Style {
             color: 3,
@@ -991,7 +992,10 @@ fn a_line_alert_needs_an_hline_or_trend_drawing_of_its_pair() {
     for (drawing_id, want) in [
         ("none", "drawing \"none\" does not exist"),
         ("e", "drawing \"e\" is on another pair"),
-        ("r", "an alert can follow only a horizontal or a trend line"),
+        (
+            "r",
+            "an alert can follow only a line: hline, hray, trend or channel",
+        ),
     ] {
         let err = store
             .upsert_alert(&alert("x", "BTCUSDT", on_drawing(drawing_id)))

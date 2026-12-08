@@ -21,6 +21,7 @@ import { t, useLanguage } from "./i18n";
 import { moduleTitle, sourceName } from "./labels";
 import { alertStore } from "./state/alerts";
 import { moduleStore } from "./state/modules";
+import { playAlertSound } from "./sound";
 import { settings } from "./state/appSettings";
 import { useSetting } from "./state/settings";
 import { parseLastInstrument } from "./settings";
@@ -91,6 +92,7 @@ export function App() {
   const [searchText, setSearchText] = useState("");
   const [intervalText, setIntervalText] = useState<string | null>(null);
   const watchlistVisible = useSetting(settings, "layout.watchlistVisible");
+  const logLineHint = useSetting(settings, "hints.logLine");
   /** Waiting for the instrument list to open the default pair (first run). */
   const [waitingDefault, setWaitingDefault] = useState(true);
   const [indicators] = useState(() => indicatorStore(backend));
@@ -100,7 +102,7 @@ export function App() {
   const [drawings] = useState(() => drawingStore(backend, settings));
   const [updates] = useState(() => updateStore(backend, settings));
   const [replay] = useState(() => replayStore(backend, settings));
-  const [alerts] = useState(() => alertStore(backend));
+  const [alerts] = useState(() => alertStore(backend, () => settings.get("alerts.sound") && playAlertSound(settings.get("alerts.volume") / 100)));
   useEffect(() => alerts.state.start(), [alerts]);
   const [modules] = useState(() => moduleStore(backend));
   useEffect(() => modules.state.start(), [modules]);
@@ -421,6 +423,8 @@ export function App() {
               alerts={alerts}
               modules={modules}
               onModuleSettings={() => setSettingsSection("modules")}
+              logLineHint={logLineHint}
+              onLogLineHint={() => void settings.set("hints.logLine", false)}
             />
           )}
         </div>
@@ -441,7 +445,7 @@ export function App() {
             <AlertsPanel store={alerts} drawings={drawings} replaying={replaying} offSources={offSources} onOpen={openPair} />
           </div>
         )}
-        <AlertToast store={alerts} />
+        <AlertToast store={alerts} drawings={drawings} />
       </div>
       <StatusBar
         source={sourceName(current?.source ?? "binance")}

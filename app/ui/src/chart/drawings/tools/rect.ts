@@ -28,6 +28,7 @@ const same = (a: Anchor, b: Anchor) => a.t === b.t && a.p === b.p;
 export const rectTool: ToolDef<Rect, RectGeom> = {
   id: "rect",
   kind: "rect",
+  group: "zones",
   labelKey: "tools.rect",
   icon: RectangleHorizontal,
   code: "KeyB",

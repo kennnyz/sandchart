@@ -136,6 +136,42 @@ pub const SETTINGS: &[SettingDef] = &[
         kind: Kind::Bool,
         default: "false",
     },
+    // The last tool picked in each group of the drawing toolbar; not shown in the settings.
+    SettingDef {
+        key: "toolbar.linesTool",
+        kind: Kind::Enum(&[
+            "trend", "ray", "extended", "hline", "hray", "vline", "channel",
+        ]),
+        default: "\"trend\"",
+    },
+    SettingDef {
+        key: "toolbar.positionsTool",
+        kind: Kind::Enum(&["long", "short"]),
+        default: "\"long\"",
+    },
+    SettingDef {
+        key: "toolbar.notesTool",
+        kind: Kind::Enum(&["text", "arrow", "note", "brush"]),
+        default: "\"text\"",
+    },
+    // A sound when an alert fires, in the app's window.
+    SettingDef {
+        key: "alerts.sound",
+        kind: Kind::Bool,
+        default: "true",
+    },
+    // Its volume in percent; the system volume applies on top.
+    SettingDef {
+        key: "alerts.volume",
+        kind: Kind::Int { min: 0, max: 100 },
+        default: "70",
+    },
+    // The hint on a linear sloped line shown on the log scale (ADR 0015); off once answered.
+    SettingDef {
+        key: "hints.logLine",
+        kind: Kind::Bool,
+        default: "true",
+    },
     SettingDef {
         key: "updates.auto",
         kind: Kind::Bool,

@@ -9,6 +9,7 @@ import { toProblem } from "../backend/types";
 import { hasRing, restoreFocus } from "../focus";
 import { t } from "../i18n";
 import { shortcutSections } from "../shortcuts";
+import { playAlertSound } from "../sound";
 import { settings, settingsLoadError, startSettings } from "../state/appSettings";
 import type { DrawingStore } from "../state/drawings";
 import type { ModuleStore } from "../state/modules";
@@ -194,6 +195,8 @@ function Chart({ drawings, replay }: Pick<SettingsProps, "drawings" | "replay">)
   useSyncExternalStore(drawings.subscribe, drawings.version);
   useSyncExternalStore(replay.subscribe, replay.version);
   const qtyMode = useSetting(settings, "replay.qtyMode");
+  const sound = useSetting(settings, "alerts.sound");
+  const volume = useSetting(settings, "alerts.volume");
   const chartType = useSetting(settings, "chart.type");
   const volumeMode = useSetting(settings, "chart.volumeMode");
   const restoreLast = useSetting(settings, "chart.restoreLast");
@@ -285,6 +288,33 @@ function Chart({ drawings, replay }: Pick<SettingsProps, "drawings" | "replay">)
         on={replay.state.resultsCollapsed}
         onChange={(on) => on !== replay.state.resultsCollapsed && replay.state.toggleResults()}
       />
+      <div className="ind-section">{t("settings.group.alerts")}</div>
+      <SwitchRow
+        label={t("settings.alertsSound")}
+        hint={t("settings.alertsSound.hint")}
+        testid="settings-alerts-sound"
+        on={sound}
+        onChange={(on) => void settings.set("alerts.sound", on)}
+      />
+      <Row label={t("settings.alertsVolume")}>
+        <span className="settings-volume">
+          <input
+            type="range"
+            min={0}
+            max={100}
+            step={5}
+            value={volume}
+            disabled={!sound}
+            aria-label={t("settings.alertsVolume")}
+            data-testid="settings-alerts-volume"
+            onChange={(e) => void settings.set("alerts.volume", Number(e.target.value))}
+          />
+          <span className="mono">{volume}%</span>
+          <button type="button" className="text-button" data-testid="settings-test-sound" disabled={!sound} onClick={() => playAlertSound(volume / 100)}>
+            {t("settings.testSound")}
+          </button>
+        </span>
+      </Row>
     </>
   );
 }

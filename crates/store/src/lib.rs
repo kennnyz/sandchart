@@ -12,7 +12,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
-use sandchart_core::alert::{Alert, AlertKind, Direction};
+use sandchart_core::alert::{Alert, AlertKind, Direction, Watch};
 use sandchart_core::{Candle, Drawing, DrawingBody, Instrument, InstrumentId, Timeframe};
 
 /// Errors returned by [`Store`].
@@ -47,9 +47,9 @@ pub enum StoreError {
     AlertDrawing(String),
 }
 
-/// Whether an alert can follow a drawing of this kind: only `hline` and `trend` have a level.
+/// Whether an alert can follow a drawing of this kind: [`Watch::of_drawing`] decides.
 fn is_line(body: &DrawingBody) -> bool {
-    matches!(body, DrawingBody::Hline { .. } | DrawingBody::Trend { .. })
+    Watch::of_drawing(body).is_some()
 }
 
 /// Most drawings one instrument can hold.
@@ -657,7 +657,7 @@ impl Store {
     /// Inserts or replaces drawings by id in one transaction: all of them or none. Fails
     /// when an instrument would then hold more than [`MAX_DRAWINGS_PER_INSTRUMENT`]. In the
     /// same transaction it deletes the alerts that can no longer follow their drawing (it is
-    /// no longer an `hline` or `trend`, or it moved to another pair); returns how many.
+    /// no longer a line an alert can follow, or it moved to another pair); returns how many.
     pub fn save_drawings(&mut self, list: &[Drawing]) -> Result<usize, StoreError> {
         if list.is_empty() {
             return Ok(0);
@@ -871,7 +871,7 @@ impl Store {
             }
             if !serde_json::from_str::<DrawingBody>(&body).is_ok_and(|b| is_line(&b)) {
                 return Err(StoreError::AlertDrawing(
-                    "an alert can follow only a horizontal or a trend line".into(),
+                    "an alert can follow only a line: hline, hray, trend or channel".into(),
                 ));
             }
         }

@@ -11,6 +11,10 @@ use crate::position::PositionBody;
 
 pub const MAX_ID_BYTES: usize = 64;
 pub const MAX_NOTE_BYTES: usize = 2000;
+pub const MAX_TEXT_CHARS: usize = 500;
+/// Sizes of a text label: small, medium, large.
+pub const TEXT_SIZES: u8 = 3;
+pub const MAX_TEXT_LINES: usize = 8;
 pub const MIN_BRUSH_POINTS: usize = 2;
 pub const MAX_BRUSH_POINTS: usize = 500;
 pub const MAX_FIB_LEVELS: usize = 16;
@@ -52,9 +56,35 @@ pub enum DrawingBody {
         b: Anchor,
         extend_left: bool,
         extend_right: bool,
+        /// Straight on the log scale: the level between the anchors goes by log price (see
+        /// [`crate::alert::Level::at`]). Absent in drawings saved before 0.8: those are linear.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        log: bool,
     },
     Hline {
         p: i64,
+    },
+    /// A level from `a` on to the right.
+    Hray {
+        a: Anchor,
+    },
+    /// A line across the plot at time `t`.
+    Vline {
+        t: i64,
+    },
+    /// A parallel channel: the base line from `a` to `b`, and a parallel through `c` (see
+    /// [`crate::alert::channel_parallel`]). The extend flags work as a trend line's; `mid` draws
+    /// the middle line.
+    Channel {
+        a: Anchor,
+        b: Anchor,
+        c: Anchor,
+        extend_left: bool,
+        extend_right: bool,
+        mid: bool,
+        /// As a trend line's; a log channel keeps its width as a price ratio.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        log: bool,
     },
     Rect {
         a: Anchor,
@@ -74,6 +104,17 @@ pub enum DrawingBody {
     Note {
         t: i64,
         text: String,
+    },
+    /// An arrow from `a` to its head at `b`.
+    Arrow {
+        a: Anchor,
+        b: Anchor,
+    },
+    /// A label at `a`: 1 to 500 characters, at most 8 lines, `size` 0 to 2.
+    Text {
+        a: Anchor,
+        text: String,
+        size: u8,
     },
 }
 
@@ -128,6 +169,14 @@ fn check_pair(a: Anchor, b: Anchor) -> Result<(), String> {
     Ok(())
 }
 
+/// A log line needs every anchor price above zero: its level is a power of their ratio.
+fn check_log(log: bool, anchors: &[Anchor]) -> Result<(), String> {
+    if log && anchors.iter().any(|a| a.p <= 0) {
+        return Err("a log line needs prices above zero".into());
+    }
+    Ok(())
+}
+
 /// Checks everything that can come from the UI.
 pub fn validate(d: &Drawing) -> Result<(), String> {
     validate_id(&d.id)?;
@@ -147,8 +196,29 @@ pub fn validate(d: &Drawing) -> Result<(), String> {
     check_int("z", d.z)?;
     check_int("updated_at", d.updated_at)?;
     match &d.body {
-        DrawingBody::Trend { a, b, .. } | DrawingBody::Rect { a, b, .. } => check_pair(*a, *b),
+        DrawingBody::Trend { a, b, log, .. } => {
+            check_pair(*a, *b)?;
+            check_log(*log, &[*a, *b])
+        }
+        DrawingBody::Rect { a, b, .. } | DrawingBody::Arrow { a, b } => check_pair(*a, *b),
         DrawingBody::Hline { p } => check_int("price", *p),
+        DrawingBody::Hray { a } => check_anchor("point a", *a),
+        DrawingBody::Vline { t } => check_int("line time", *t),
+        DrawingBody::Channel { a, b, c, log, .. } => {
+            check_pair(*a, *b)?;
+            check_anchor("point c", *c)?;
+            check_log(*log, &[*a, *b, *c])?;
+            if a.t == b.t {
+                return Err("the base line of a channel needs two different times".into());
+            }
+            match crate::alert::channel_parallel(*a, *b, *c, *log) {
+                None => Err("the third point of a channel is too far from its base line".into()),
+                Some((pa, pb)) if pa == *a && pb == *b => {
+                    Err("the third point of a channel must be off its base line".into())
+                }
+                Some(_) => Ok(()),
+            }
+        }
         DrawingBody::Fib { a, b, levels } => {
             check_pair(*a, *b)?;
             if levels.is_empty() || levels.len() > MAX_FIB_LEVELS {
@@ -178,6 +248,25 @@ pub fn validate(d: &Drawing) -> Result<(), String> {
             points
                 .iter()
                 .try_for_each(|a| check_anchor("brush point", *a))
+        }
+        DrawingBody::Text { a, text, size } => {
+            check_anchor("point a", *a)?;
+            let chars = text.chars().count();
+            if chars == 0 || chars > MAX_TEXT_CHARS {
+                return Err(format!(
+                    "a text needs 1 to {MAX_TEXT_CHARS} characters, not {chars}"
+                ));
+            }
+            if *size >= TEXT_SIZES {
+                return Err(format!("text size {size} is not in 0..={}", TEXT_SIZES - 1));
+            }
+            if text.chars().any(|ch| ch.is_control() && ch != '\n') {
+                return Err("a text may hold line breaks but no other control characters".into());
+            }
+            if text.lines().count() > MAX_TEXT_LINES {
+                return Err(format!("a text has at most {MAX_TEXT_LINES} lines"));
+            }
+            Ok(())
         }
         DrawingBody::Note { t, text } => {
             check_int("note time", *t)?;
@@ -226,13 +315,16 @@ impl Drawing {
                 b,
                 extend_left,
                 extend_right,
+                log,
             } => DrawingBody::Trend {
                 a: anchor(*a)?,
                 b: anchor(*b)?,
                 extend_left: *extend_left,
                 extend_right: *extend_right,
+                log: *log,
             },
             DrawingBody::Hline { p } => DrawingBody::Hline { p: px(*p)? },
+            DrawingBody::Hray { a } => DrawingBody::Hray { a: anchor(*a)? },
             DrawingBody::Rect { a, b, extend_right } => DrawingBody::Rect {
                 a: anchor(*a)?,
                 b: anchor(*b)?,
@@ -252,7 +344,33 @@ impl Drawing {
             DrawingBody::Brush { points } => DrawingBody::Brush {
                 points: points.iter().map(|a| anchor(*a)).collect::<Option<_>>()?,
             },
-            DrawingBody::Note { .. } => self.body.clone(),
+            DrawingBody::Channel {
+                a,
+                b,
+                c,
+                extend_left,
+                extend_right,
+                mid,
+                log,
+            } => DrawingBody::Channel {
+                a: anchor(*a)?,
+                b: anchor(*b)?,
+                c: anchor(*c)?,
+                extend_left: *extend_left,
+                extend_right: *extend_right,
+                mid: *mid,
+                log: *log,
+            },
+            DrawingBody::Arrow { a, b } => DrawingBody::Arrow {
+                a: anchor(*a)?,
+                b: anchor(*b)?,
+            },
+            DrawingBody::Text { a, text, size } => DrawingBody::Text {
+                a: anchor(*a)?,
+                text: text.clone(),
+                size: *size,
+            },
+            DrawingBody::Vline { .. } | DrawingBody::Note { .. } => self.body.clone(),
         };
         Some(Drawing {
             price_scale: to,
@@ -298,6 +416,7 @@ mod tests {
             b: at(2, 200),
             extend_left: false,
             extend_right: true,
+            log: false,
         }
     }
 
@@ -371,10 +490,30 @@ mod tests {
         for body in [
             trend(),
             DrawingBody::Hline { p: 5 },
+            DrawingBody::Hray { a: at(3, 5) },
+            DrawingBody::Vline { t: 3 },
+            DrawingBody::Channel {
+                a: at(1, 100),
+                b: at(3, 200),
+                c: at(2, 180),
+                extend_left: false,
+                extend_right: true,
+                mid: true,
+                log: false,
+            },
             fib(vec![0.236]),
             position(Side::Long, 90, 100, 120, 1_001),
             brush(3),
             note("hi".into()),
+            DrawingBody::Text {
+                a: at(1, 2),
+                text: "hi".into(),
+                size: 2,
+            },
+            DrawingBody::Arrow {
+                a: at(1, 2),
+                b: at(3, 4),
+            },
         ] {
             let text = serde_json::to_string(&body).unwrap();
             assert_eq!(serde_json::from_str::<DrawingBody>(&text).unwrap(), body);

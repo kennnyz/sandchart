@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { toolButton } from "./tools";
 
 // The main screen against the browser mock (src/backend/index.ts). Screenshots go to
 // the test report and, when SANDCHART_SHOTS_DIR is set, into that directory too.
@@ -430,9 +431,9 @@ test("a_clicked_control_gets_focus_back_without_a_ring_but_a_keyboard_one_keeps_
   await page.keyboard.press("Escape");
   expect(await ring()).toBe("none");
   // A key pressed after a click does not bring the ring either.
-  await page.getByTestId("tool-trend").click();
+  await toolButton(page, "trend").click();
   await page.keyboard.press("Shift");
-  if (await page.getByTestId("tool-trend").evaluate((el) => el === document.activeElement)) expect(await ring()).toBe("none");
+  if (await toolButton(page, "trend").evaluate((el) => el === document.activeElement)) expect(await ring()).toBe("none");
   await page.keyboard.press("Escape");
   // Reached with Tab, the ring stays after the menu closes (WebKit does not Tab to buttons).
   if (webkit) return;

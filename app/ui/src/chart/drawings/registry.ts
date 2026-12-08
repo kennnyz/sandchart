@@ -3,12 +3,18 @@ import type { Anchor, DrawingBody, DrawingKind, PositionOutcome } from "../../ba
 import type { ChartTheme } from "../theme";
 import type { Coords } from "./geometry";
 import { brushTool } from "./tools/brush";
+import { channelTool } from "./tools/channel";
 import { fibTool } from "./tools/fib";
 import { hlineTool } from "./tools/hline";
+import { hrayTool } from "./tools/hray";
 import { noteTool } from "./tools/note";
+import { textTool } from "./tools/text";
+import { arrowTool } from "./tools/arrow";
 import { longTool, shortTool } from "./tools/position";
 import { rectTool } from "./tools/rect";
+import { extendedTool, rayTool } from "./tools/ray";
 import { trendTool } from "./tools/trend";
+import { vlineTool } from "./tools/vline";
 
 /**
  * How a tool is placed: `clicks` points, one per click (or press, drag and release).
@@ -36,9 +42,14 @@ export interface Look {
 
 /**
  * A tool in the rail: one per drawing kind, except the position, which is placed as a
- * long or as a short.
+ * long or as a short, and the trend line, which is also placed as a ray or an extended line.
  */
-export type ToolId = Exclude<DrawingKind, "position"> | "long" | "short";
+export type ToolId = Exclude<DrawingKind, "position"> | "long" | "short" | "ray" | "extended";
+
+/** The rail groups, top to bottom. A tool names its group; the rail is built from `TOOLS`. */
+export type ToolGroup = "lines" | "fib" | "zones" | "positions" | "notes" | "studies";
+
+export const TOOL_GROUPS: readonly ToolGroup[] = ["lines", "fib", "zones", "positions", "notes", "studies"];
 
 /** A point in CSS px of the price plot. */
 export interface Point {
@@ -63,8 +74,11 @@ export interface Box {
 export interface ToolDef<B extends DrawingBody = DrawingBody, G = unknown> {
   id: ToolId;
   kind: B["kind"];
+  group: ToolGroup;
   /** i18n key of the tool's name. */
   labelKey: string;
+  /** i18n key of a stored drawing's name when it differs by its body (a trend with one extend flag is a ray). */
+  labelKeyOf?(body: B): string;
   icon: Icon;
   /** `KeyboardEvent.code` of its shortcut with Alt (⌥ on macOS). */
   code: string;
@@ -95,8 +109,12 @@ export interface ToolDef<B extends DrawingBody = DrawingBody, G = unknown> {
    * end. Returns `body` itself when the result would be invalid.
    */
   moveHandle(body: B, index: number, a: Anchor, horizontal: boolean): B;
+  /** Style controls the popover leaves out; all show by default. A text has no width or dash. */
+  style?: { width?: false; dash?: false };
   /** Prices to tag on the price axis in the drawing's colour. */
   axisPrices?(body: B): number[];
+  /** Times to tag on the time axis in the drawing's colour (a vertical line). */
+  axisTimes?(body: B): number[];
   /** Extra painting on the overlay while the pointer is over the drawing (a tooltip). */
   paintHover?(ctx: CanvasRenderingContext2D, g: G, look: Look, c: Coords): void;
   /**
@@ -108,6 +126,19 @@ export interface ToolDef<B extends DrawingBody = DrawingBody, G = unknown> {
     set(body: B, text: string): B;
     /** Where the editor opens, in CSS px of the price plot. */
     at(g: G): Point;
+    /** The engine's limit, in what `count` counts. */
+    max: number;
+    /** What the limit counts: UTF-8 bytes of a bar note, characters of a label. */
+    count(text: string): number;
+    /** i18n key of the counter under the editor, with `n` and `max`. */
+    counterKey: string;
+    /** The text cut to what the engine takes, as it is typed. */
+    limit(text: string): string;
+    /** i18n keys of the editor's title and placeholder. */
+    titleKey: string;
+    placeholderKey: string;
+    /** The menu's Settings opens the style popover, which can open the editor, instead of the editor. */
+    styled?: true;
   };
 }
 
@@ -116,16 +147,23 @@ function erase<B extends DrawingBody, G>(t: ToolDef<B, G>): ToolDef {
   return t as unknown as ToolDef;
 }
 
-/** Every tool in toolbar order. Tools import only types from this file. */
+/** Every tool in toolbar order, group by group. Tools import only types from this file. */
 export const TOOLS: readonly ToolDef[] = [
   erase(trendTool),
+  erase(rayTool),
+  erase(extendedTool),
   erase(hlineTool),
-  erase(rectTool),
+  erase(hrayTool),
+  erase(vlineTool),
+  erase(channelTool),
   erase(fibTool),
+  erase(rectTool),
   erase(longTool),
   erase(shortTool),
-  erase(brushTool),
+  erase(textTool),
+  erase(arrowTool),
   erase(noteTool),
+  erase(brushTool),
 ];
 
 // The first tool of a kind paints it: the long and the short paint any position alike.
@@ -136,6 +174,17 @@ const BY_ID = new Map<ToolId, ToolDef>(TOOLS.map((t) => [t.id, t]));
 /** The tool that paints and edits a drawing kind; undefined for a kind this version cannot draw. */
 export function toolFor(kind: DrawingKind): ToolDef | undefined {
   return BY_KIND.get(kind);
+}
+
+/** i18n key of a stored drawing's name; null for a kind this version cannot draw. */
+export function drawingLabelKey(body: DrawingBody): string | null {
+  const tool = toolFor(body.kind);
+  return tool ? (tool.labelKeyOf?.(body) ?? tool.labelKey) : null;
+}
+
+/** The tools of a group in rail order. */
+export function toolsOf(group: ToolGroup): ToolDef[] {
+  return TOOLS.filter((t) => t.group === group);
 }
 
 /** The rail tool with this id. */

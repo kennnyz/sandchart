@@ -35,7 +35,13 @@ export interface SettingTypes {
   "chart.snapshotAlerts": boolean;
   "replay.qtyMode": "qty" | "quote";
   "replay.resultsCollapsed": boolean;
+  "alerts.sound": boolean;
+  "alerts.volume": number;
+  "hints.logLine": boolean;
   "updates.auto": boolean;
+  "toolbar.linesTool": "trend" | "ray" | "extended" | "hline" | "hray" | "vline" | "channel";
+  "toolbar.positionsTool": "long" | "short";
+  "toolbar.notesTool": "text" | "arrow" | "note" | "brush";
 }
 
 export type SettingKey = keyof SettingTypes;
@@ -68,6 +74,12 @@ export const SETTINGS: readonly SettingDef[] = [
   { key: "chart.snapshotAlerts", kind: "bool", default: false },
   { key: "replay.qtyMode", kind: { enum: ["qty", "quote"] }, default: "qty" },
   { key: "replay.resultsCollapsed", kind: "bool", default: false },
+  { key: "toolbar.linesTool", kind: { enum: ["trend", "ray", "extended", "hline", "hray", "vline", "channel"] }, default: "trend" },
+  { key: "toolbar.positionsTool", kind: { enum: ["long", "short"] }, default: "long" },
+  { key: "toolbar.notesTool", kind: { enum: ["text", "arrow", "note", "brush"] }, default: "text" },
+  { key: "alerts.sound", kind: "bool", default: true },
+  { key: "alerts.volume", kind: { int: { min: 0, max: 100 } }, default: 70 },
+  { key: "hints.logLine", kind: "bool", default: true },
   { key: "updates.auto", kind: "bool", default: true },
   { key: LEGACY_IMPORTED, kind: "bool", default: false },
 ];
@@ -92,7 +104,13 @@ export const DEFAULTS: SettingTypes = {
   "chart.snapshotAlerts": false,
   "replay.qtyMode": "qty",
   "replay.resultsCollapsed": false,
+  "alerts.sound": true,
+  "alerts.volume": 70,
+  "hints.logLine": true,
   "updates.auto": true,
+  "toolbar.linesTool": "trend",
+  "toolbar.positionsTool": "long",
+  "toolbar.notesTool": "text",
 };
 
 /** The `localStorage` keys of 0.7 that are imported once and then removed. */

@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use sandchart_core::alert::{Alert, AlertKind, Level, Update, fires, validate};
-use sandchart_core::drawing::validate_id;
+use sandchart_core::alert::{Alert, AlertKind, Level, Update, Watch, validate};
+use sandchart_core::drawing::{DrawingBody, validate as validate_drawing, validate_id};
 use sandchart_core::{Candle, Drawing, InstrumentId, Timeframe};
 use sandchart_store::{MAX_ACTIVE_ALERTS, MAX_ALERT_PAIRS, Store, StoreError};
 use tokio::sync::{Notify, broadcast};
@@ -43,10 +43,10 @@ pub enum AlertEvent {
     Changed,
 }
 
-/// An active alert with the level it watches, at the instrument's current price scale.
+/// An active alert with what it watches, at the instrument's current price scale.
 struct Armed {
     alert: Alert,
-    level: Level,
+    watch: Watch,
     /// Engine time it was armed in memory: an update from before cannot fire it.
     armed_at: i64,
 }
@@ -217,7 +217,10 @@ impl Hub {
             if prev.t < a.armed_at {
                 return true;
             }
-            match fires(a.alert.direction, &a.level, &prev, &cur, prev_key == key) {
+            match a
+                .watch
+                .fires(a.alert.direction, &prev, &cur, prev_key == key)
+            {
                 Some(price) => {
                     fired.push(Alert {
                         active: false,
@@ -295,7 +298,7 @@ impl Hub {
             .map(|a| (a.alert.id.clone(), (a.alert.created_at, a.armed_at)))
             .collect();
         let mut armed: HashMap<InstrumentId, Vec<Armed>> = HashMap::new();
-        for (alert, level) in fresh {
+        for (alert, watch) in fresh {
             if st.pending.contains(&(alert.id.clone(), alert.created_at)) {
                 continue;
             }
@@ -308,7 +311,7 @@ impl Hub {
                 .or_default()
                 .push(Armed {
                     alert,
-                    level,
+                    watch,
                     armed_at,
                 });
         }
@@ -326,10 +329,10 @@ impl Hub {
     }
 }
 
-/// The active alerts with their levels at their instrument's current price scale. An alert
+/// The active alerts with what they watch at their instrument's current price scale. An alert
 /// whose instrument, drawing or price no longer works is left out and logged. The alerts
 /// of the sources in `off` wait: they stay active and are armed when their module is on.
-fn read_armed(s: &Store, off: &HashSet<&str>) -> Result<Vec<(Alert, Level)>, StoreError> {
+fn read_armed(s: &Store, off: &HashSet<&str>) -> Result<Vec<(Alert, Watch)>, StoreError> {
     let mut out = Vec::new();
     let waits = |a: &Alert| off.contains(a.instrument.source.as_str());
     for a in s.alerts()?.into_iter().filter(|a| a.active && !waits(a)) {
@@ -341,39 +344,39 @@ fn read_armed(s: &Store, off: &HashSet<&str>) -> Result<Vec<(Alert, Level)>, Sto
     Ok(out)
 }
 
-fn armed_level(s: &Store, a: &Alert) -> Result<Result<(Alert, Level), String>, StoreError> {
+fn armed_level(s: &Store, a: &Alert) -> Result<Result<(Alert, Watch), String>, StoreError> {
     let Some(inst) = s.instrument(&a.instrument)? else {
         return Ok(Err("its instrument is unknown".into()));
     };
     let Some(a) = a.rescaled(inst.price_scale) else {
         return Ok(Err("its price does not fit the new tick size".into()));
     };
-    let level = match &a.kind {
-        AlertKind::Price { price } => Level::Flat { p: *price },
+    let watch = match &a.kind {
+        AlertKind::Price { price } => Watch::One(Level::Flat { p: *price }),
         AlertKind::Drawing { drawing_id } => {
-            match drawing_level(s, &a.instrument, a.price_scale, drawing_id)? {
-                Ok(Some(l)) => l,
-                Ok(None) => {
-                    return Ok(Err(
-                        "an alert can follow only a horizontal or a trend line".into()
-                    ));
-                }
+            match drawing_body(s, &a.instrument, a.price_scale, drawing_id)? {
+                Ok(body) => match Watch::of_drawing(&body) {
+                    Some(w) => w,
+                    None => {
+                        return Ok(Err(
+                            "an alert can follow only a line: hline, hray, trend or channel".into(),
+                        ));
+                    }
+                },
                 Err(e) => return Ok(Err(e)),
             }
         }
     };
-    Ok(Ok((a, level)))
+    Ok(Ok((a, watch)))
 }
-
-/// The level of drawing `drawing_id` of `instrument` at `price_scale`; `None` for a drawing
-/// that is not a horizontal or a trend line. Alerts and replay steps that stop at a touch
-/// both read levels this way.
-pub(crate) fn drawing_level(
+/// The body of drawing `drawing_id` of `instrument` at `price_scale`. Alerts and replay steps
+/// that stop at a touch both read drawings this way.
+pub(crate) fn drawing_body(
     s: &Store,
     instrument: &InstrumentId,
     price_scale: u8,
     drawing_id: &str,
-) -> Result<Result<Option<Level>, String>, StoreError> {
+) -> Result<Result<DrawingBody, String>, StoreError> {
     let Some(d) = s.drawing(drawing_id)? else {
         return Ok(Err(format!("drawing {drawing_id} does not exist")));
     };
@@ -383,7 +386,10 @@ pub(crate) fn drawing_level(
     let Some(d) = d.rescaled(price_scale) else {
         return Ok(Err("the line does not fit the new tick size".into()));
     };
-    Ok(Ok(Level::of_drawing(&d.body)))
+    if let Err(e) = validate_drawing(&d) {
+        return Ok(Err(format!("the line breaks at the new tick size: {e}")));
+    }
+    Ok(Ok(d.body))
 }
 
 impl Engine {
@@ -404,8 +410,8 @@ impl Engine {
     }
 
     /// Validates, stores and arms an alert (insert or replace by id). It is active from now
-    /// on, with no trigger. A line alert must follow an `hline` or `trend` drawing of the
-    /// same pair. Refused past the caps, and when the pair would need a live stream while
+    /// on, with no trigger. A line alert must follow an `hline`, `hray`, `trend` or `channel`
+    /// drawing of the same pair. Refused past the caps, and when the pair would need a live stream while
     /// all [`MAX_LIVE_STREAMS`] are open.
     pub async fn set_alert(&self, mut a: Alert) -> Result<Alert, EngineError> {
         a.active = true;
@@ -743,5 +749,51 @@ mod tests {
         hub.settled(&fired);
         hub.reload(&store, 5).unwrap();
         assert_eq!(armed_ids(&hub), ["a"]);
+    }
+
+    #[test]
+    fn a_line_broken_by_a_new_tick_size_is_not_read() {
+        let id = InstrumentId {
+            source: "fake".into(),
+            symbol: "BTCUSDT".into(),
+        };
+        let mut s = Store::open_in_memory().unwrap();
+        s.upsert_instruments(&[Instrument {
+            id: id.clone(),
+            base: "BTC".into(),
+            quote: "USDT".into(),
+            price_scale: 3,
+            qty_scale: 3,
+        }])
+        .unwrap();
+        let at = |t: i64, p: i64| sandchart_core::drawing::Anchor { t, p };
+        s.upsert_drawing(&Drawing {
+            id: "t".into(),
+            instrument: id.clone(),
+            price_scale: 3,
+            body: DrawingBody::Trend {
+                a: at(0, 4),
+                b: at(1, 1_000),
+                extend_left: false,
+                extend_right: false,
+                log: true,
+            },
+            style: sandchart_core::drawing::Style {
+                color: 0,
+                width: 1,
+                dash: false,
+            },
+            locked: false,
+            hidden: false,
+            z: 0,
+            updated_at: 0,
+        })
+        .unwrap();
+        assert!(drawing_body(&s, &id, 3, "t").unwrap().is_ok());
+        // At two decimals 0.004 rounds to 0: a log line cannot have it.
+        assert_eq!(
+            drawing_body(&s, &id, 2, "t").unwrap(),
+            Err("the line breaks at the new tick size: a log line needs prices above zero".into())
+        );
     }
 }

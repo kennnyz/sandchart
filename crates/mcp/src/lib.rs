@@ -565,8 +565,11 @@ impl Sandchart {
 
     #[tool(
         description = "Saves a drawing (new, or replacing the one with the same id) with the \
-                       app's rules. Kinds: trend, hline, rect, fib, position, brush, note. The \
-                       app shows it when it next loads the pair.",
+                       app's rules. Kinds: trend (a ray or an extended line with its extend \
+                       flags), hline, hray, vline, channel, rect, fib, position, brush, note, \
+                       text, arrow. A trend or channel with log: true is straight on the log \
+                       scale and its alert follows it there. The app shows it when it next \
+                       loads the pair.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     async fn save_drawing(&self, Parameters(p): Parameters<DrawingInput>) -> ToolResult {
@@ -687,7 +690,8 @@ impl Sandchart {
     }
 
     #[tool(
-        description = "Arms a price alert or an alert on an hline or trend drawing; it fires \
+        description = "Arms a price alert or an alert on an hline, hray, trend or channel \
+                       drawing (above: a channel's upper edge, below: its lower one); it fires \
                        once when the price crosses the level. Alerts fire only while the \
                        Sandchart app is running (it picks this one up within seconds); the \
                        app shows an OS notification.",

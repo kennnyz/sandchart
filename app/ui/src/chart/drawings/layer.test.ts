@@ -251,6 +251,23 @@ describe("replay cut", () => {
     expect(painted()).toBe(7);
   });
 
+  it("tags a vertical line's time on the axis, and a replay hides it until its time is revealed", () => {
+    const l = layer();
+    const c = coords();
+    const vline = drawing({ kind: "vline", t: 60 * STEP }, "v");
+    l.setDrawings([vline]);
+    const tagged = () => {
+      const times: [number, number][] = [];
+      l.paintBase(ctx, c, 1, dark, () => {}, (x, t) => times.push([x, t]));
+      return times;
+    };
+    expect(tagged()).toEqual([[c.x(60 * STEP), 60 * STEP]]);
+    l.setCut(60 * STEP);
+    expect(tagged()).toEqual([]);
+    l.setCut(61 * STEP);
+    expect(tagged()).toEqual([[c.x(60 * STEP), 60 * STEP]]);
+  });
+
   it("drops the selection of a drawing the cut hides", () => {
     const l = layer();
     l.setDrawings([drawing({ kind: "note", t: 60 * STEP, text: "later" }, "later")]);
@@ -726,5 +743,24 @@ describe("selection count", () => {
     l.state.setSelection(["a"]);
     overlay();
     expect(told).toEqual([2, 1]);
+  });
+});
+
+describe("dragging a log line", () => {
+  it("stops before a point reaches zero on the linear scale", () => {
+    const { l, c, rec, paint } = recording();
+    // From 1000 to 3000 ticks; the scale shows 0 at y = 1000.
+    const body: DrawingBody = { kind: "trend", a: { t: c.t(300), p: 1_000 }, b: { t: c.t(500), p: 3_000 }, extendLeft: false, extendRight: false, log: true };
+    l.setDrawings([drawing(body, "log")]);
+    paint();
+    const y0 = c.y(1_000);
+    expect(l.pointerDown(300, y0, false)).toBe(true);
+    // Down by 50 ticks is fine; down by 1500 would put a at -500.
+    l.pointerMove(300, c.y(950), false);
+    l.pointerMove(300, c.y(-500), false);
+    l.pointerUp(300, c.y(-500), false);
+    const after = rec.commits.at(-1)?.after?.body as Extract<DrawingBody, { kind: "trend" }>;
+    expect(after.a.p).toBe(950);
+    expect(after.log).toBe(true);
   });
 });

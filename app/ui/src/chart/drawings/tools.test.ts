@@ -4,8 +4,10 @@ import { PriceScale } from "../scale";
 import { Coords } from "./geometry";
 import { FIB_LEVELS, fibPrice } from "./tools/fib";
 import { MAX_BRUSH_POINTS } from "./tools/brush";
+import type { ChannelGeom } from "./tools/channel";
+import { clampLabelText, TEXT_MAX_CHARS, TEXT_MAX_WIDTH, wrapText } from "./tools/text";
 import { mover as screenMover } from "./layer";
-import { TOOLS, toolFor, type Mover } from "./registry";
+import { TOOL_GROUPS, TOOLS, drawingLabelKey, toolById, toolFor, toolsOf, type Mover } from "./registry";
 
 const H = 3_600_000;
 const times = new Float64Array(Array.from({ length: 100 }, (_, i) => i * H));
@@ -21,15 +23,305 @@ const mover = (dx: number, dy: number): Mover => ({
 
 describe("registry", () => {
   it("lists the tools with distinct shortcuts and i18n keys", () => {
-    expect(TOOLS.map((t) => t.id)).toEqual(["trend", "hline", "rect", "fib", "long", "short", "brush", "note"]);
+    expect(TOOLS.map((t) => t.id)).toEqual(["trend", "ray", "extended", "hline", "hray", "vline", "channel", "fib", "rect", "long", "short", "text", "arrow", "note", "brush"]);
     expect(new Set(TOOLS.map((t) => t.id)).size).toBe(TOOLS.length);
     expect(new Set(TOOLS.map((t) => t.labelKey)).size).toBe(TOOLS.length);
     expect(new Set(TOOLS.map((t) => t.code)).size).toBe(TOOLS.length);
     expect(toolFor("trend")?.code).toBe("KeyT");
     expect(toolFor("hline")?.code).toBe("KeyH");
-    expect(TOOLS.map((t) => t.code)).toEqual(["KeyT", "KeyH", "KeyB", "KeyF", "KeyL", "KeyS", "KeyP", "KeyN"]);
+    expect(TOOLS.map((t) => t.code)).toEqual(["KeyT", "KeyY", "KeyE", "KeyH", "KeyJ", "KeyI", "KeyK", "KeyF", "KeyB", "KeyL", "KeyS", "KeyX", "KeyU", "KeyN", "KeyP"]);
     // Only the brush stays picked after a placement.
     expect(TOOLS.filter((t) => t.sticky).map((t) => t.kind)).toEqual(["brush"]);
+  });
+
+  it("puts every tool in a group, in rail order", () => {
+    expect(TOOL_GROUPS.flatMap((g) => toolsOf(g).map((t) => t.id))).toEqual(TOOLS.map((t) => t.id));
+    expect(toolsOf("lines").map((t) => t.id)).toEqual(["trend", "ray", "extended", "hline", "hray", "vline", "channel"]);
+    expect(toolsOf("positions").map((t) => t.id)).toEqual(["long", "short"]);
+    expect(toolsOf("studies")).toEqual([]);
+  });
+
+  it("names a stored drawing by its tool, and nothing for an unknown kind", () => {
+    expect(drawingLabelKey({ kind: "hline", p: 1 })).toBe("tools.hline");
+    expect(drawingLabelKey({ kind: "spiral" } as unknown as DrawingBody)).toBeNull();
+  });
+});
+
+describe("ray and extended line", () => {
+  const ray = toolById("ray")!;
+  const extended = toolById("extended")!;
+
+  it("make a trend body: a ray extends on the side of its second point", () => {
+    expect(ray.kind).toBe("trend");
+    expect(ray.create([at(100, 500), at(300, 400)], c)).toMatchObject({ kind: "trend", extendLeft: false, extendRight: true });
+    // Drawn leftwards, it runs left.
+    expect(ray.create([at(300, 500), at(100, 400)], c)).toMatchObject({ kind: "trend", extendLeft: true, extendRight: false });
+    expect(extended.create([at(300, 500), at(100, 400)], c)).toMatchObject({ kind: "trend", extendLeft: true, extendRight: true });
+  });
+
+  it("are painted by the trend tool and named by their flags", () => {
+    expect(toolFor("trend")!.id).toBe("trend");
+    const body = ray.create([at(300, 500), at(100, 400)], c) as Extract<DrawingBody, { kind: "trend" }>;
+    expect(drawingLabelKey(body)).toBe("tools.ray");
+    expect(drawingLabelKey({ ...body, extendRight: true })).toBe("tools.extended");
+    expect(drawingLabelKey({ ...body, extendLeft: false })).toBe("tools.trend");
+    // The ray reaches the left edge of the plot.
+    const g = toolFor("trend")!.layout(body, c) as { seg: number[] };
+    expect(Math.min(g.seg[0]!, g.seg[2]!)).toBe(0);
+  });
+});
+
+describe("hray", () => {
+  const tool = toolFor("hray")!;
+  const body: DrawingBody = { kind: "hray", a: { t: c.t(400), p: 700 } };
+
+  it("is placed with one click and runs from its point to the right edge", () => {
+    expect(tool.placement.clicks).toBe(1);
+    expect(tool.create([at(400, 300)], c)).toEqual(body);
+    expect(tool.timeSpan(body)).toEqual([c.t(400), Infinity]);
+    expect(tool.axisPrices!(body)).toEqual([700]);
+    const g = tool.layout(body, c);
+    expect(tool.handles(g)).toEqual([{ x: 400, y: 300 }]);
+    expect(tool.hitTest(g, 990, 304, 6)).toBe(true);
+    expect(tool.hitTest(g, 396, 300, 6)).toBe(true);
+    // Not left of its point.
+    expect(tool.hitTest(g, 380, 300, 6)).toBe(false);
+    expect(tool.touches(g, { left: 500, top: 290, right: 600, bottom: 310 })).toBe(true);
+    expect(tool.touches(g, { left: 100, top: 290, right: 300, bottom: 310 })).toBe(false);
+  });
+
+  it("moves its point by the handle and by the body", () => {
+    expect(tool.moveHandle(body, 0, at(200, 100), false)).toEqual({ kind: "hray", a: { t: c.t(200), p: 900 } });
+    expect(tool.moveBy(body, mover(10, 50))).toEqual({ kind: "hray", a: { t: c.t(410), p: 650 } });
+  });
+});
+
+describe("vline", () => {
+  const tool = toolFor("vline")!;
+
+  it("is placed at the open of the bar under the click and tags its time", () => {
+    const body = tool.create([at(503, 300)], c);
+    expect(body).toEqual({ kind: "vline", t: c.t(500) });
+    expect(tool.axisTimes!(body)).toEqual([c.t(500)]);
+    expect(tool.timeSpan(body)).toEqual([c.t(500), c.t(500)]);
+    const g = tool.layout(body, c);
+    expect(tool.handles(g)).toEqual([{ x: 500, y: 500 }]);
+    expect(tool.hitTest(g, 504, 20, 6)).toBe(true);
+    expect(tool.hitTest(g, 510, 20, 6)).toBe(false);
+    expect(tool.touches(g, { left: 450, top: 10, right: 550, bottom: 20 })).toBe(true);
+    expect(tool.touches(g, { left: 510, top: 10, right: 550, bottom: 20 })).toBe(false);
+  });
+
+  it("moves by time only", () => {
+    const body: DrawingBody = { kind: "vline", t: c.t(500) };
+    expect(tool.moveBy(body, mover(20, 70))).toEqual({ kind: "vline", t: c.t(520) });
+    expect(tool.moveHandle(body, 0, at(300, 10), false)).toEqual({ kind: "vline", t: c.t(300) });
+  });
+});
+
+describe("channel", () => {
+  const tool = toolFor("channel")!;
+  // Base from (100, 400) to (300, 200) px: 600 to 800 ticks; c 100 ticks above the base at x = 200.
+  const body = tool.create([at(100, 400), at(300, 200), at(200, 200)], c) as Extract<DrawingBody, { kind: "channel" }>;
+
+  it("is placed with three clicks: the base, then the parallel through the third point", () => {
+    expect(tool.placement.clicks).toBe(3);
+    expect(body).toEqual({ kind: "channel", a: at(100, 400), b: at(300, 200), c: at(200, 200), extendLeft: false, extendRight: false, mid: true });
+    // While the second point is placed, the parallel lies on the base line.
+    const two = tool.create([at(100, 400), at(300, 200)], c);
+    expect(tool.layout(two, c)).toMatchObject({ mid: null });
+    const g = tool.layout(body, c) as ChannelGeom;
+    expect([g.par.ay, g.par.by]).toEqual([300, 100]);
+    expect([g.mid!.ay, g.mid!.by]).toEqual([350, 150]);
+    expect(tool.handles(g)).toEqual([
+      { x: 100, y: 400 },
+      { x: 300, y: 200 },
+      { x: 100, y: 300 },
+      { x: 300, y: 100 },
+      { x: 200, y: 300 },
+    ]);
+    expect(tool.grip).toBe(4);
+  });
+
+  it("is hit on either line and inside the band, not outside it", () => {
+    const g = tool.layout(body, c);
+    expect(tool.hitTest(g, 200, 302, 6)).toBe(true);
+    expect(tool.hitTest(g, 200, 202, 6)).toBe(true);
+    expect(tool.hitTest(g, 200, 250, 6)).toBe(true);
+    expect(tool.hitTest(g, 200, 100, 6)).toBe(false);
+    expect(tool.hitTest(g, 350, 100, 6)).toBe(false);
+    expect(tool.hitTest(tool.layout({ ...body, extendRight: true }, c), 350, 100, 6)).toBe(true);
+    expect(tool.touches(g, { left: 190, top: 240, right: 210, bottom: 260 })).toBe(true);
+    expect(tool.touches(g, { left: 600, top: 240, right: 610, bottom: 260 })).toBe(false);
+  });
+
+  it("changes only the offset by a handle of the parallel, and keeps it when the base moves", () => {
+    const wider = tool.moveHandle(body, 3, at(250, 150), false) as typeof body;
+    expect(wider).toEqual({ ...body, c: { t: body.b.t, p: 850 } });
+    // On the base line: not a channel.
+    expect(tool.moveHandle(body, 2, at(10, 400), false)).toBe(body);
+    const moved = tool.moveHandle(body, 1, at(300, 100), false) as typeof body;
+    expect(moved.b).toEqual(at(300, 100));
+    const g = tool.layout(moved, c) as ChannelGeom;
+    expect([g.par.ay, g.par.by]).toEqual([300, 0]);
+    expect(tool.moveBy(body, mover(10, -10))).toEqual({ ...body, a: at(110, 390), b: at(310, 190), c: at(210, 190) });
+  });
+});
+
+describe("log channel", () => {
+  const tool = toolFor("channel")!;
+  // Base 100 -> 400 ticks over 50 hours, c at 25 hours on 300: the ratio 300 / 200 = 1.5.
+  const body: Extract<DrawingBody, { kind: "channel" }> = {
+    kind: "channel",
+    a: { t: 0, p: 100 },
+    b: { t: 50 * H, p: 400 },
+    c: { t: 25 * H, p: 300 },
+    extendLeft: false,
+    extendRight: false,
+    mid: true,
+    log: true,
+  };
+  const logC = new Coords(times, 100, { barWidth: 10, rightIndex: 99 }, new PriceScale(50, 1000, 1000, "log"), 1000, 1000, H);
+
+  it("keeps its width as a ratio: straight and parallel on a log scale, the middle at the geometric mean", () => {
+    const g = tool.layout(body, logC) as ChannelGeom;
+    expect([g.base.seg, g.par.seg, g.mid!.seg].every((s) => s !== null)).toBe(true);
+    expect([g.par.ay, g.par.by]).toEqual([logC.y(150), logC.y(600)]);
+    expect(g.mid!.ay).toBeCloseTo(logC.y(Math.sqrt(100 * 150)), 9);
+    // The same gap in px at both ends.
+    expect(g.base.ay - g.par.ay).toBeCloseTo(g.base.by - g.par.by, 9);
+  });
+
+  it("curves on a linear scale, and is hit on its curve and inside it", () => {
+    const g = tool.layout(body, c) as ChannelGeom;
+    expect(g.base.seg).toBeNull();
+    expect(g.base.runs).not.toBeNull();
+    // At 25 hours the base is at 200 ticks and the parallel at 300, the chord between the anchors at 250 and 375.
+    const x = c.x(25 * H);
+    expect(tool.hitTest(g, x, c.y(200), 3)).toBe(true);
+    expect(tool.hitTest(g, x, c.y(250), 3)).toBe(true);
+    expect(tool.hitTest(g, x, c.y(320), 3)).toBe(false);
+    expect(tool.handles(g)[4]!.y).toBeCloseTo(c.y(200), 0);
+  });
+
+  it("draws a linear channel with a middle line between odd prices on a log scale", () => {
+    // The middle line's anchors are halves of a tick: 100.5 and 300.5.
+    const odd = { ...body, log: undefined, c: { t: 25 * H, p: 251 } };
+    const g = tool.layout(odd, logC) as ChannelGeom;
+    expect(g.mid!.runs).not.toBeNull();
+    // The base is at 250 at 25 hours and the parallel at 251: the middle at 250.5.
+    expect(g.mid!.yAt(logC.x(25 * H))).toBeCloseTo(logC.y(250.5), 3);
+  });
+
+  it("keeps the ratio when its base moves", () => {
+    const moved = tool.moveHandle(body, 1, { t: 50 * H, p: 900 }, false) as typeof body;
+    // The base is at 300 at 25 hours now: c goes to 450.
+    expect(moved.c).toEqual({ t: 25 * H, p: 450 });
+  });
+});
+
+describe("text", () => {
+  const text = toolById("text")!;
+  type T = Extract<DrawingBody, { kind: "text" }>;
+
+  it("places a label at the click, medium, waiting for its text, with no width or dash", () => {
+    const b = text.create([at(500, 400)], c) as T;
+    expect(b).toEqual({ kind: "text", a: at(500, 400), text: "", size: 1 });
+    expect(text.style).toEqual({ width: false, dash: false });
+    expect(text.text?.max).toBe(TEXT_MAX_CHARS);
+    // Characters, not bytes: Cyrillic gets the same room as Latin.
+    expect(text.text?.count("жж")).toBe(2);
+    expect(text.text?.titleKey).toBe("text.title");
+  });
+
+  it("is a box from its anchor down and right, hit inside it", () => {
+    const body: T = { kind: "text", a: at(500, 400), text: "ab\ncd", size: 1 };
+    const g = text.layout(body, c) as { x: number; y: number; w: number; h: number; lines: string[] };
+    expect(g.lines).toEqual(["ab", "cd"]);
+    expect([g.x, g.y]).toEqual([500, 400]);
+    expect(text.hitTest(g, 505, 405, 0)).toBe(true);
+    expect(text.hitTest(g, 495, 405, 0)).toBe(false);
+    expect(text.hitTest(g, 505, 395, 0)).toBe(false);
+    // Taller for a larger size.
+    const big = text.layout({ ...body, size: 2 }, c) as { h: number };
+    expect(big.h).toBeGreaterThan(g.h);
+    expect(text.handles(g)).toEqual([]);
+    expect(text.text?.at(g)).toEqual({ x: 500, y: 400 + g.h });
+  });
+
+  it("wraps a long line at spaces, and inside a word only when the word alone is too wide", () => {
+    const w = (s: string) => s.length;
+    expect(wrapText(["one two three"], 7, w)).toEqual(["one two", "three"]);
+    expect(wrapText(["abcdefghij x"], 4, w)).toEqual(["abcd", "efgh", "ij x"]);
+    expect(wrapText(["a", "", "b"], 4, w)).toEqual(["a", "", "b"]);
+    // A long label on screen: no line wider than the limit, so it ends before the price axis.
+    const g = text.layout({ kind: "text", a: at(500, 400), text: "word ".repeat(100).trim(), size: 1 }, c) as { w: number; lines: string[] };
+    expect(g.lines.length).toBeGreaterThan(1);
+    expect(g.w).toBeLessThanOrEqual(TEXT_MAX_WIDTH + 12);
+  });
+
+  it("moves its anchor by its body and keeps its text and size", () => {
+    const body: T = { kind: "text", a: at(500, 400), text: "hi", size: 2 };
+    expect(text.moveBy(body, mover(100, -50))).toEqual({ ...body, a: at(600, 350) });
+  });
+
+  it("cuts typed text to what the engine takes", () => {
+    expect(clampLabelText("a\r\nb\rc")).toBe("a\nb\nc");
+    expect(clampLabelText("a\tb\u0007")).toBe("a b ");
+    expect(clampLabelText("1\n2\n3\n4\n5\n6\n7\n8\n9")).toBe("1\n2\n3\n4\n5\n6\n7\n8");
+    expect(clampLabelText("ж".repeat(600))).toBe("ж".repeat(500));
+  });
+});
+
+describe("arrow", () => {
+  const arrow = toolById("arrow")!;
+  type Ar = Extract<DrawingBody, { kind: "arrow" }>;
+  const body: Ar = { kind: "arrow", a: at(100, 500), b: at(300, 500) };
+  /** A context that records the head it fills. */
+  function painted(width: number) {
+    const g = arrow.layout(body, c) as { head: number[] | null };
+    const fills: number[][] = [];
+    let pts: number[] = [];
+    const ctx = {
+      stroke() {},
+      setLineDash() {},
+      beginPath: () => (pts = []),
+      moveTo: (x: number, y: number) => pts.push(x, y),
+      lineTo: (x: number, y: number) => pts.push(x, y),
+      closePath() {},
+      fill: () => fills.push(pts),
+      fillStyle: "",
+    } as unknown as CanvasRenderingContext2D;
+    (globalThis as { Path2D?: unknown }).Path2D ??= class {
+      moveTo() {}
+      lineTo() {}
+    };
+    arrow.paint(ctx, g, { width, color: "#fff" } as never);
+    return { g, fills };
+  }
+
+  it("places a tail and a head, with three handles and the middle as the grip", () => {
+    expect(arrow.create([at(100, 500), at(300, 500)], c)).toEqual(body);
+    const g = arrow.layout(body, c);
+    expect(arrow.handles(g)).toEqual([{ x: 100, y: 500 }, { x: 300, y: 500 }, { x: 200, y: 500 }]);
+    expect(arrow.grip).toBe(2);
+  });
+
+  it("fills a head 6 + 2·width px long at its tip, hit inside it and on the line", () => {
+    const { g, fills } = painted(2);
+    // 10 px long, 5 px to each side of the line.
+    expect(fills).toEqual([[300, 500, 290, 505, 290, 495]]);
+    expect(arrow.hitTest(g, 293, 503, 0)).toBe(true);
+    expect(arrow.hitTest(g, 297, 503, 0)).toBe(false);
+    expect(arrow.hitTest(g, 200, 501, 2)).toBe(true);
+    expect(arrow.hitTest(g, 200, 510, 2)).toBe(false);
+    expect(arrow.hitTest(g, 305, 500, 2)).toBe(false);
+  });
+
+  it("moves and reshapes like a trend line; the head cannot sit on the tail", () => {
+    expect(arrow.moveBy(body, mover(10, -20))).toEqual({ kind: "arrow", a: at(110, 480), b: at(310, 480) });
+    expect(arrow.moveHandle(body, 1, at(400, 300), true)).toEqual({ ...body, b: at(400, 500) });
+    expect(arrow.moveHandle(body, 1, at(100, 500), false)).toBe(body);
   });
 });
 
@@ -341,18 +633,16 @@ describe("on a log price scale", () => {
   const m = screenMover(lc, 30, 100);
   /** Screen y of every price of a body, in the order they appear. */
   const ys = (b: DrawingBody): number[] => {
-    switch (b.kind) {
-      case "hline":
-        return [lc.y(b.p)];
-      case "position":
-        return [lc.y(b.entry.p), lc.y(b.stop), lc.y(b.take)];
-      case "brush":
-        return b.points.map((p) => lc.y(p.p));
-      case "note":
-        return [];
-      default:
-        return [lc.y(b.a.p), lc.y(b.b.p)];
-    }
+    const isAnchor = (v: unknown): v is Anchor => typeof v === "object" && v !== null && "p" in v;
+    return Object.entries(b).flatMap(([k, v]) =>
+      isAnchor(v)
+        ? [lc.y(v.p)]
+        : Array.isArray(v) && v.every(isAnchor)
+          ? v.map((a) => lc.y(a.p))
+          : (k === "p" || k === "stop" || k === "take") && typeof v === "number"
+            ? [lc.y(v)]
+            : [],
+    );
   };
   const bodies: DrawingBody[] = [
     { kind: "hline", p: la(0, 300).p },
@@ -362,6 +652,8 @@ describe("on a log price scale", () => {
     { kind: "position", side: "long", entry: la(200, 500), stop: la(0, 600).p, take: la(0, 300).p, endT: lc.t(400) },
     { kind: "position", side: "short", entry: la(200, 500), stop: la(0, 400).p, take: la(0, 800).p, endT: lc.t(400) },
     { kind: "brush", points: [la(100, 100), la(150, 400), la(200, 250)] },
+    { kind: "hray", a: la(100, 300) },
+    { kind: "channel", a: la(100, 700), b: la(300, 500), c: la(200, 400), extendLeft: false, extendRight: false, mid: true },
   ];
 
   it("moves every price of a body by the same pixels, not by the same ticks", () => {

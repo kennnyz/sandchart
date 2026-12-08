@@ -90,6 +90,7 @@ impl Shape {
                 b,
                 extend_left: false,
                 extend_right,
+                log: false,
             }),
             Shape::Zone { .. } => None,
         }

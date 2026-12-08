@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { pickTool } from "./tools";
 
 const H = 3_600_000;
 
@@ -523,7 +524,7 @@ test("the agent's level, trend and zone appear on the chart and vanish when it e
   expect((await dbg(page)).marks.drawings).toEqual(["d1", "d2", "d3"]);
 
   // The user's own level, drawn with the agent's on screen, still selects and deletes.
-  await page.getByTestId("tool-hline").click();
+  await pickTool(page, "lines", "hline");
   await page.mouse.click(lx, box.y + 60);
   await expect.poll(async () => (await dbg(page)).selectedDrawing).not.toBeNull();
   expect(await drawingWrites(page)).toBe(1);

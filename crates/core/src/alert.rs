@@ -19,7 +19,7 @@ use crate::model::{Candle, InstrumentId};
 pub enum AlertKind {
     /// A fixed price in ticks.
     Price { price: i64 },
-    /// An `hline` or `trend` drawing of the same instrument.
+    /// A line drawing of the same instrument (see [`Watch::of_drawing`]).
     Drawing { drawing_id: String },
 }
 
@@ -82,12 +82,26 @@ pub enum Level {
     /// A price alert or an `hline`.
     Flat { p: i64 },
     /// A trend line: `extend_left` continues it before the earlier anchor, `extend_right`
-    /// after the later one.
+    /// after the later one; `log` interpolates in log price (see [`Level::at`]).
     Line {
         a: Anchor,
         b: Anchor,
         extend_left: bool,
         extend_right: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        log: bool,
+    },
+}
+
+/// What a drawing alert watches: one level, or the two edges of a channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Watch {
+    One(Level),
+    /// `above` watches the upper edge, `below` the lower one, `cross` both.
+    Edges {
+        lower: Level,
+        upper: Level,
     },
 }
 
@@ -138,6 +152,43 @@ fn div_round(n: i128, d: i128) -> i128 {
     if r.abs() * 2 >= d { q + n.signum() } else { q }
 }
 
+/// ln(2^53), written out: a power past it leaves the safe integer range for any anchor.
+const LN_SAFE_MAX: f64 = 36.736_800_569_677_1;
+
+/// `v` rounded half away from zero to a tick; `None` when it is not finite, below one tick
+/// or above `JS_SAFE_MAX`.
+fn to_tick(v: f64) -> Option<i64> {
+    if !(v.is_finite() && (1.0..=JS_SAFE_MAX as f64).contains(&v)) {
+        return None;
+    }
+    let r = v.floor();
+    Some(if v - r >= 0.5 { r + 1.0 } else { r } as i64)
+}
+
+/// `p0 * (p1 / p0)^(num / den)` before rounding; `None` when an anchor price is zero or less
+/// or the exponent is past ln(2^53). `libm` computes the same bits on every target.
+fn log_value(p0: i64, p1: i64, num: i128, den: i128) -> Option<f64> {
+    if p0 <= 0 || p1 <= 0 {
+        return None;
+    }
+    let e = (num as f64 / den as f64) * libm::log(p1 as f64 / p0 as f64);
+    if e.is_nan() || e.abs() > LN_SAFE_MAX {
+        return None;
+    }
+    Some(p0 as f64 * libm::exp(e))
+}
+
+/// The level of a log line, in ticks: [`log_value`] rounded by [`to_tick`]. At an anchor it
+/// is that anchor's price exactly.
+fn log_level(p0: i64, p1: i64, num: i128, den: i128) -> Option<i64> {
+    let v = log_value(p0, p1, num, den)?;
+    match num {
+        0 => Some(p0),
+        n if n == den => Some(p1),
+        _ => to_tick(v),
+    }
+}
+
 impl Level {
     /// The level of an `hline` or `trend` drawing; `None` for every other kind.
     pub fn of_drawing(body: &DrawingBody) -> Option<Level> {
@@ -148,11 +199,13 @@ impl Level {
                 b,
                 extend_left,
                 extend_right,
+                log,
             } => Some(Level::Line {
                 a,
                 b,
                 extend_left,
                 extend_right,
+                log,
             }),
             _ => None,
         }
@@ -160,27 +213,171 @@ impl Level {
 
     /// The level at time `t`, in ticks; `None` off the line (outside a segment that is not
     /// extended that way, on a vertical line, or past ±(2^53 - 1)).
+    ///
+    /// A linear line interpolates in ticks. A log line's level is
+    /// `p0 * (p1 / p0)^((t - t0) / (t1 - t0))` rounded half away from zero; it has none when
+    /// an anchor price is zero or less, the exponent is past ln(2^53), or the result is below
+    /// one tick.
     pub fn at(&self, t: i64) -> Option<i64> {
-        let (a, b, extend_left, extend_right) = match *self {
+        let (a, b, extend_left, extend_right, log) = match *self {
             Level::Flat { p } => return Some(p),
             Level::Line {
                 a,
                 b,
                 extend_left,
                 extend_right,
-            } => (a, b, extend_left, extend_right),
+                log,
+            } => (a, b, extend_left, extend_right, log),
         };
         let (first, last) = if a.t <= b.t { (a, b) } else { (b, a) };
         if first.t == last.t || (t < first.t && !extend_left) || (t > last.t && !extend_right) {
             return None;
         }
         let dt = i128::from(last.t) - i128::from(first.t);
+        if log {
+            return log_level(first.p, last.p, i128::from(t) - i128::from(first.t), dt);
+        }
         let n = (i128::from(last.p) - i128::from(first.p)) * (i128::from(t) - i128::from(first.t));
         let p = i128::from(first.p) + div_round(n, dt);
         i64::try_from(p)
             .ok()
             .filter(|p| p.unsigned_abs() <= JS_SAFE_MAX.unsigned_abs())
     }
+}
+
+impl Watch {
+    /// The watch of an `hline`, `hray`, `trend` or `channel`; `None` for every other kind,
+    /// and for a channel whose offset does not fit (validation refuses those).
+    pub fn of_drawing(body: &DrawingBody) -> Option<Watch> {
+        match *body {
+            // A level that starts at the anchor: before it the alert is silent, as on a ray.
+            DrawingBody::Hray { a } => Some(Watch::One(Level::Line {
+                a,
+                b: Anchor {
+                    t: a.t.checked_add(1)?,
+                    p: a.p,
+                },
+                extend_left: false,
+                extend_right: true,
+                log: false,
+            })),
+            DrawingBody::Channel {
+                a,
+                b,
+                c,
+                extend_left,
+                extend_right,
+                log,
+                ..
+            } => {
+                let (pa, pb) = channel_parallel(a, b, c, log)?;
+                let line = |a, b| Level::Line {
+                    a,
+                    b,
+                    extend_left,
+                    extend_right,
+                    log,
+                };
+                let (base, par) = (line(a, b), line(pa, pb));
+                Some(if pa.p + pb.p > a.p + b.p {
+                    Watch::Edges {
+                        lower: base,
+                        upper: par,
+                    }
+                } else {
+                    Watch::Edges {
+                        lower: par,
+                        upper: base,
+                    }
+                })
+            }
+            _ => Level::of_drawing(body).map(Watch::One),
+        }
+    }
+
+    /// [`fires`] on the edge `direction` picks (both for `cross`, the upper edge first);
+    /// returns the price it fired at, as [`fires`] does.
+    pub fn fires(
+        &self,
+        direction: Direction,
+        prev: &Update,
+        cur: &Update,
+        same_stream: bool,
+    ) -> Option<i64> {
+        match self {
+            Watch::One(level) => fires(direction, level, prev, cur, same_stream),
+            Watch::Edges { lower, upper } => {
+                let up = || fires(Direction::Above, upper, prev, cur, same_stream);
+                let down = || fires(Direction::Below, lower, prev, cur, same_stream);
+                match direction {
+                    Direction::Above => up(),
+                    Direction::Below => down(),
+                    Direction::Cross => fires(Direction::Cross, upper, prev, cur, same_stream)
+                        .or_else(|| fires(Direction::Cross, lower, prev, cur, same_stream)),
+                }
+            }
+        }
+    }
+
+    /// The level [`touches`] reaches on `bar`, on any edge (the upper one first), for a
+    /// replay step's touch condition; `None` when it does not touch.
+    pub fn touch(&self, bar: &Candle, prev_close: Option<i64>) -> Option<i64> {
+        let hit = |l: &Level| {
+            touches(l, bar, prev_close)
+                .then(|| l.at(bar.open_time))
+                .flatten()
+        };
+        match self {
+            Watch::One(level) => hit(level),
+            Watch::Edges { lower, upper } => hit(upper).or_else(|| hit(lower)),
+        }
+    }
+}
+
+/// How far the parallel of a channel lies from its base line, in ticks: `c`'s price less the
+/// base line through `a` and `b` at `c`'s time, extended both ways (rounded as [`Level::at`]).
+/// `None` when the base line has one time or the offset is past ±(2^53 - 1).
+pub fn channel_offset(a: Anchor, b: Anchor, c: Anchor) -> Option<i64> {
+    let base = Level::Line {
+        a,
+        b,
+        extend_left: true,
+        extend_right: true,
+        log: false,
+    }
+    .at(c.t)?;
+    let d = i64::try_from(i128::from(c.p) - i128::from(base)).ok()?;
+    (d.unsigned_abs() <= JS_SAFE_MAX.unsigned_abs()).then_some(d)
+}
+
+/// The anchors of a channel's parallel, at the times of `a` and `b`. A linear channel shifts
+/// them by [`channel_offset`]; a log one multiplies them by the ratio of `c`'s price to the
+/// base line's (before rounding) at `c`'s time, each rounded as [`Level::at`], so the
+/// channel keeps its width as a price ratio. `None` when the base line has one time, a
+/// price is zero or less on a log channel, or a shifted anchor falls outside ±(2^53 - 1)
+/// (on a log channel, outside one tick to 2^53 - 1).
+pub fn channel_parallel(a: Anchor, b: Anchor, c: Anchor, log: bool) -> Option<(Anchor, Anchor)> {
+    if !log {
+        let d = channel_offset(a, b, c)?;
+        let shift = |x: Anchor| {
+            let p = x.p.checked_add(d)?;
+            (p.unsigned_abs() <= JS_SAFE_MAX.unsigned_abs()).then_some(Anchor { t: x.t, p })
+        };
+        return Some((shift(a)?, shift(b)?));
+    }
+    if a.t == b.t || c.p <= 0 {
+        return None;
+    }
+    let dt = i128::from(b.t) - i128::from(a.t);
+    let base = log_value(a.p, b.p, i128::from(c.t) - i128::from(a.t), dt)?;
+    let r = c.p as f64 / base;
+    let scale = |x: Anchor| {
+        Some(Anchor {
+            t: x.t,
+            p: to_tick(x.p as f64 * r)?,
+        })
+    };
+    Some((scale(a)?, scale(b)?))
 }
 
 /// Whether the price of `bar` reaches `level` in a replay (a step's touch condition): the

@@ -55,6 +55,7 @@ interface NoteGeom {
 export const noteTool: ToolDef<Note, NoteGeom> = {
   id: "note",
   kind: "note",
+  group: "notes",
   labelKey: "tools.note",
   icon: BarNoteIcon,
   code: "KeyN",
@@ -73,10 +74,11 @@ export const noteTool: ToolDef<Note, NoteGeom> = {
   layout(body, c) {
     // The bar at or before t; the small epsilon keeps an exact open time on its own bar.
     const i = Math.floor(c.index(body.t) + 1e-9);
-    const prices = c.prices(i);
+    // Above the bar as drawn (a Heikin Ashi bar's high is not the real one).
+    const bar = c.extent(i);
     return {
       x: c.x(c.timeAt(i)),
-      y: prices ? c.y(prices[1]) - ABOVE_HIGH : MARKER_R + 4,
+      y: bar ? c.y(bar[0]) - ABOVE_HIGH : MARKER_R + 4,
       line: firstLine(body.text),
     };
   },
@@ -130,5 +132,11 @@ export const noteTool: ToolDef<Note, NoteGeom> = {
     get: (body) => body.text,
     set: (body, text) => ({ ...body, text }),
     at: (g) => ({ x: g.x, y: g.y }),
+    max: NOTE_MAX_BYTES,
+    count: noteBytes,
+    counterKey: "note.bytes",
+    limit: (text) => clampNoteText(text),
+    titleKey: "note.title",
+    placeholderKey: "note.placeholder",
   },
 };

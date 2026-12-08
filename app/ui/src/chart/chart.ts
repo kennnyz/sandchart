@@ -16,7 +16,7 @@ import { cmdHeld, macContextClick } from "./drawings/keys";
 import type { Box, ToolId } from "./drawings/registry";
 import type { DrawingChange } from "./drawings/state";
 import { alignOffset, hasOwnPane, layoutPanes, overlayRange, paneRange, seriesValues, type IndicatorLayer } from "./indicators";
-import { draw, drawCountdown, drawingTag, drawOverlay, plotSize, priceAxisWidth, RenderBuffers, type Crosshair, type FrameInput, type Series } from "./render";
+import { draw, drawCountdown, drawingTag, drawingTimeTag, drawOverlay, plotSize, priceAxisWidth, RenderBuffers, type Crosshair, type FrameInput, type Series } from "./render";
 import { onPlus, paintPlus, plusX } from "./plus";
 import type { IndicatorFrame } from "./renderIndicators";
 import { recordPills } from "./drawings/label";
@@ -1126,7 +1126,8 @@ export class Chart {
       this.alertLevels.paintBase(ctx, coords, dpr, theme, this.instrument);
       for (const p of this.alertLevels.axisPrices()) tag(p, theme.alert);
     }
-    this.drawings.paintBase(ctx, coords, dpr, theme, tag, alerts);
+    const timeTag = (x: number, t: number, color: string) => drawingTimeTag(ctx, f, buf, x, t, color);
+    this.drawings.paintBase(ctx, coords, dpr, theme, tag, timeTag, alerts);
     this.marks.paintBase(ctx, coords, dpr, theme);
     // The replay's labels (cut tag, trade labels) are recorded, so the marks' labels keep clear of them.
     const taken: Box[] = [];
@@ -1205,7 +1206,13 @@ export class Chart {
     const octx = this.octx;
     let countdown: string | null = null;
     drawOverlay(f, octx, inPlot ? ch : null, this.buffers, () => {
-      this.drawings.paintOverlay(octx, this.dpr, this.theme, (p, color) => drawingTag(octx, f, this.buffers, p, color));
+      this.drawings.paintOverlay(
+        octx,
+        this.dpr,
+        this.theme,
+        (p, color) => drawingTag(octx, f, this.buffers, p, color),
+        (x, t, color) => drawingTimeTag(octx, f, this.buffers, x, t, color),
+      );
       if (this.pickCb && inPlot && this.crosshairIndex !== null) {
         const x = indexToX(this.view, this.crosshairIndex, plotW);
         this.replay.paintPick(octx, x, plotW, plotH, this.dpr, this.theme);

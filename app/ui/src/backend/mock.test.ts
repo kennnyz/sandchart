@@ -483,13 +483,13 @@ describe("mock alerts", () => {
     stop();
   });
 
-  it("follows hlines only, and deleting the drawing deletes its alerts", async () => {
+  it("follows lines only, and deleting the drawing deletes its alerts", async () => {
     const b = createMockBackend({ candles: 1 });
     await b.saveDrawing(hline("h1", 10_000));
     await b.saveDrawing({ ...hline("n1", 1), body: { kind: "note", t: 0, text: "x" } });
     await expect(
       b.setAlert({ id: "a", instrument: id, priceScale: 2, kind: { kind: "drawing", drawingId: "n1" }, direction: "cross" }),
-    ).rejects.toMatchObject({ message: "an alert can follow only a horizontal or a trend line" });
+    ).rejects.toMatchObject({ message: "an alert can follow only a line: hline, hray, trend or channel" });
     await expect(
       b.setAlert({ id: "a", instrument: id, priceScale: 2, kind: { kind: "drawing", drawingId: "zz" }, direction: "cross" }),
     ).rejects.toMatchObject({ message: "drawing zz does not exist" });

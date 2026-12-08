@@ -216,6 +216,7 @@ fn main() {
             tauri::async_runtime::spawn(async move { service.run_alerts().await });
             tauri::async_runtime::spawn(alerts::forward(
                 engine.alert_events(),
+                engine.clone(),
                 app.handle().clone(),
                 russian.clone(),
             ));

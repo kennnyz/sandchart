@@ -205,6 +205,7 @@ async fn preset_harness(candles: Vec<Candle>, now: i64, preset: Option<Preset>) 
         },
         extend_left: false,
         extend_right: true,
+        log: false,
     };
     engine.save_drawing(line("trend-1", trend)).await.unwrap();
     // Drawn on a bar after the start: listed only once the cut has passed it.
@@ -219,8 +220,43 @@ async fn preset_harness(candles: Vec<Candle>, now: i64, preset: Option<Preset>) 
         },
         extend_left: false,
         extend_right: true,
+        log: false,
     };
     engine.save_drawing(line("trend-late", late)).await.unwrap();
+    let hray = DrawingBody::Hray {
+        a: Anchor {
+            t: START - 20 * H,
+            p: 6_020_000,
+        },
+    };
+    engine.save_drawing(line("hray-1", hray)).await.unwrap();
+    let channel = |c_t: i64| DrawingBody::Channel {
+        a: Anchor {
+            t: START - 100 * H,
+            p: 6_000_000,
+        },
+        b: Anchor {
+            t: START - 50 * H,
+            p: 6_000_000,
+        },
+        c: Anchor {
+            t: c_t,
+            p: 6_100_000,
+        },
+        extend_left: false,
+        extend_right: true,
+        mid: true,
+        log: false,
+    };
+    engine
+        .save_drawing(line("channel-1", channel(START - 80 * H)))
+        .await
+        .unwrap();
+    // Its base is before the start, but its third point is on bar 50.
+    engine
+        .save_drawing(line("channel-late", channel(START + 50 * H)))
+        .await
+        .unwrap();
     let (server_io, client_io) = tokio::io::duplex(1 << 22);
     let server = ReplayAgent::with_preset(Arc::clone(&engine), preset);
     let agent = server.clone();
@@ -2120,16 +2156,31 @@ async fn levels_leave_out_lines_drawn_past_the_cut() {
             .collect()
     };
     let got = h.call("replay_status", json!({})).await;
-    assert_eq!(ids(&got), ["hline-1", "trend-1"]);
-    let trend = &got["levels"][1];
-    assert_eq!(trend["kind"], "trend");
-    // Its anchor is on bar 50: listed once bar 50 is revealed (the cut is its close).
+    assert_eq!(ids(&got), ["channel-1", "hline-1", "hray-1", "trend-1"]);
+    let channel = &got["levels"][0];
+    assert_eq!(got["levels"][2]["kind"], "hray");
+    assert_eq!(got["levels"][2]["levelDecimal"], "60200.00");
+    assert_eq!(got["levels"][3]["kind"], "trend");
+    assert_eq!(channel["kind"], "channel");
+    assert_eq!(channel["upperDecimal"], "61000.00");
+    assert_eq!(channel["lowerDecimal"], "60000.00");
+    // Their late anchors are on bar 50: listed once bar 50 is revealed (the cut is its close).
     h.call("replay_step", json!({ "bars": 49 })).await;
     let got = h.call("replay_status", json!({})).await;
-    assert_eq!(ids(&got), ["hline-1", "trend-1"]);
+    assert_eq!(ids(&got), ["channel-1", "hline-1", "hray-1", "trend-1"]);
     h.call("replay_step", json!({})).await;
     let got = h.call("replay_status", json!({})).await;
-    assert_eq!(ids(&got), ["hline-1", "trend-1", "trend-late"]);
+    assert_eq!(
+        ids(&got),
+        [
+            "channel-1",
+            "channel-late",
+            "hline-1",
+            "hray-1",
+            "trend-1",
+            "trend-late"
+        ]
+    );
 }
 
 #[tokio::test]

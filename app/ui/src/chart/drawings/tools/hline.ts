@@ -14,6 +14,7 @@ interface HlineGeom {
 export const hlineTool: ToolDef<Hline, HlineGeom> = {
   id: "hline",
   kind: "hline",
+  group: "lines",
   labelKey: "tools.hline",
   icon: HorizontalLevelIcon,
   code: "KeyH",

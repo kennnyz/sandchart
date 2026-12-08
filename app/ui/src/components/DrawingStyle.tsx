@@ -3,14 +3,18 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from
 import type { Alert, AlertDirection, DrawingBody } from "../backend/types";
 import type { StyleEdit } from "../chart/drawings/layer";
 import { typing } from "../chart/drawings/keys";
-import { toolFor } from "../chart/drawings/registry";
+import { drawingLabelKey, toolFor } from "../chart/drawings/registry";
 import type { DrawingPatch } from "../chart/drawings/state";
 import { FIB_LEVELS } from "../chart/drawings/tools/fib";
 import { t } from "../i18n";
 
-/** The alert of a line drawing (hline, trend); absent for other kinds. */
+/** The alert of a drawing an alert can follow; absent for other kinds. */
 export interface LineAlert {
   current: Alert | undefined;
+  /** A channel: the directions name its edges. */
+  edges: boolean;
+  /** The level the alert watches now, for a line that can change it (its mode); null without one. */
+  levelNow: string | null;
   onSet(direction: AlertDirection): void;
   onRemove(): void;
 }
@@ -24,6 +28,14 @@ export interface DrawingStyleProps {
   onChange(patch: DrawingPatch): void;
   onDelete(): void;
   onClose(): void;
+  /** Opens the text editor of a drawing that holds text. */
+  onEditText(): void;
+  /** The chart is on the log price scale. */
+  logScale: boolean;
+  /** The hint on a sloped line that bends on this price scale is still to be shown. */
+  logHint: boolean;
+  /** The hint was answered: it is not shown again. */
+  onLogHint(): void;
 }
 
 const WIDTH = 248;
@@ -46,12 +58,47 @@ function Toggle({ id, label, checked, disabled, onChange }: { id: string; label:
 }
 
 /** The options of the drawing's own kind: extend flags, Fibonacci levels. */
-function BodyOptions({ body, onBody }: { body: DrawingBody; onBody(b: DrawingBody): void }) {
+function BodyOptions({ body, onBody, onEditText }: { body: DrawingBody; onBody(b: DrawingBody): void; onEditText(): void }) {
+  if (body.kind === "text") {
+    return (
+      <>
+        <div className="ind-field">
+          <span id="dstyle-size">{t("drawingStyle.size")}</span>
+          <div className="dstyle-widths" role="radiogroup" aria-labelledby="dstyle-size" data-testid="drawing-style-size">
+            {(["s", "m", "l"] as const).map((k, size) => (
+              <button
+                key={k}
+                className="dstyle-width"
+                role="radio"
+                data-testid={`dstyle-size-${k}`}
+                aria-checked={body.size === size}
+                onClick={() => onBody({ ...body, size })}
+              >
+                {t(`drawingStyle.size.${k}`)}
+              </button>
+            ))}
+          </div>
+        </div>
+        <button className="text-button" data-testid="dstyle-edit-text" onClick={onEditText}>
+          {t("drawingStyle.editText")}
+        </button>
+      </>
+    );
+  }
   if (body.kind === "trend") {
     return (
       <>
         <Toggle id="dstyle-extend-left" label={t("drawingStyle.extendLeft")} checked={body.extendLeft} onChange={(on) => onBody({ ...body, extendLeft: on })} />
         <Toggle id="dstyle-extend-right" label={t("drawingStyle.extendRight")} checked={body.extendRight} onChange={(on) => onBody({ ...body, extendRight: on })} />
+      </>
+    );
+  }
+  if (body.kind === "channel") {
+    return (
+      <>
+        <Toggle id="dstyle-extend-left" label={t("drawingStyle.extendLeft")} checked={body.extendLeft} onChange={(on) => onBody({ ...body, extendLeft: on })} />
+        <Toggle id="dstyle-extend-right" label={t("drawingStyle.extendRight")} checked={body.extendRight} onChange={(on) => onBody({ ...body, extendRight: on })} />
+        <Toggle id="dstyle-mid" label={t("drawingStyle.mid")} checked={body.mid} onChange={(on) => onBody({ ...body, mid: on })} />
       </>
     );
   }
@@ -86,6 +133,74 @@ function BodyOptions({ body, onBody }: { body: DrawingBody; onBody(b: DrawingBod
   return null;
 }
 
+type Sloped = Extract<DrawingBody, { kind: "trend" | "channel" }>;
+
+/** The body in a mode: `log` is written only when it is set, as the engine writes it. */
+function withLog(body: Sloped, log: boolean): Sloped {
+  const { log: _, ...rest } = body;
+  return log ? { ...rest, log } : rest;
+}
+
+/**
+ * Where a sloped line is straight: on the linear or on the log price scale (ADR 0015). Under it the
+ * level an active alert watches now, and a one-time hint for a line that bends on this scale
+ * (a linear line on the log scale, a log line on the linear one).
+ */
+function LineMode(p: { body: Sloped; onBody(b: DrawingBody): void; levelNow: string | null; logScale: boolean; hint: boolean; onHint(): void }) {
+  const { body } = p;
+  const anchors = body.kind === "channel" ? [body.a, body.b, body.c] : [body.a, body.b];
+  // A log line needs prices above zero.
+  const canLog = anchors.every((a) => a.p > 0);
+  const flat = body.a.p === body.b.p;
+  return (
+    <>
+      <div className="ind-field">
+        <span id="dstyle-straight">{t("drawingStyle.straightOn")}</span>
+        <div className="dstyle-widths" role="radiogroup" aria-labelledby="dstyle-straight" data-testid="drawing-style-straight">
+          {(["linear", "log"] as const).map((m) => (
+            <button
+              key={m}
+              className="dstyle-width dstyle-mode"
+              role="radio"
+              data-testid={`dstyle-straight-${m}`}
+              aria-checked={!!body.log === (m === "log")}
+              disabled={m === "log" && !canLog}
+              onClick={() => p.onBody(withLog(body, m === "log"))}
+            >
+              {t(`drawingStyle.straight.${m}`)}
+            </button>
+          ))}
+        </div>
+      </div>
+      {p.levelNow !== null && (
+        <div className="dstyle-note" data-testid="dstyle-level-now">
+          {t("drawingStyle.levelNow", { price: p.levelNow })}
+        </div>
+      )}
+      {p.hint && !!body.log !== p.logScale && !flat && (!p.logScale || canLog) && (
+        <div className="dstyle-note dstyle-log-hint" data-testid="dstyle-log-hint">
+          <span>{t(p.logScale ? "drawingStyle.logHint" : "drawingStyle.linearHint")}</span>
+          <div className="dstyle-log-hint-actions">
+            <button
+              className="text-button"
+              data-testid="dstyle-log-hint-apply"
+              onClick={() => {
+                p.onBody(withLog(body, p.logScale));
+                p.onHint();
+              }}
+            >
+              {t(p.logScale ? "drawingStyle.logHintApply" : "drawingStyle.linearHintApply")}
+            </button>
+            <button className="text-button" data-testid="dstyle-log-hint-dismiss" onClick={p.onHint}>
+              {t("drawingStyle.logHintDismiss")}
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 const DIRECTIONS: readonly AlertDirection[] = ["cross", "above", "below"];
 
 /** Direction, and set or remove: a changed direction of a set alert arms it again with it. */
@@ -112,7 +227,7 @@ function AlertSection({ alert }: { alert: LineAlert }) {
         >
           {DIRECTIONS.map((d) => (
             <option key={d} value={d}>
-              {t(`alerts.dir.${d}`)}
+              {t(alert.edges ? `drawingStyle.edge.${d}` : `alerts.dir.${d}`)}
             </option>
           ))}
         </select>
@@ -137,20 +252,22 @@ function AlertSection({ alert }: { alert: LineAlert }) {
  * options of its kind, its alert (lines only), lock and delete. Every style change applies at once and is one undo step.
  * Esc closes, Tab stays inside.
  */
-export function DrawingStyle({ edit, alert, palette, hostWidth, hostHeight, onChange, onDelete, onClose }: DrawingStyleProps) {
+export function DrawingStyle({ edit, alert, palette, hostWidth, hostHeight, onChange, onDelete, onClose, onEditText, logScale, logHint, onLogHint }: DrawingStyleProps) {
   const ref = useRef<HTMLDivElement>(null);
   const d = edit.drawing;
-  const tool = toolFor(d.body.kind);
-  const name = tool ? t(tool.labelKey) : d.body.kind;
+  const key = drawingLabelKey(d.body);
+  const name = key ? t(key) : d.body.kind;
+  const controls = toolFor(d.body.kind)?.style;
   const [top, setTop] = useState(edit.y + GAP);
   const left = Math.min(Math.max(8, edit.x - 24), Math.max(8, hostWidth - WIDTH - 8));
 
-  // Below the point when it fits, else above it, never off the chart.
+  // Below the point when it fits, else above it, never off the chart. After every render: a
+  // row that appears (a hint, the level now) makes it taller.
   useLayoutEffect(() => {
     const h = ref.current?.offsetHeight ?? 0;
     const below = edit.y + GAP;
     setTop(below + h <= hostHeight - 8 ? below : Math.max(8, edit.y - GAP - h));
-  }, [edit.y, hostHeight, d.body.kind]);
+  });
 
   // On the next frame: the press that opened it would otherwise move focus back to the page.
   useEffect(() => {
@@ -222,27 +339,41 @@ export function DrawingStyle({ edit, alert, palette, hostWidth, hostHeight, onCh
           ))}
         </div>
       </div>
-      <div className="ind-field">
-        <span id="dstyle-width">{t("drawingStyle.width")}</span>
-        <div className="dstyle-widths" role="radiogroup" aria-labelledby="dstyle-width">
-          {WIDTHS.map((w) => (
-            <button
-              key={w}
-              className="dstyle-width"
-              role="radio"
-              data-testid={`drawing-width-${w}`}
-              aria-checked={w === d.style.width}
-              aria-label={t("drawingStyle.widthN", { n: w })}
-              title={t("drawingStyle.widthN", { n: w })}
-              onClick={() => style({ width: w })}
-            >
-              <span style={{ height: w }} />
-            </button>
-          ))}
+      {controls?.width !== false && (
+        <div className="ind-field">
+          <span id="dstyle-width">{t("drawingStyle.width")}</span>
+          <div className="dstyle-widths" role="radiogroup" aria-labelledby="dstyle-width">
+            {WIDTHS.map((w) => (
+              <button
+                key={w}
+                className="dstyle-width"
+                role="radio"
+                data-testid={`drawing-width-${w}`}
+                aria-checked={w === d.style.width}
+                aria-label={t("drawingStyle.widthN", { n: w })}
+                title={t("drawingStyle.widthN", { n: w })}
+                onClick={() => style({ width: w })}
+              >
+                <span style={{ height: w }} />
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
-      <Toggle id="dstyle-dash" label={t("drawingStyle.dash")} checked={d.style.dash} onChange={(on) => style({ dash: on })} />
-      <BodyOptions body={d.body} onBody={(body) => onChange({ body })} />
+      )}
+      {controls?.dash !== false && (
+        <Toggle id="dstyle-dash" label={t("drawingStyle.dash")} checked={d.style.dash} onChange={(on) => style({ dash: on })} />
+      )}
+      <BodyOptions body={d.body} onBody={(body) => onChange({ body })} onEditText={onEditText} />
+      {(d.body.kind === "trend" || d.body.kind === "channel") && (
+        <LineMode
+          body={d.body}
+          onBody={(body) => onChange({ body })}
+          levelNow={alert?.current?.active ? alert.levelNow : null}
+          logScale={logScale}
+          hint={logHint}
+          onHint={onLogHint}
+        />
+      )}
       {alert && <AlertSection alert={alert} />}
       <Toggle id="dstyle-lock" label={t("drawingStyle.lock")} checked={d.locked} onChange={(on) => onChange({ locked: on })} />
       <div className="note-editor-footer dstyle-footer">

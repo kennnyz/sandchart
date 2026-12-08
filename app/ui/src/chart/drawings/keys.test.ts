@@ -14,6 +14,7 @@ import {
   type TypedKey,
 } from "./keys";
 import { TOOLS } from "./registry";
+import { CHART_TYPES } from "../types/registry";
 
 const key = (code: string, mods: Partial<KeyLike> = {}): KeyLike => ({
   code,
@@ -46,6 +47,10 @@ describe("drawingKeyAction", () => {
     // No tool takes the ruler's or the magnet's key.
     expect(TOOLS.map((t) => t.code)).not.toContain(RULER_CODE);
     expect(TOOLS.map((t) => t.code)).not.toContain(MAGNET_CODE);
+    // Nor the chart's Alt keys: V (volume), C (copy image) and the digits (chart types).
+    for (const code of ["KeyV", "KeyC", ...CHART_TYPES.map((ct) => ct.code)]) {
+      expect(TOOLS.map((t) => t.code)).not.toContain(code);
+    }
   });
 
   it("leaves Alt+A to the price alert", () => {

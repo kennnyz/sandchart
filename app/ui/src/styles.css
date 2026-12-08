@@ -167,6 +167,30 @@ select:focus-visible {
   background: var(--fg-8);
   color: var(--fg);
 }
+/* A group of the rail: its button, and a corner that opens the list of its tools. */
+.tool-slot {
+  position: relative;
+}
+.tool-more {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 10px;
+  height: 10px;
+  border-radius: 0 0 6px 0;
+}
+.tool-more::after {
+  content: "";
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  border-left: 4px solid transparent;
+  border-bottom: 4px solid var(--muted);
+}
+.tool-more:hover::after,
+.tool-more[aria-expanded="true"]::after {
+  border-bottom-color: var(--fg);
+}
 .tools-sep {
   width: 20px;
   height: 1px;
@@ -1234,6 +1258,19 @@ button:disabled {
   border-radius: 6px;
   text-align: left;
 }
+.settings-volume {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.settings-volume input {
+  width: 110px;
+}
+.settings-volume .mono {
+  min-width: 3ch;
+  text-align: right;
+  color: var(--muted);
+}
 button.settings-row:hover {
   background: var(--fg-5);
 }
@@ -1396,10 +1433,13 @@ button.settings-row:hover {
   column-gap: 16px;
   padding: 4px 8px 12px;
 }
-.shortcuts-section {
-  break-inside: avoid;
+/* A long section (the tools) may go on in the next column, between rows, with its title
+   kept above its first rows: the list stays as short as two even columns. */
+.shortcuts-section .ind-section {
+  break-after: avoid;
 }
 .shortcuts-row {
+  break-inside: avoid;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1637,6 +1677,28 @@ button.settings-row:hover {
 }
 .dstyle-width[aria-checked="true"] span {
   background: var(--fg);
+}
+.dstyle-mode {
+  width: auto;
+  padding: 0 8px;
+}
+.dstyle-mode:disabled {
+  opacity: 0.4;
+}
+.dstyle-note {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 0 0 6px;
+}
+.dstyle-log-hint {
+  border-left: 2px solid var(--line);
+  padding-left: 8px;
+}
+.dstyle-log-hint-actions {
+  display: flex;
+  gap: 12px;
+  margin-top: 4px;
 }
 .dstyle-levels {
   margin: 4px 0;
@@ -2337,8 +2399,8 @@ button.settings-row:hover {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 44px;
-  padding: 0 6px 0 14px;
+  min-height: 44px;
+  padding: 6px 6px 6px 14px;
   font-size: 12px;
   cursor: pointer;
 }
@@ -2378,12 +2440,14 @@ button.settings-row:hover {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* Its own line: "Parallel channel · Lower edge" does not fit beside the pair and the level. */
 .al-dir {
   color: var(--muted);
   font-size: 11px;
 }
 .al-level {
   margin-left: auto;
+  flex-shrink: 0;
 }
 .al-state {
   font-size: 11px;
@@ -2425,10 +2489,18 @@ button.settings-row:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* When the label, the direction and the button do not fit one line (Russian), the
+   controls move under the label, on the right. */
+.ind-field.dstyle-alert {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
 .dstyle-alert-controls {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 4px;
+  margin-left: auto;
 }
 .ind-field.dstyle-alert select {
   width: auto;

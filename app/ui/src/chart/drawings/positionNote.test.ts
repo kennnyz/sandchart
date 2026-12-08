@@ -179,6 +179,15 @@ describe("note", () => {
     expect(future.y).toBeLessThan(20);
   });
 
+  it("sits above the bar as drawn, a Heikin Ashi bar's high rather than the real one", () => {
+    // The drawn bar 50 reaches 1250 ticks (y 875), the real one 250.
+    const drawn = { ...ohlc, high: ohlc.high.map((h) => h + 1000) };
+    const ha = new Coords(times, 100, { barWidth: 10, rightIndex: 99 }, scale, 1000, 1000, H, 2, ohlc, drawn);
+    const g = tool.layout(note(50 * H), ha) as { y: number };
+    expect(g.y).toBeLessThan(875);
+    expect(g.y).toBeGreaterThan(855);
+  });
+
   it("is hit on its marker and opens the editor there", () => {
     const g = tool.layout(note(50 * H), c) as { x: number; y: number };
     expect(tool.hitTest(g, g.x + 5, g.y, 6)).toBe(true);

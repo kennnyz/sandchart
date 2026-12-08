@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { TextEdit } from "../chart/drawings/layer";
-import { clampNoteText, NOTE_MAX_BYTES, noteBytes } from "../chart/drawings/tools/note";
 import { t } from "../i18n";
 import { shortcutLabel } from "../labels";
 
@@ -19,7 +18,7 @@ const GAP = 12;
 
 /**
  * The text of a note in a small dialog next to its marker: ⌘Enter (Ctrl+Enter) saves,
- * Esc cancels, Tab stays inside. The text is kept within the engine's byte limit.
+ * Esc cancels, Tab stays inside. The text is kept within the engine's limits (a note's or a label's).
  */
 export function NoteEditor({ edit, hostWidth, hostHeight, onSave, onCancel, onDelete }: NoteEditorProps) {
   const ref = useRef<HTMLDivElement>(null);
@@ -77,7 +76,7 @@ export function NoteEditor({ edit, hostWidth, hostHeight, onSave, onCancel, onDe
     }
   };
 
-  const bytes = noteBytes(text);
+  const n = edit.count(text);
   return (
     <div
       ref={ref}
@@ -85,21 +84,21 @@ export function NoteEditor({ edit, hostWidth, hostHeight, onSave, onCancel, onDe
       data-testid="note-editor"
       role="dialog"
       aria-modal="true"
-      aria-label={t("note.title")}
+      aria-label={t(edit.titleKey)}
       style={{ top, left, width: WIDTH }}
       onKeyDown={onKeyDown}
     >
       <textarea
         ref={area}
         aria-label={t("note.text")}
-        placeholder={t("note.placeholder")}
+        placeholder={t(edit.placeholderKey)}
         value={text}
         rows={4}
-        onChange={(e) => setText(clampNoteText(e.target.value))}
+        onChange={(e) => setText(edit.limit(e.target.value))}
       />
       <div className="note-editor-footer">
-        <span className="note-editor-bytes mono" aria-live="polite" data-full={bytes >= NOTE_MAX_BYTES}>
-          {t("note.bytes", { n: bytes, max: NOTE_MAX_BYTES })}
+        <span className="note-editor-bytes mono" aria-live="polite" data-full={n >= edit.max}>
+          {t(edit.counterKey, { n, max: edit.max })}
         </span>
         {!edit.isNew && (
           <button className="text-button" data-testid="note-delete" onClick={onDelete}>

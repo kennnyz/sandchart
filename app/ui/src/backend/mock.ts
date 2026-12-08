@@ -32,7 +32,8 @@ import {
   type TimeframeCode,
   type UpdateInfo,
 } from "./types";
-import { type MockUpdate, mockFires, mockLevelOf, mockValidateAlert } from "./mockAlerts";
+import { channelParallel } from "../alertLevel";
+import { type MockUpdate, mockValidateAlert, mockWatchFires, mockWatchOf } from "./mockAlerts";
 import { type MockModulesOptions, createMockModules, moduleOffProblem } from "./mockModules";
 import { type MockSettingsOptions, createMockSettings } from "./mockSettings";
 import {
@@ -490,12 +491,28 @@ export function mockValidateDrawing(d: DrawingInput): string | null {
   const z = checkInt("z", d.z);
   if (z) return z;
   const b = d.body;
+  const logBad = (anchors: { p: number }[]) => anchors.some((x) => x.p <= 0) ? "a log line needs prices above zero" : null;
   switch (b.kind) {
     case "trend":
+      return checkPair(b.a, b.b) ?? (b.log ? logBad([b.a, b.b]) : null);
     case "rect":
+    case "arrow":
       return checkPair(b.a, b.b);
     case "hline":
       return checkInt("price", b.p);
+    case "hray":
+      return checkInt("point a time", b.a.t) ?? checkInt("point a price", b.a.p);
+    case "vline":
+      return checkInt("line time", b.t);
+    case "channel": {
+      const bad =
+        checkPair(b.a, b.b) ?? checkInt("point c time", b.c.t) ?? checkInt("point c price", b.c.p) ?? (b.log ? logBad([b.a, b.b, b.c]) : null);
+      if (bad) return bad;
+      if (b.a.t === b.b.t) return "the base line of a channel needs two different times";
+      const par = channelParallel(b.a, b.b, b.c, b.log);
+      if (par === null) return "the third point of a channel is too far from its base line";
+      return par[0].p === b.a.p && par[1].p === b.b.p ? "the third point of a channel must be off its base line" : null;
+    }
     case "fib": {
       const bad = checkPair(b.a, b.b);
       if (bad) return bad;
@@ -518,6 +535,19 @@ export function mockValidateDrawing(d: DrawingInput): string | null {
         if (bad) return bad;
       }
       return null;
+    case "text": {
+      const chars = [...b.text].length;
+      // Rust's `str::lines` does not count a last empty line after a final line break.
+      const lines = b.text.split("\n").length - (b.text.endsWith("\n") ? 1 : 0);
+      return (
+        checkInt("point a time", b.a.t) ??
+        checkInt("point a price", b.a.p) ??
+        (chars < 1 || chars > 500 ? `a text needs 1 to 500 characters, not ${chars}` : null) ??
+        (!Number.isInteger(b.size) || b.size < 0 || b.size > 2 ? `text size ${b.size} is not in 0..=2` : null) ??
+        (/[^\P{Cc}\n]/u.test(b.text) ? "a text may hold line breaks but no other control characters" : null) ??
+        (lines > 8 ? "a text has at most 8 lines" : null)
+      );
+    }
     case "note": {
       const bytes = new TextEncoder().encode(b.text).length;
       return (
@@ -554,17 +584,20 @@ function mockAtScale<D extends DrawingInput>(d: D, to: number): D | string {
     return r ?? 0;
   };
   const at = (a: { t: number; p: number }) => ({ t: a.t, p: px(a.p) });
-  const b = d.body;
-  const body: DrawingBody =
-    b.kind === "trend" || b.kind === "rect" || b.kind === "fib"
-      ? { ...b, a: at(b.a), b: at(b.b) }
-      : b.kind === "hline"
-        ? { ...b, p: px(b.p) }
-        : b.kind === "position"
-          ? { ...b, entry: at(b.entry), stop: px(b.stop), take: px(b.take) }
-          : b.kind === "brush"
-            ? { ...b, points: b.points.map(at) }
-            : b;
+  // Every price of a body: anchors, lists of anchors, and the price fields of a level or a position.
+  const isAnchor = (v: unknown): v is { t: number; p: number } => typeof v === "object" && v !== null && "t" in v && "p" in v;
+  const body = Object.fromEntries(
+    Object.entries(d.body).map(([k, v]) => [
+      k,
+      isAnchor(v)
+        ? at(v)
+        : Array.isArray(v) && v.length > 0 && v.every(isAnchor)
+          ? v.map(at)
+          : (k === "p" || k === "stop" || k === "take") && typeof v === "number"
+            ? px(v)
+            : v,
+    ]),
+  ) as DrawingBody;
   if (!fits) return `at price scale ${to}: its prices do not fit the new tick size`;
   const r = { ...d, priceScale: to, body };
   const bad = mockValidateDrawing(r);
@@ -841,7 +874,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     const byId = new Map(out.map((d) => [d.id, d]));
     const gone = [...alerts.values()].filter((a) => {
       const d = a.kind.kind === "drawing" ? byId.get(a.kind.drawingId) : undefined;
-      return d !== undefined && (!mockLevelOf(d.body) || pairKey(a.instrument) !== pairKey(d.instrument));
+      return d !== undefined && (!mockWatchOf(d.body) || pairKey(a.instrument) !== pairKey(d.instrument));
     });
     for (const a of gone) alerts.delete(a.id);
     if (gone.length > 0) keepAlerts();
@@ -897,7 +930,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
       const d = drawings.get(a.kind.drawingId);
       if (!d) throw problem(`drawing ${a.kind.drawingId} does not exist`);
       if (pairKey(d.instrument) !== pairKey(a.instrument)) throw problem(`drawing ${a.kind.drawingId} is on another pair`);
-      if (!mockLevelOf(d.body)) throw problem("an alert can follow only a horizontal or a trend line");
+      if (!mockWatchOf(d.body)) throw problem("an alert can follow only a line: hline, hray, trend or channel");
     }
     const others = [...alerts.values()].filter((o) => o.id !== a.id);
     if (others.length >= MAX_ALERTS) throw problem(`at most ${MAX_ALERTS} alerts can be kept; delete some fired ones first`);
@@ -929,8 +962,8 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     for (const a of armed) {
       if (prev.t < (armedAt.get(a.id) ?? 0)) continue;
       const body = a.kind.kind === "price" ? null : drawings.get(a.kind.drawingId)?.body;
-      const level = a.kind.kind === "price" ? { kind: "flat" as const, p: a.kind.price } : body ? mockLevelOf(body) : null;
-      const price = level ? mockFires(a.direction, level, prev, cur, true) : null;
+      const watch = a.kind.kind === "price" ? { one: { kind: "flat" as const, p: a.kind.price } } : body ? mockWatchOf(body) : null;
+      const price = watch ? mockWatchFires(a.direction, watch, prev, cur, true) : null;
       if (price === null) continue;
       const f: Alert = { ...a, active: false, triggeredAt: cur.t, triggeredPrice: price };
       alerts.set(a.id, f);

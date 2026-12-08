@@ -4,9 +4,9 @@
 use sandchart_core::Candle;
 use sandchart_core::InstrumentId;
 use sandchart_core::alert::{
-    Alert, AlertKind, Direction, Level, Update, fires, touches, validate, zone_touch,
+    Alert, AlertKind, Direction, Level, Update, Watch, fires, touches, validate, zone_touch,
 };
-use sandchart_core::drawing::Anchor;
+use sandchart_core::drawing::{Anchor, DrawingBody};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -67,6 +67,35 @@ struct ZoneTouchCase {
 }
 
 #[derive(Deserialize)]
+struct WatchCase {
+    name: String,
+    body: DrawingBody,
+    watch: Option<Watch>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WatchFireCase {
+    name: String,
+    body: DrawingBody,
+    direction: Direction,
+    same_stream: bool,
+    prev: Update,
+    cur: Update,
+    fired: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WatchTouchCase {
+    name: String,
+    body: DrawingBody,
+    bar: Bar,
+    prev_close: Option<i64>,
+    touch: Option<i64>,
+}
+
+#[derive(Deserialize)]
 struct Input {
     id: String,
     kind: AlertKind,
@@ -89,6 +118,22 @@ struct Fixture {
     valid: Vec<ValidationCase>,
     touches: Vec<TouchCase>,
     zone_touches: Vec<ZoneTouchCase>,
+    watches: Vec<WatchCase>,
+    watch_fires: Vec<WatchFireCase>,
+    watch_touches: Vec<WatchTouchCase>,
+    log_levels: Vec<LevelCase>,
+    log_watches: Vec<WatchCase>,
+}
+
+fn candle(b: Bar) -> Candle {
+    Candle {
+        open_time: b.open_time,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+        volume: 0,
+    }
 }
 
 fn fixture() -> Fixture {
@@ -188,5 +233,90 @@ fn validation_matches_the_fixture() {
     for c in f.valid {
         assert_eq!(c.error, None, "{}", c.name);
         assert_eq!(validate(&alert(c.alert)), Ok(()), "{}", c.name);
+    }
+}
+
+#[test]
+fn watches_match_the_fixture() {
+    let f = fixture();
+    assert!(f.watches.len() >= 8);
+    for c in f.watches {
+        assert_eq!(Watch::of_drawing(&c.body), c.watch, "{}", c.name);
+    }
+    assert!(f.watch_fires.len() >= 7);
+    for c in f.watch_fires {
+        let w = Watch::of_drawing(&c.body).unwrap();
+        let got = w.fires(c.direction, &c.prev, &c.cur, c.same_stream);
+        assert_eq!(got, c.fired, "{}", c.name);
+    }
+    assert!(f.watch_touches.len() >= 5);
+    for c in f.watch_touches {
+        let w = Watch::of_drawing(&c.body).unwrap();
+        assert_eq!(w.touch(&candle(c.bar), c.prev_close), c.touch, "{}", c.name);
+    }
+}
+
+#[test]
+fn log_lines_match_the_fixture() {
+    let f = fixture();
+    assert!(f.log_levels.len() >= 15);
+    for c in f.log_levels {
+        assert_eq!(c.level.at(c.t), c.value, "{}", c.name);
+    }
+    assert!(f.log_watches.len() >= 3);
+    for c in f.log_watches {
+        assert_eq!(Watch::of_drawing(&c.body), c.watch, "{}", c.name);
+    }
+}
+
+/// The design's example: anchors 20 000 and 100 000. Halfway the log line is at 44 721, the
+/// linear one at 60 000. An `above` alert on the log line fires when the price passes the
+/// line as drawn on the log scale.
+#[test]
+fn an_alert_on_a_log_line_fires_at_the_drawn_line() {
+    let line = |log| Level::Line {
+        a: Anchor { t: 0, p: 20_000 },
+        b: Anchor {
+            t: 1_000,
+            p: 100_000,
+        },
+        extend_left: false,
+        extend_right: false,
+        log,
+    };
+    let update = |t, close| Update {
+        t,
+        open_time: 500,
+        high: close,
+        low: 44_000,
+        close,
+    };
+    let (prev, cur) = (update(499, 44_600), update(500, 44_730));
+    assert_eq!(
+        fires(Direction::Above, &line(true), &prev, &cur, true),
+        Some(44_730)
+    );
+    assert_eq!(
+        fires(Direction::Above, &line(false), &prev, &cur, true),
+        None
+    );
+    // Below: from over the log level at 499 (44 649) to under it at 500 (44 721). The linear
+    // line is near 60 000 there, so the price was never over it.
+    let (high, low) = (update(499, 44_800), update(500, 44_700));
+    assert_eq!(
+        fires(Direction::Below, &line(true), &high, &low, true),
+        Some(44_700)
+    );
+    assert_eq!(
+        fires(Direction::Below, &line(false), &high, &low, true),
+        None
+    );
+    // Cross fires both ways on the log line, at the same prices.
+    for (from, to, at) in [(&prev, &cur, 44_730), (&high, &low, 44_700)] {
+        assert_eq!(
+            fires(Direction::Cross, &line(true), from, to, true),
+            Some(at)
+        );
+        assert_eq!(fires(Direction::Cross, &line(false), from, to, true), None);
     }
 }

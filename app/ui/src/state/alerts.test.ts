@@ -11,8 +11,8 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 function setup() {
   const backend = createMockBackend({ candles: 1 });
   let n = 0;
-  const changes = { count: 0 };
-  const c = new AlertController(backend, () => changes.count++, () => `a${++n}`);
+  const changes = { count: 0, fired: 0 };
+  const c = new AlertController(backend, () => changes.count++, () => `a${++n}`, () => changes.fired++);
   const stop = c.start();
   return { backend, c, stop, changes };
 }
@@ -21,7 +21,7 @@ describe("AlertController", () => {
   afterEach(() => vi.useRealTimers());
 
   it("creates a price alert, shows the toast when it fires and keeps it highlighted until seen", async () => {
-    const { backend, c, stop } = setup();
+    const { backend, c, stop, changes } = setup();
     await flush();
     await c.createPrice(id, 2, 10_000);
     expect(c.list).toMatchObject([{ id: "a1", active: true, direction: "cross", kind: { kind: "price", price: 10_000 } }]);
@@ -29,6 +29,7 @@ describe("AlertController", () => {
     backend.emitLive(candle(0, 9_900, 9_950, 9_950));
     backend.emitLive(candle(0, 9_900, 10_020, 10_010));
     expect(c.toast?.id).toBe("a1");
+    expect(changes.fired).toBe(1);
     expect(c.unseen.has("a1")).toBe(true);
     await flush();
     expect(c.list[0]).toMatchObject({ active: false, triggeredPrice: 10_010 });

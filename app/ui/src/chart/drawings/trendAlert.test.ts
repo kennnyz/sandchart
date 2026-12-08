@@ -1,12 +1,10 @@
-// Known defect: a trend line is drawn straight in pixels between its anchors, while its alert
-// follows the line in price over time (`levelAt`, the rule of `Level::at` in Rust). The two
-// agree only on a linear price scale, with bars of one length and without a gap between
-// them. These tests assert today's drawn prices; a fix that draws what the alert watches
-// makes every `drawn` equal to `levelAt` and must change them.
+// A sloped line is drawn where its alert watches (ADR 0015): straight when the line's mode
+// matches the price scale, with bars of one length and no gap between them, and elsewhere
+// along its level. These tests read the line as painted and compare it with `levelAt`.
 
 import { describe, expect, it } from "vitest";
 import type { DrawingBody } from "../../backend/types";
-import { levelAt, levelOf } from "../../alertLevel";
+import { levelAt, watchOf, type Level } from "../../alertLevel";
 import { PriceScale } from "../scale";
 import { Coords, type Step } from "./geometry";
 import { toolFor } from "./registry";
@@ -15,11 +13,23 @@ import type { TrendGeom } from "./tools/trend";
 const tool = toolFor("trend")!;
 const W = 1000;
 
-/** The price the drawn line passes at time `t`, and the level its alert has there. */
-function at(body: DrawingBody, c: Coords, t: number): { drawn: number; alert: number | null } {
+/** The painted line's y at `x`: on the straight segment, or on the polyline between its points. */
+function paintedY(g: TrendGeom, x: number): number {
+  if (g.seg) return g.ay + ((g.by - g.ay) * (x - g.ax)) / (g.bx - g.ax);
+  for (const r of g.runs ?? []) {
+    for (let i = 2; i < r.length; i += 2) {
+      const [x0, y0, x1, y1] = [r[i - 2]!, r[i - 1]!, r[i]!, r[i + 1]!];
+      if (x >= x0 && x <= x1) return x1 === x0 ? y0 : y0 + ((y1 - y0) * (x - x0)) / (x1 - x0);
+    }
+  }
+  throw new Error(`nothing painted at x = ${x}`);
+}
+
+/** Where the line is painted at time `t`, where its alert's level is, and whether it is straight. */
+function at(body: DrawingBody, c: Coords, t: number): { painted: number; alert: number; level: number | null; straight: boolean } {
   const g = tool.layout(body, c) as TrendGeom;
-  const y = g.ay + ((g.by - g.ay) * (c.x(t) - g.ax)) / (g.bx - g.ax);
-  return { drawn: c.p(y), alert: levelAt(levelOf(body)!, t) };
+  const level = levelAt((watchOf(body) as { one: Level }).one, t);
+  return { painted: paintedY(g, c.x(t)), alert: c.y(level ?? NaN), level, straight: g.seg !== null };
 }
 
 function coords(times: number[], step: Step, scale: PriceScale): Coords {
@@ -27,45 +37,75 @@ function coords(times: number[], step: Step, scale: PriceScale): Coords {
   return new Coords(time, time.length, { barWidth: 10, rightIndex: time.length - 1 }, scale, W, 1000, step);
 }
 
-const trend = (at0: number, p0: number, at1: number, p1: number): DrawingBody => ({
+const trend = (at0: number, p0: number, at1: number, p1: number, log = false): DrawingBody => ({
   kind: "trend",
   a: { t: at0, p: p0 },
   b: { t: at1, p: p1 },
   extendLeft: false,
   extendRight: false,
+  ...(log ? { log } : {}),
 });
 
-describe("known defect: a trend line and its alert", () => {
-  it("part on a log scale: the line passes the geometric mean, the alert waits at the arithmetic one", () => {
-    const H = 3_600_000;
-    const times = Array.from({ length: 81 }, (_, i) => i * H);
-    const c = coords(times, H, new PriceScale(10_000, 200_000, 1000, "log"));
-    const got = at(trend(0, 20_000, 80 * H, 100_000), c, 40 * H);
-    expect(got.alert).toBe(60_000);
-    // sqrt(20 000 * 100 000) = 44 721.36
-    expect(got.drawn).toBe(44_721);
+const H = 3_600_000;
+const hours = Array.from({ length: 81 }, (_, i) => i * H);
+const logScale = new PriceScale(10_000, 200_000, 1000, "log");
+const linearScale = new PriceScale(0, 200_000, 1000, "linear");
+
+describe("a sloped line is painted where its alert watches", () => {
+  // Anchors 20 000 and 100 000: halfway a linear line is at 60 000, a log line at sqrt(20 000 * 100 000) = 44 721.
+  it.each([
+    ["a linear line on a linear scale is straight", false, linearScale, 60_000, true],
+    ["a linear line on a log scale is an arc", false, logScale, 60_000, false],
+    ["a log line on a log scale is straight", true, logScale, 44_721, true],
+    ["a log line on a linear scale is a curve", true, linearScale, 44_721, false],
+  ] as const)("%s", (_, log, scale, level, straight) => {
+    const got = at(trend(0, 20_000, 80 * H, 100_000, log), coords(hours, H, scale), 40 * H);
+    expect(got.level).toBe(level);
+    expect(got.straight).toBe(straight);
+    expect(Math.abs(got.painted - got.alert)).toBeLessThan(0.5);
   });
 
-  it("part across a gap in the bars: the line crosses it in one bar, the alert counts its time", () => {
+  it("bends across a gap in the bars, where the alert counts the gap's time", () => {
     const M5 = 300_000;
     // Ten 5m bars, two hours without bars (24 bars missing), ten more.
     const times = Array.from({ length: 20 }, (_, i) => (i < 10 ? i : i + 24) * M5);
     const c = coords(times, M5, new PriceScale(0, 3000, 1000, "linear"));
-    // From the first bar to the last: 19 bars on screen, 43 bar lengths in time.
     const got = at(trend(0, 1000, 43 * M5, 2000 + 150), c, 34 * M5);
-    // The first bar after the gap is bar 10 of 19 on screen and 34/43 of the way in time.
-    expect(got.drawn).toBe(1000 + Math.round((1150 * 10) / 19)); // 1605
-    expect(got.alert).toBe(1000 + Math.round((1150 * 34) / 43)); // 1909
+    expect(got.level).toBe(1000 + Math.round((1150 * 34) / 43)); // 1909
+    expect(got.straight).toBe(false);
+    expect(Math.abs(got.painted - got.alert)).toBeLessThan(0.5);
   });
 
-  it("part on 1M: the line counts months, the alert counts days", () => {
+  it("bends when a gap lies between an anchor off screen and the bars in view", () => {
+    const M5 = 300_000;
+    const times = Array.from({ length: 20 }, (_, i) => (i < 10 ? i : i + 24) * M5);
+    // Only the ten bars after the gap are in view; anchor a is before the gap, off screen.
+    const time = new Float64Array(times);
+    const c = new Coords(time, time.length, { barWidth: 120, rightIndex: 19 }, new PriceScale(0, 3000, 1000, "linear"), W, 1000, M5);
+    expect(c.x(0)).toBeLessThan(0);
+    const got = at(trend(0, 1000, 43 * M5, 2000 + 150), c, 38 * M5);
+    expect(got.straight).toBe(false);
+    expect(Math.abs(got.painted - got.alert)).toBeLessThan(0.5);
+  });
+
+  it("bends on 1M, where the alert counts days, not months", () => {
     const jan = Date.UTC(2026, 0, 1);
     const feb = Date.UTC(2026, 1, 1);
     const mar = Date.UTC(2026, 2, 1);
     const c = coords([jan, feb, mar], "month", new PriceScale(0, 10_000, 1000, "linear"));
     const got = at(trend(jan, 0, mar, 5900), c, feb);
-    // February is one month of two, and 31 days of 59.
-    expect(got.drawn).toBe(2950);
-    expect(got.alert).toBe(3100);
+    // February is 31 days of 59.
+    expect(got.level).toBe(3100);
+    expect(got.straight).toBe(false);
+    expect(Math.abs(got.painted - got.alert)).toBeLessThan(0.5);
+  });
+
+  it("keeps a curve to at most one point per 2 px and puts the grip on the line", () => {
+    const c = coords(hours, H, logScale);
+    const g = tool.layout(trend(0, 20_000, 80 * H, 100_000), c) as TrendGeom;
+    const points = (g.runs ?? []).reduce((n, r) => n + r.length / 2, 0);
+    expect(points).toBeLessThanOrEqual(W / 2 + 3);
+    const grip = tool.handles(g)[2]!;
+    expect(Math.abs(grip.y - paintedY(g, grip.x))).toBeLessThan(0.5);
   });
 });

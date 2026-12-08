@@ -198,8 +198,15 @@ export interface PositionBody {
   endT: number;
 }
 export type DrawingBody =
-  | { kind: "trend"; a: Anchor; b: Anchor; extendLeft: boolean; extendRight: boolean }
+  /** `log`: straight on the log scale (its level goes by log price); absent means linear. */
+  | { kind: "trend"; a: Anchor; b: Anchor; extendLeft: boolean; extendRight: boolean; log?: boolean }
   | { kind: "hline"; p: number }
+  /** A level from `a` on to the right. */
+  | { kind: "hray"; a: Anchor }
+  /** A line across the plot at time `t`. */
+  | { kind: "vline"; t: number }
+  /** A parallel channel: the base line a-b and a parallel through `c`; `mid` draws the middle line; `log` as a trend line's, its width a price ratio. */
+  | { kind: "channel"; a: Anchor; b: Anchor; c: Anchor; extendLeft: boolean; extendRight: boolean; mid: boolean; log?: boolean }
   | { kind: "rect"; a: Anchor; b: Anchor; extendRight: boolean }
   /** `levels`: 1..=16 ratios of the a-b range, each in -5..=5. */
   | { kind: "fib"; a: Anchor; b: Anchor; levels: number[] }
@@ -207,7 +214,11 @@ export type DrawingBody =
   /** 2..=500 points. */
   | { kind: "brush"; points: Anchor[] }
   /** 1..=2000 bytes of UTF-8 text. */
-  | { kind: "note"; t: number; text: string };
+  | { kind: "note"; t: number; text: string }
+  /** An arrow from `a` to its head at `b`. */
+  | { kind: "arrow"; a: Anchor; b: Anchor }
+  /** A label at `a`: 1..=500 bytes, at most 8 lines, no control characters but line breaks; `size` 0..=2. */
+  | { kind: "text"; a: Anchor; text: string; size: number };
 export type DrawingKind = DrawingBody["kind"];
 /** A drawing to save. `id` is made by the UI: 1 to 64 characters from A-Z, a-z, 0-9, _ and -. */
 export interface DrawingInput {
@@ -487,7 +498,7 @@ export interface FollowStatus {
 export const AGENT_CANDLES_DIFFER = "cannot show the agent's session: its candles differ from this cache";
 
 // Alerts (dto.rs, sandchart_core::alert). Prices are ticks at `priceScale`; times are ms.
-/** A fixed price, or an `hline` / `trend` drawing of the same pair. */
+/** A fixed price, or a line drawing of the same pair (`watchOf` in alertLevel.ts says which). */
 export type AlertKind = { kind: "price"; price: number } | { kind: "drawing"; drawingId: string };
 /** `above`: from below the level to it or above; `below` the mirror; `cross` either. */
 export type AlertDirection = "above" | "below" | "cross";
@@ -686,7 +697,7 @@ export interface Backend {
   getAlerts(): Promise<Alert[]>;
   /**
    * Arms an alert (insert or replace by id): active from now on. Rejects past 100 active alerts,
-   * 30 pairs with active alerts, or a line alert on anything but an hline or trend line of the pair.
+   * 30 pairs with active alerts, or a line alert on anything but an hline, hray, trend or channel of the pair.
    */
   setAlert(a: AlertInput): Promise<Alert>;
   /** Arms a fired alert again. */

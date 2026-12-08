@@ -1,11 +1,12 @@
 import type { Anchor, Drawing, DrawingBody, DrawingStyle, PositionOutcome } from "../../backend/types";
+import { watchOf } from "../../alertLevel";
 import { BELL_TAG, paintBellTag } from "../alerts";
 import { chartDebug } from "../debug";
 import { t } from "../../i18n";
 import { MONO_FAMILY } from "../theme";
 import { pill } from "./label";
 import type { ChartTheme } from "../theme";
-import type { Coords } from "./geometry";
+import { tickLine, type Coords } from "./geometry";
 import { snapToBar } from "./magnet";
 import { toolById, toolFor, type Box, type Look, type Mover, type Point, type ToolDef, type ToolId } from "./registry";
 import { paintRuler } from "./ruler";
@@ -64,6 +65,13 @@ export interface TextEdit {
   isNew: boolean;
   x: number;
   y: number;
+  /** The tool's limits and strings (see `ToolDef.text`). */
+  max: number;
+  count(text: string): number;
+  counterKey: string;
+  limit(text: string): string;
+  titleKey: string;
+  placeholderKey: string;
 }
 
 /** How the text editor was closed: saved with this text, deleted, or cancelled (null). */
@@ -97,26 +105,26 @@ export type MenuAction = "lock" | "unlock" | "hide" | "remove" | "settings" | nu
 
 /**
  * Where a line's bell tag goes, CSS px of the price plot: a horizontal line's at the price
- * axis; a trend line's at its right end, or at the axis when it reaches it. Null off the plot.
+ * axis; a sloped line's (a channel's upper edge) at its right end, or at the axis when it
+ * reaches it. Null off the plot, and for a drawing an alert cannot follow.
  */
 export function bellAt(body: DrawingBody, c: Coords): { x: number; y: number } | null {
+  const w = watchOf(body);
+  if (!w) return null;
+  const level = "one" in w ? w.one : w.edges.upper;
   let x: number;
   let y: number;
-  if (body.kind === "hline") {
+  if (level.kind === "flat") {
     x = c.plotW;
-    y = c.y(body.p);
-  } else if (body.kind === "trend") {
-    const [l, r] = body.a.t <= body.b.t ? [body.a, body.b] : [body.b, body.a];
-    const x0 = c.x(l.t);
-    const y0 = c.y(l.p);
-    x = c.x(r.t);
-    y = c.y(r.p);
-    // Past the plot's right edge (or extended there) it meets the axis.
-    if (x !== x0 && (body.extendRight || x > c.plotW)) {
-      y = y0 + ((y - y0) * (c.plotW - x0)) / (x - x0);
-      x = c.plotW;
-    }
-  } else return null;
+    y = c.y(level.p);
+  } else {
+    const line = tickLine(level, c);
+    // Its later end, or where it meets the axis when it reaches past the plot's right edge.
+    x = Math.min(c.plotW, level.extendRight ? Infinity : Math.max(line.ax, line.bx));
+    const at = line.seg ? line.ay + ((line.by - line.ay) * (x - line.ax)) / (line.bx - line.ax) : line.yAt(x);
+    if (at === null) return null;
+    y = at;
+  }
   return x > 0 && x <= c.plotW && y >= 0 && y <= c.priceH ? { x, y } : null;
 }
 
@@ -148,6 +156,8 @@ export interface LayerHost {
 
 /** Draws a price tag on the axis of the given canvas: price in ticks, background colour. */
 export type TagFn = (price: number, color: string) => void;
+/** Draws a time tag on the time axis of the given canvas at `x` (CSS px of the plot): time in ms, background colour. */
+export type TimeTagFn = (x: number, time: number, color: string) => void;
 
 interface CacheEntry {
   drawing: Drawing;
@@ -188,6 +198,12 @@ interface Edit {
  * placement, selection and edits. Generic over the tool registry: no per-kind code.
  * Pointer coordinates are CSS px of the price plot; the chart calls in only for it.
  */
+/** A log line or channel with a point at zero or below: the engine refuses it. */
+function logBelowZero(b: DrawingBody): boolean {
+  if ((b.kind !== "trend" && b.kind !== "channel") || !b.log) return false;
+  return (b.kind === "channel" ? [b.a, b.b, b.c] : [b.a, b.b]).some((a) => a.p <= 0);
+}
+
 export class DrawingLayer {
   readonly state: DrawingState;
   /** Mapping of the last base frame; null until the first one with bars. */
@@ -372,7 +388,7 @@ export class DrawingLayer {
     if (action === "settings") {
       if (ids.length === 1) {
         s.select(ids[0]!);
-        if (!this.openText(ids[0]!)) this.openStyle(ids[0]!, me.at);
+        if (!this.openStyle(ids[0]!, me.at)) this.openText(ids[0]!);
       }
       return;
     }
@@ -552,7 +568,7 @@ export class DrawingLayer {
 
   /** Stored drawings, on the base layer after the indicators; `c` maps this frame. */
   /** `bells`: the bell tags of lines with an alert (an image of the chart leaves them out by default). */
-  paintBase(ctx: CanvasRenderingContext2D, c: Coords, dpr: number, theme: ChartTheme, tag: TagFn, bells = true): void {
+  paintBase(ctx: CanvasRenderingContext2D, c: Coords, dpr: number, theme: ChartTheme, tag: TagFn, timeTag?: TimeTagFn, bells = true): void {
     this.coords = c;
     let painted = 0;
     if (c.count > 0 && c.plotW > 0 && c.priceH > 0) {
@@ -573,7 +589,9 @@ export class DrawingLayer {
       ctx.restore();
       for (const d of this.state.drawings) {
         const tool = this.visibleTool(d);
-        if (tool?.axisPrices && !isDragged(d.id)) for (const p of tool.axisPrices(d.body)) tag(p, color(theme, d.style));
+        if (!tool || isDragged(d.id)) continue;
+        for (const p of tool.axisPrices?.(d.body) ?? NONE) tag(p, color(theme, d.style));
+        for (const t of tool.axisTimes?.(d.body) ?? NONE) timeTag?.(c.x(t), t, color(theme, d.style));
       }
       if (bells) this.paintBells(ctx, c, dpr, theme, isDragged);
     }
@@ -606,7 +624,7 @@ export class DrawingLayer {
   }
 
   /** Hover halo, handles, and the drawing being dragged or placed, on the overlay. */
-  paintOverlay(ctx: CanvasRenderingContext2D, dpr: number, theme: ChartTheme, tag: TagFn): void {
+  paintOverlay(ctx: CanvasRenderingContext2D, dpr: number, theme: ChartTheme, tag: TagFn, timeTag?: TimeTagFn): void {
     const c = this.coords;
     const debug = chartDebug();
     if (debug) {
@@ -626,6 +644,7 @@ export class DrawingLayer {
     const s = this.state;
     const e = this.edit?.moved ? this.edit : null;
     const tags: [number, string][] = [];
+    const timeTags: [number, string][] = [];
     begin(ctx, c, dpr);
 
     const dragging = (id: string) => e?.ids.has(id) === true;
@@ -647,6 +666,7 @@ export class DrawingLayer {
       paintHandles(ctx, tool.handles(g), color(theme, d.style), theme);
       if (tool.markers) paintHandles(ctx, tool.markers(g), color(theme, d.style), theme);
       for (const p of tool.axisPrices?.(item.body) ?? []) tags.push([p, color(theme, d.style)]);
+      for (const t of tool.axisTimes?.(item.body) ?? []) timeTags.push([t, color(theme, d.style)]);
     }
     if (debug) {
       debug.selectedHandles = [];
@@ -686,6 +706,7 @@ export class DrawingLayer {
       const col = color(theme, DEFAULT_STYLE);
       if (s.points.length > 0 && !stroke) paintHandles(ctx, points.map((a) => ({ x: c.x(a.t), y: c.y(a.p) })), col, theme);
       for (const p of placing.axisPrices?.(body) ?? []) tags.push([p, col]);
+      for (const t of placing.axisTimes?.(body) ?? []) timeTags.push([t, col]);
     }
     const snap = this.snapPreview();
     if (snap) paintSnap(ctx, snap, theme);
@@ -700,6 +721,7 @@ export class DrawingLayer {
     }
     ctx.restore();
     for (const [p, col] of tags) tag(p, col);
+    for (const [t, col] of timeTags) timeTag?.(c.x(t), t, col);
   }
 
   // ---- Pointer input (CSS px inside the price plot) ----
@@ -829,10 +851,12 @@ export class DrawingLayer {
       const m = mover(c, x - e.x0, y - e.y0);
       for (const item of e.items) {
         const tool = toolFor(item.body0.kind)!;
-        item.body =
+        const next =
           e.part === "body"
             ? tool.moveBy(item.body0, m)
             : tool.moveHandle(item.body0, e.part, this.anchorAt(x, y, cmd), shift);
+        // A log line cannot reach zero (on the linear scale it could): it stops where it was.
+        if (!logBelowZero(next)) item.body = next;
       }
       this.host.invalidateOverlay();
       return;
@@ -968,7 +992,8 @@ export class DrawingLayer {
     if (!c || !d || !tool?.text || (!isNew && d.locked)) return false;
     const at = tool.text.at(tool.layout(d.body, c, this.outcomes.get(d.id)));
     this.textEdit = { id, isNew };
-    this.host.text({ id, text: tool.text.get(d.body), isNew, x: at.x, y: at.y });
+    const { max, count, counterKey, limit, titleKey, placeholderKey } = tool.text;
+    this.host.text({ id, text: tool.text.get(d.body), isNew, x: at.x, y: at.y, max, count, counterKey, limit, titleKey, placeholderKey });
     this.host.invalidateOverlay();
     return true;
   }
@@ -981,13 +1006,14 @@ export class DrawingLayer {
 
   /**
    * Opens the style popover of drawing `id` at `at`, or (null) at its last handle, else at
-   * the mouse, else in the middle of the plot; false when it is not shown or has text.
+   * the mouse, else in the middle of the plot; false when it is not shown or holds text
+   * without a style (`ToolDef.text.styled`).
    */
   private openStyle(id: string, at: Point | null): boolean {
     const c = this.coords;
     const d = this.state.byId(id);
     const tool = d && this.visibleTool(d);
-    if (!c || !d || !tool || tool.text) return false;
+    if (!c || !d || !tool || (tool.text && !tool.text.styled)) return false;
     const where = at ?? this.handles(tool, d).at(-1) ?? this.mouse ?? { x: c.plotW / 2, y: c.priceH / 2 };
     this.styleEdit = { id, at: { x: where.x, y: where.y } };
     this.host.style({ drawing: d, x: where.x, y: where.y });
@@ -1023,7 +1049,7 @@ export class DrawingLayer {
       ids: list.map((d) => d.id),
       locked: list.every((d) => d.locked),
       single: list.length === 1,
-      line: list.length === 1 && (list[0]!.body.kind === "hline" || list[0]!.body.kind === "trend") ? list[0]! : null,
+      line: list.length === 1 && watchOf(list[0]!.body) !== null ? list[0]! : null,
       x: me.at.x,
       y: me.at.y,
     });

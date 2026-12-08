@@ -1,4 +1,5 @@
 import { Bell, BellOff, ChevronsDown, ChevronsUp, Copy, EyeOff, ImageDown, Lock, LockOpen, Settings, Settings2, Trash2 } from "lucide-react";
+import { levelAt, watchOf } from "../alertLevel";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react";
 import type { Backend, ConnectionState, Drawing, InstrumentId, MarkNote, TimeframeCode } from "../backend/types";
 import { Chart, type AlertMenuAt, type ChartMenuAt, type PriceMenuAt } from "../chart/chart";
@@ -67,6 +68,9 @@ export interface ChartViewProps {
   modules: ModuleStore;
   /** Opens the settings on the modules. */
   onModuleSettings: () => void;
+  /** The hint on a linear sloped line on the log scale is still to be shown, and its answer. */
+  logLineHint: boolean;
+  onLogLineHint: () => void;
 }
 
 const NO_VALUES = new Map<string, Map<string, number>>();
@@ -305,6 +309,8 @@ export function ChartView({
   alerts,
   modules,
   onModuleSettings,
+  logLineHint,
+  onLogLineHint,
 }: ChartViewProps) {
   const lang = useLanguage();
   const hostRef = useRef<HTMLDivElement>(null);
@@ -638,9 +644,18 @@ export function ChartView({
 
   const styled = styleEdit?.drawing;
   const lineAlert: LineAlert | undefined =
-    styled && (styled.body.kind === "hline" || styled.body.kind === "trend")
+    styled && watchOf(styled.body) !== null
       ? {
           current: alerts.state.forDrawing(styled.id),
+          edges: styled.body.kind === "channel",
+          // Only a level the alert has now: none off the line, none for either edge of a channel.
+          levelNow: (() => {
+            const a = alerts.state.forDrawing(styled.id);
+            const w = watchOf(styled.body);
+            if (!a || !w || ("edges" in w && a.direction === "cross")) return null;
+            const p = levelAt("one" in w ? w.one : a.direction === "above" ? w.edges.upper : w.edges.lower, Date.now());
+            return p === null ? null : formatPrice(p, styled.priceScale);
+          })(),
           // The drawing may still be on its way to the engine; the alert waits for it.
           onSet: (direction) => void alerts.state.setForDrawing(styled, direction, drawings.state.settled()),
           onRemove: () => {
@@ -656,6 +671,10 @@ export function ChartView({
   const restyle = useCallback((patch: DrawingPatch) => drawings.state.restyle(patch), [drawings]);
   const closeStyle = useCallback(() => drawings.state.closeStyle(), [drawings]);
   const deleteStyled = useCallback(() => drawings.state.deleteStyled(), [drawings]);
+  const editStyledText = useCallback(() => {
+    drawings.state.closeStyle();
+    drawings.state.command("edit");
+  }, [drawings]);
   const closeMenu = useCallback(() => drawings.state.menuAction(null), [drawings]);
   /** A line's alert from its menu: a crossing alert at once (the popover changes the direction), or its removal. */
   const lineAlertItems = (line: Drawing | null): MenuItem[] => {
@@ -1091,6 +1110,10 @@ export function ChartView({
             onChange={restyle}
             onDelete={deleteStyled}
             onClose={closeStyle}
+            onEditText={editStyledText}
+            logScale={priceMode === "log"}
+            logHint={logLineHint}
+            onLogHint={onLogLineHint}
           />
         )}
         {menuEdit && (

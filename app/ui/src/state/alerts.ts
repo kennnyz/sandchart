@@ -32,6 +32,8 @@ export class AlertController {
     private readonly backend: AlertBackend,
     private readonly onChange: () => void,
     private readonly newId: () => string = () => crypto.randomUUID(),
+    /** Called when an alert fires, with its toast (the sound). */
+    private readonly onFired: () => void = () => {},
   ) {}
 
   /** Loads the list and listens to the engine; the returned function stops listening. */
@@ -150,6 +152,7 @@ export class AlertController {
   }
 
   private fired(a: Alert): void {
+    this.onFired();
     this.unseen.add(a.id);
     this.toast = a;
     if (this.toastTimer) clearTimeout(this.toastTimer);
@@ -180,13 +183,18 @@ export interface AlertStore {
   version(): number;
 }
 
-export function alertStore(backend: AlertBackend): AlertStore {
+export function alertStore(backend: AlertBackend, onFired?: () => void): AlertStore {
   const listeners = new Set<() => void>();
   let version = 0;
-  const state = new AlertController(backend, () => {
-    version++;
-    for (const l of listeners) l();
-  });
+  const state = new AlertController(
+    backend,
+    () => {
+      version++;
+      for (const l of listeners) l();
+    },
+    undefined,
+    onFired,
+  );
   return {
     state,
     subscribe(cb) {

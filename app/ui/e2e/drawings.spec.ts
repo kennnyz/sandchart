@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { pickTool, toolButton } from "./tools";
 
 const PRICE_AXIS = 72;
 const TIME_AXIS = 26;
@@ -34,6 +35,7 @@ interface Stored {
     endT?: number;
     t?: number;
     text?: string;
+    size?: number;
   };
 }
 
@@ -132,25 +134,69 @@ async function drag(page: Page, from: [number, number], to: [number, number]): P
   await nextFrame(page);
 }
 
+test("tool_groups_open_a_list_and_keep_the_last_pick", async ({ page }) => {
+  await openChart(page);
+  const lines = page.getByTestId("tool-group-lines");
+  await expect(lines).toHaveAttribute("data-tool", "trend");
+  // A single tool has no list.
+  await expect(page.getByTestId("tool-more-fib")).toHaveCount(0);
+  await expect(page.getByTestId("tool-group-studies")).toHaveCount(0);
+
+  // Holding the button opens the list; the keys pick from it.
+  const box = (await lines.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.waitForTimeout(450);
+  await page.mouse.up();
+  const menu = page.getByTestId("tool-menu-lines");
+  await expect(menu).toBeVisible();
+  await expect(page.getByTestId("tool-menu-lines-trend")).toHaveAttribute("aria-checked", "true");
+  // The group's tool shows a check, the others none.
+  await expect(menu.locator(".ctx-menu-check")).toHaveCount(1);
+  await expect(page.getByTestId("tool-menu-lines-trend").locator(".ctx-menu-check")).toBeVisible();
+  await expect(lines).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByTestId("tool-menu-lines-trend")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(menu).toHaveCount(0);
+  await expect(lines).toHaveAttribute("data-tool", "ray");
+  await expect(lines).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
+
+  // A right click opens the list too; a shortcut puts its tool in the slot.
+  await page.getByTestId("tool-group-positions").click({ button: "right" });
+  await page.getByTestId("tool-menu-positions-short").click();
+  await expect(page.getByTestId("tool-group-positions")).toHaveAttribute("data-tool", "short");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Alt+KeyT");
+  await expect(lines).toHaveAttribute("data-tool", "trend");
+  await page.keyboard.press("Escape");
+
+  await page.reload();
+  await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
+  await expect(page.getByTestId("tool-group-positions")).toHaveAttribute("data-tool", "short");
+  await expect(page.getByTestId("tool-group-lines")).toHaveAttribute("data-tool", "trend");
+});
+
 test("places_hline_and_trend_line", async ({ page }) => {
   const plot = await openChart(page);
   const cx = Math.round(plot.left + plot.width / 2);
   const y = Math.round(plot.top + plot.height * 0.3);
 
-  await page.getByTestId("tool-hline").click();
-  await expect(page.getByTestId("tool-hline")).toHaveAttribute("aria-pressed", "true");
+  await pickTool(page, "lines", "hline");
+  await expect(toolButton(page, "hline")).toHaveAttribute("aria-pressed", "true");
   await page.mouse.click(cx, y);
   const [hline] = await storedCount(page, 1);
   expect(hline!.body.kind).toBe("hline");
   // The tool is put down after one placement; the level is drawn across the plot.
-  await expect(page.getByTestId("tool-hline")).toHaveAttribute("aria-pressed", "false");
+  await expect(toolButton(page, "hline")).toHaveAttribute("aria-pressed", "false");
   await nextFrame(page);
   expect(isBlue(await basePixel(page, plot.left + 80, y))).toBe(true);
   expect(isBlue(await basePixel(page, plot.left + plot.width - 20, y))).toBe(true);
 
   // Alt+T picks the trend line (by the physical key); two clicks place it.
   await page.keyboard.press("Alt+KeyT");
-  await expect(page.getByTestId("tool-trend")).toHaveAttribute("aria-pressed", "true");
+  await expect(toolButton(page, "trend")).toHaveAttribute("aria-pressed", "true");
   await page.mouse.click(cx - 150, plot.top + plot.height * 0.7);
   await page.mouse.move(cx, plot.top + plot.height * 0.6, { steps: 4 });
   await page.mouse.click(cx + 150, plot.top + plot.height * 0.5);
@@ -158,7 +204,7 @@ test("places_hline_and_trend_line", async ({ page }) => {
   const trend = list.find((d) => d.body.kind === "trend")!;
   expect(trend.body.a!.t).toBeLessThan(trend.body.b!.t);
   expect(trend.body.a!.p).toBeLessThan(trend.body.b!.p);
-  await expect(page.getByTestId("tool-trend")).toHaveAttribute("aria-pressed", "false");
+  await expect(toolButton(page, "trend")).toHaveAttribute("aria-pressed", "false");
   await nextFrame(page);
   expect(isBlue(await basePixel(page, cx, Math.round(plot.top + plot.height * 0.6)))).toBe(true);
   expect((await debug(page)).drawingsPainted).toBe(2);
@@ -226,7 +272,7 @@ test("shift_places_a_horizontal_line_and_esc_cancels", async ({ page }) => {
   await page.keyboard.press("Alt+KeyT");
   await page.mouse.click(cx - 100, plot.top + plot.height * 0.7);
   await page.keyboard.press("Escape");
-  await expect(page.getByTestId("tool-trend")).toHaveAttribute("aria-pressed", "false");
+  await expect(toolButton(page, "trend")).toHaveAttribute("aria-pressed", "false");
   await page.mouse.click(cx + 100, plot.top + plot.height * 0.8);
   await page.waitForTimeout(300);
   expect(await stored(page)).toHaveLength(1);
@@ -277,18 +323,18 @@ test("places_a_rect_a_fib_and_a_brush_stroke_that_survive_a_reload", async ({ pa
   const cy = Math.round(plot.top + plot.height / 2);
 
   await page.keyboard.press("Alt+KeyB");
-  await expect(page.getByTestId("tool-rect")).toHaveAttribute("aria-pressed", "true");
+  await expect(toolButton(page, "rect")).toHaveAttribute("aria-pressed", "true");
   await page.mouse.click(cx - 300, cy - 150);
   await page.mouse.click(cx - 150, cy - 50);
   const [rect] = await storedCount(page, 1);
   expect(rect!.body).toMatchObject({ kind: "rect", extendRight: false });
-  await expect(page.getByTestId("tool-rect")).toHaveAttribute("aria-pressed", "false");
+  await expect(toolButton(page, "rect")).toHaveAttribute("aria-pressed", "false");
   // The zone is filled lightly in its colour: inside it the ground turns a little blue.
   await nextFrame(page);
   const inside = await basePixel(page, cx - 225, cy - 100);
   expect(inside[2]!).toBeGreaterThan(inside[0]! + 4);
 
-  await page.getByTestId("tool-fib").click();
+  await toolButton(page, "fib").click();
   await page.mouse.click(cx - 50, cy + 150);
   await page.mouse.click(cx + 150, cy - 150);
   const fib = (await storedCount(page, 2)).find((d) => d.body.kind === "fib")!;
@@ -304,9 +350,9 @@ test("places_a_rect_a_fib_and_a_brush_stroke_that_survive_a_reload", async ({ pa
   const brush = (await storedCount(page, 3)).find((d) => d.body.kind === "brush")!;
   expect(brush.body.points!.length).toBeGreaterThanOrEqual(2);
   expect(brush.body.points!.length).toBeLessThanOrEqual(61);
-  await expect(page.getByTestId("tool-brush")).toHaveAttribute("aria-pressed", "true");
+  await expect(toolButton(page, "brush")).toHaveAttribute("aria-pressed", "true");
   await page.keyboard.press("Escape");
-  await expect(page.getByTestId("tool-brush")).toHaveAttribute("aria-pressed", "false");
+  await expect(toolButton(page, "brush")).toHaveAttribute("aria-pressed", "false");
   const saved = await stored(page);
 
   await page.reload();
@@ -345,7 +391,7 @@ test("ruler_measures_on_shift_drag_without_panning_or_storing", async ({ page })
   await page.keyboard.press("Alt+KeyR");
   await drag(page, [cx + 100, cy - 80], [cx - 100, cy + 80]);
   expect((await debug(page)).ruler).toMatch(/^\u2212/);
-  await expect(page.getByTestId("tool-trend")).toHaveAttribute("aria-pressed", "true");
+  await expect(toolButton(page, "trend")).toHaveAttribute("aria-pressed", "true");
   await page.keyboard.press("Escape");
   expect((await debug(page)).ruler).toBeNull();
   expect(await stored(page)).toEqual([]);
@@ -501,7 +547,7 @@ test("places_a_long_and_a_short_drags_stop_and_take_and_shows_outcomes", async (
 
   // Alt+L, one click: the entry, with the default stop, take and length.
   await page.keyboard.press("Alt+KeyL");
-  await expect(page.getByTestId("tool-long")).toHaveAttribute("aria-pressed", "true");
+  await expect(toolButton(page, "long")).toHaveAttribute("aria-pressed", "true");
   await page.mouse.click(cx - 250, ey);
   const [long] = await storedCount(page, 1);
   const lb = long!.body;
@@ -509,7 +555,7 @@ test("places_a_long_and_a_short_drags_stop_and_take_and_shows_outcomes", async (
   expect(lb.stop!).toBeLessThan(lb.entry!.p);
   expect(lb.take! - lb.entry!.p).toBe(3 * (lb.entry!.p - lb.stop!));
   expect(lb.endT! - lb.entry!.t).toBe(20 * HOUR);
-  await expect(page.getByTestId("tool-long")).toHaveAttribute("aria-pressed", "false");
+  await expect(toolButton(page, "long")).toHaveAttribute("aria-pressed", "false");
 
   // Take dragged below the entry stops one tick above it; stop dragged to the bottom.
   let [stopH, takeH] = await handles(page, plot);
@@ -596,7 +642,7 @@ test("writes_edits_and_deletes_a_note", async ({ page }) => {
   await expect(page.getByTestId("note-editor")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("note-editor")).toBeHidden();
-  await page.getByTestId("tool-note").click();
+  await toolButton(page, "note").click();
   await page.mouse.click(cx, y);
   await page.getByTestId("note-save").click();
   await expect(page.getByTestId("note-editor")).toBeHidden();
@@ -932,7 +978,7 @@ test("right_click_shows_our_menu_and_never_the_native_one", async ({ page }) => 
 
   // On empty chart space and on the rail: no menu of ours, and none of the web view's.
   await page.mouse.click(cx, plot.top + plot.height * 0.8, { button: "right" });
-  await page.getByTestId("tool-trend").click({ button: "right" });
+  await page.getByTestId("tool-ruler").click({ button: "right" });
   await expect(page.getByTestId("drawing-menu")).toHaveCount(0);
   expect(await prevented()).toEqual([true, true]);
 
@@ -1189,4 +1235,180 @@ test("rect_edge_handle_resizes_one_side_and_trend_middle_moves_the_line", async 
   expect(moved.body.b!.t).toBeGreaterThan(trend.body.b!.t);
   // Rigid: both ends moved by the same price.
   expect(Math.abs(moved.body.b!.p - moved.body.a!.p - (trend.body.b!.p - trend.body.a!.p))).toBeLessThanOrEqual(1);
+});
+
+test("ray_and_extended_line_are_trend_lines_that_run_to_the_edges", async ({ page }) => {
+  const plot = await openChart(page);
+  const cx = Math.round(plot.left + plot.width / 2);
+  const y0 = Math.round(plot.top + plot.height * 0.4);
+  const y1 = Math.round(plot.top + plot.height * 0.5);
+
+  // A ray drawn leftwards runs on to the left edge.
+  await pickTool(page, "lines", "ray");
+  await page.mouse.click(cx + 100, y0);
+  await page.mouse.click(cx - 100, y1);
+  const [ray] = await storedCount(page, 1);
+  expect(ray!.body).toMatchObject({ kind: "trend", extendLeft: true, extendRight: false });
+  await nextFrame(page);
+  // 300 px left of the second point, on the line's slope.
+  const ys = Math.round(y1 + (300 * (y1 - y0)) / 200);
+  const near = await Promise.all([-1, 0, 1].map((d) => basePixel(page, cx - 400, ys + d)));
+  expect(near.some(isBlue)).toBe(true);
+  await expect(page.getByTestId("tool-group-lines")).toHaveAttribute("data-tool", "ray");
+
+  await page.keyboard.press("Alt+KeyE");
+  await expect(page.getByTestId("tool-group-lines")).toHaveAttribute("data-tool", "extended");
+  await page.mouse.click(cx - 100, y0 + 200);
+  await page.mouse.click(cx + 100, y0 + 200);
+  const list = await storedCount(page, 2);
+  expect(list.find((d) => d.id !== ray!.id)!.body).toMatchObject({ kind: "trend", extendLeft: true, extendRight: true });
+  await nextFrame(page);
+  expect(isBlue(await basePixel(page, plot.left + 10, y0 + 200))).toBe(true);
+  expect(isBlue(await basePixel(page, plot.left + plot.width - 10, y0 + 200))).toBe(true);
+
+  await page.reload();
+  await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
+  expect((await settled(page)).drawingsPainted).toBe(2);
+});
+
+test("horizontal_ray_runs_from_its_point_to_the_right", async ({ page }) => {
+  const plot = await openChart(page);
+  const cx = Math.round(plot.left + plot.width / 2);
+  const y = Math.round(plot.top + plot.height * 0.35);
+  await page.keyboard.press("Alt+KeyJ");
+  await expect(page.getByTestId("tool-group-lines")).toHaveAttribute("data-tool", "hray");
+  await page.mouse.click(cx, y);
+  const [ray] = await storedCount(page, 1);
+  expect(ray!.body.kind).toBe("hray");
+  await nextFrame(page);
+  expect(isBlue(await basePixel(page, cx + 200, y))).toBe(true);
+  expect(isBlue(await basePixel(page, cx - 200, y))).toBe(false);
+  await page.reload();
+  await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
+  expect((await settled(page)).drawingsPainted).toBe(1);
+  expect(isBlue(await basePixel(page, cx + 200, y))).toBe(true);
+});
+
+test("vertical_line_snaps_to_a_bar_and_tags_its_time", async ({ page }) => {
+  const plot = await openChart(page);
+  const cx = Math.round(plot.left + plot.width / 2);
+  await page.keyboard.press("Alt+KeyI");
+  await expect(page.getByTestId("tool-group-lines")).toHaveAttribute("data-tool", "vline");
+  await page.mouse.click(cx + 3, plot.top + 100);
+  const [line] = await storedCount(page, 1);
+  expect(line!.body.kind).toBe("vline");
+  // On a bar's open time.
+  expect(line!.body.t! % 60_000).toBe(0);
+  await page.mouse.move(plot.left + 20, plot.top + 20);
+  await nextFrame(page);
+  const x = await page.evaluate(() => (window as unknown as { __sandchartDebug: { selectedHandles: { x: number }[] } }).__sandchartDebug.selectedHandles[0]!.x);
+  const px = Math.round(plot.left + x);
+  const ys = [0.2, 0.5, 0.8].map((k) => Math.round(plot.top + plot.height * k));
+  for (const y of ys) expect((await Promise.all([-1, 0, 1].map((d) => basePixel(page, px + d, y)))).some(isBlue)).toBe(true);
+  // The time tag on the axis below it, in the line's colour.
+  const tagY = Math.round(plot.top + plot.height + 13);
+  expect((await Promise.all([-6, 0, 6].map((d) => basePixel(page, px + d, tagY)))).some(isBlue)).toBe(true);
+  await page.reload();
+  await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
+  expect((await settled(page)).drawingsPainted).toBe(1);
+});
+
+test("parallel_channel_takes_three_clicks_and_its_options_in_the_style", async ({ page }) => {
+  const plot = await openChart(page);
+  const cx = Math.round(plot.left + plot.width / 2);
+  const y = Math.round(plot.top + plot.height * 0.6);
+  await page.keyboard.press("Alt+KeyK");
+  await expect(page.getByTestId("tool-group-lines")).toHaveAttribute("data-tool", "channel");
+  await page.mouse.click(cx - 150, y);
+  await page.mouse.click(cx + 150, y - 60);
+  await storedCount(page, 0);
+  // The parallel follows the pointer before the third click.
+  await page.mouse.move(cx, y - 150, { steps: 4 });
+  await page.mouse.click(cx, y - 150);
+  const [ch] = await storedCount(page, 1);
+  expect(ch!.body).toMatchObject({ kind: "channel", mid: true, extendLeft: false, extendRight: false });
+  await nextFrame(page);
+  // Both lines and the dashed middle line run through the centre; the band between them is tinted.
+  expect(isBlue(await basePixel(page, cx, y - 30))).toBe(true);
+  expect(isBlue(await basePixel(page, cx, y - 150))).toBe(true);
+
+  // The style: extend right and no middle line.
+  await page.mouse.dblclick(cx, y - 150);
+  await expect(page.getByTestId("drawing-style")).toContainText("Parallel channel");
+  await page.locator("#dstyle-extend-right").check();
+  await page.locator("#dstyle-mid").uncheck();
+  await expect.poll(async () => (await stored(page))[0]!.body).toMatchObject({ extendRight: true, mid: false });
+  await page.keyboard.press("Escape");
+  await page.reload();
+  await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
+  expect((await settled(page)).drawingsPainted).toBe(1);
+});
+
+test("text_label_is_typed_resized_and_edited_from_the_style", async ({ page }) => {
+  const plot = await openChart(page);
+  const cx = Math.round(plot.left + plot.width / 2);
+  const y = Math.round(plot.top + plot.height * 0.3);
+  // The notes slot starts on the text tool.
+  await expect(page.getByTestId("tool-group-notes")).toHaveAttribute("data-tool", "text");
+  await page.keyboard.press("Alt+KeyX");
+  await page.mouse.click(cx, y);
+  const editor = page.getByTestId("note-editor");
+  const area = editor.getByRole("textbox");
+  await expect(area).toBeFocused();
+  await expect(area).toHaveAttribute("placeholder", "Write a label");
+  await page.keyboard.type("Range high\nretest");
+  await expect(editor).toContainText("17 / 500");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  const [label] = await storedCount(page, 1);
+  expect(label!.body).toMatchObject({ kind: "text", text: "Range high\nretest", size: 1 });
+  await nextFrame(page);
+  // The label is a pill to the right of and below its point, its text in the drawing's colour.
+  let blue = false;
+  for (let dx = 4; dx < 60 && !blue; dx++) for (let dy = 4; dy < 20 && !blue; dy++) blue = isBlue(await basePixel(page, cx + dx, y + dy));
+  expect(blue).toBe(true);
+
+  // A double-click opens the editor with the text.
+  await page.mouse.dblclick(cx + 10, y + 10);
+  await expect(area).toHaveValue("Range high\nretest");
+  await page.keyboard.press("Escape");
+  await expect(editor).toBeHidden();
+
+  // The style: no width or dash, a size, and Edit… opens the editor.
+  await page.mouse.click(cx + 10, y + 10, { button: "right" });
+  await page.getByTestId("drawing-menu-settings").click();
+  const style = page.getByTestId("drawing-style");
+  await expect(style).toContainText("Text");
+  await expect(page.getByTestId("drawing-width-1")).toHaveCount(0);
+  await expect(page.locator("#dstyle-dash")).toHaveCount(0);
+  await page.getByTestId("dstyle-size-l").click();
+  await expect.poll(async () => (await stored(page))[0]!.body.size).toBe(2);
+  await page.getByTestId("dstyle-edit-text").click();
+  await expect(style).toBeHidden();
+  await expect(area).toHaveValue("Range high\nretest");
+  await page.keyboard.press("Escape");
+
+  await page.reload();
+  await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
+  expect((await settled(page)).drawingsPainted).toBe(1);
+});
+
+test("arrow_takes_two_clicks_and_fills_its_head", async ({ page }) => {
+  const plot = await openChart(page);
+  const cx = Math.round(plot.left + plot.width / 2);
+  const y = Math.round(plot.top + plot.height * 0.3);
+  await page.keyboard.press("Alt+KeyU");
+  await expect(page.getByTestId("tool-group-notes")).toHaveAttribute("data-tool", "arrow");
+  await page.mouse.click(cx - 200, y);
+  await page.mouse.click(cx, y);
+  const [arrow] = await storedCount(page, 1);
+  expect(arrow!.body.kind).toBe("arrow");
+  await page.mouse.move(plot.left + 20, plot.top + 20);
+  await nextFrame(page);
+  // The head is filled to the side of the line, just before the tip.
+  const side = await Promise.all([-3, -2, 2, 3].map((dy) => basePixel(page, cx - 5, y + dy)));
+  expect(side.some(isBlue)).toBe(true);
+  expect(isBlue(await basePixel(page, cx - 100, y + 4))).toBe(false);
+  await page.reload();
+  await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
+  expect((await settled(page)).drawingsPainted).toBe(1);
 });
