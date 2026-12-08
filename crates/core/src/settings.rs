@@ -127,6 +127,16 @@ pub const SETTINGS: &[SettingDef] = &[
         default: "false",
     },
     SettingDef {
+        key: "chart.legendPrices",
+        kind: Kind::Bool,
+        default: "true",
+    },
+    SettingDef {
+        key: "chart.legendIndicatorValues",
+        kind: Kind::Bool,
+        default: "true",
+    },
+    SettingDef {
         key: "replay.qtyMode",
         kind: Kind::Enum(&["qty", "quote"]),
         default: "\"qty\"",

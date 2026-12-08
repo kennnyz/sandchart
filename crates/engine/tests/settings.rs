@@ -61,6 +61,8 @@ async fn a_new_database_gives_every_default_and_no_meta_key() {
                 ("chart.typeToSearch", json!(true)),
                 ("chart.snapshotMark", json!(true)),
                 ("chart.snapshotAlerts", json!(false)),
+                ("chart.legendPrices", json!(true)),
+                ("chart.legendIndicatorValues", json!(true)),
                 ("replay.qtyMode", json!("qty")),
                 ("replay.resultsCollapsed", json!(false)),
                 ("toolbar.linesTool", json!("trend")),
@@ -149,7 +151,7 @@ async fn a_stored_value_that_does_not_fit_reads_as_the_default() {
     assert_eq!(value(&settings, "appearance.theme"), json!("dark"));
     assert_eq!(value(&settings, "chart.magnet"), json!(false));
     assert_eq!(value(&settings, "replay.qtyMode"), json!("quote"));
-    assert_eq!(settings.values.len(), 25);
+    assert_eq!(settings.values.len(), 27);
 }
 
 #[tokio::test]

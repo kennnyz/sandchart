@@ -33,6 +33,8 @@ export interface SettingTypes {
   "chart.typeToSearch": boolean;
   "chart.snapshotMark": boolean;
   "chart.snapshotAlerts": boolean;
+  "chart.legendPrices": boolean;
+  "chart.legendIndicatorValues": boolean;
   "replay.qtyMode": "qty" | "quote";
   "replay.resultsCollapsed": boolean;
   "alerts.sound": boolean;
@@ -72,6 +74,8 @@ export const SETTINGS: readonly SettingDef[] = [
   { key: "chart.typeToSearch", kind: "bool", default: true },
   { key: "chart.snapshotMark", kind: "bool", default: true },
   { key: "chart.snapshotAlerts", kind: "bool", default: false },
+  { key: "chart.legendPrices", kind: "bool", default: true },
+  { key: "chart.legendIndicatorValues", kind: "bool", default: true },
   { key: "replay.qtyMode", kind: { enum: ["qty", "quote"] }, default: "qty" },
   { key: "replay.resultsCollapsed", kind: "bool", default: false },
   { key: "toolbar.linesTool", kind: { enum: ["trend", "ray", "extended", "hline", "hray", "vline", "channel"] }, default: "trend" },
@@ -102,6 +106,8 @@ export const DEFAULTS: SettingTypes = {
   "chart.typeToSearch": true,
   "chart.snapshotMark": true,
   "chart.snapshotAlerts": false,
+  "chart.legendPrices": true,
+  "chart.legendIndicatorValues": true,
   "replay.qtyMode": "qty",
   "replay.resultsCollapsed": false,
   "alerts.sound": true,
