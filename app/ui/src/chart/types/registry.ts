@@ -1,12 +1,13 @@
 import { ChartArea, ChartCandlestick, ChartLine } from "lucide-react";
-import { BarsIcon, type Icon } from "../../icons";
+import { BarsIcon, HeikinAshiIcon, type Icon } from "../../icons";
 import type { FrameInput, Series } from "../render";
 import { paintBars } from "./bars";
 import { paintCandles, paintColumns } from "./candles";
 import type { Columns } from "./columns";
+import { heikinAshi } from "./heikin";
 import { paintLine, paintLineDense } from "./line";
 
-export type ChartTypeId = "candles" | "bars" | "line" | "area";
+export type ChartTypeId = "candles" | "bars" | "line" | "area" | "heikin";
 
 /**
  * Fills a display series from the real one. Values are floats in tick units and only ever
@@ -85,7 +86,16 @@ function lineType(id: "line" | "area", icon: Icon, code: string): ChartTypeDef {
   };
 }
 
-export const CHART_TYPES: readonly ChartTypeDef[] = [candles, bars, lineType("line", ChartLine, "Digit3"), lineType("area", ChartArea, "Digit4")];
+/** Averaged candles: drawn like candles from a derived series, so the legend names the type. */
+const heikin: ChartTypeDef = { ...candles, id: "heikin", labelKey: "chartType.heikin", icon: HeikinAshiIcon, code: "Digit5", derive: heikinAshi, synthetic: true };
+
+export const CHART_TYPES: readonly ChartTypeDef[] = [
+  candles,
+  bars,
+  lineType("line", ChartLine, "Digit3"),
+  lineType("area", ChartArea, "Digit4"),
+  heikin,
+];
 
 /** The type `id`; an unknown id gives candles. */
 export function chartType(id: string): ChartTypeDef {

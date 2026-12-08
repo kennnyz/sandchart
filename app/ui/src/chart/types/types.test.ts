@@ -105,3 +105,56 @@ describe("line and area", () => {
     expect([chartType("line").extent, chartType("line").snap, chartType("area").extent]).toEqual(["close", "close", "close"]);
   });
 });
+
+describe("heikin ashi", () => {
+  const derive = chartType("heikin").derive!;
+  const fill = (src: Series, from = 0, out?: Series): Series => {
+    const o = out ?? series(Array.from({ length: src.count }, () => [0, 0, 0, 0]));
+    derive.fill(src, o, from);
+    return o;
+  };
+  const row = (s: Series, i: number) => [s.open[i], s.high[i], s.low[i], s.close[i]];
+
+  it("averages by hand", () => {
+    const src = series([
+      [10, 14, 8, 12],
+      [12, 20, 11, 18],
+    ]);
+    const ha = fill(src);
+    // Bar 0: close (10+14+8+12)/4 = 11, open (10+12)/2 = 11, high max(14,11,11), low min(8,11,11).
+    expect(row(ha, 0)).toEqual([11, 14, 8, 11]);
+    // Bar 1: close (12+20+11+18)/4 = 15.25, open (11+11)/2 = 11, high 20, low min(11, 11, 15.25).
+    expect(row(ha, 1)).toEqual([11, 20, 11, 15.25]);
+    expect(ha.time[1]).toBe(src.time[1]);
+  });
+
+  it("gives the same series for a live update of the last bar as for a full pass", () => {
+    const rows: [number, number, number, number][] = Array.from({ length: 50 }, (_, i) => [100 + i, 110 + i, 95 + i, 104 + (i % 7)]);
+    const src = series(rows);
+    const live = fill(src);
+    src.close[49] = 130;
+    src.high[49] = 140;
+    fill(src, 49, live);
+    expect(Array.from(live.open)).toEqual(Array.from(fill(src).open));
+    expect(Array.from(live.close)).toEqual(Array.from(fill(src).close));
+    expect(Array.from(live.high)).toEqual(Array.from(fill(src).high));
+  });
+
+  it("barely moves the newest bars when 200 older ones come in front", () => {
+    const wave = (i: number): [number, number, number, number] => {
+      const m = 10_000 + Math.round(500 * Math.sin(i / 13));
+      return [m - 20, m + 60, m - 70, m + 15];
+    };
+    const recent = Array.from({ length: 300 }, (_, i) => wave(i + 200));
+    const before = fill(series(recent));
+    const after = fill(series([...Array.from({ length: 200 }, (_, i) => wave(i)), ...recent]));
+    for (let k = 200; k < 300; k++) {
+      expect(Math.abs(after.open[k + 200]! - before.open[k]!)).toBeLessThan(1);
+      expect(Math.abs(after.close[k + 200]! - before.close[k]!)).toBeLessThan(1);
+    }
+  });
+
+  it("is synthetic and keeps the real prices for the magnet", () => {
+    expect([chartType("heikin").synthetic, chartType("heikin").snap, chartType("heikin").extent]).toEqual([true, "ohlc", "bar"]);
+  });
+});
