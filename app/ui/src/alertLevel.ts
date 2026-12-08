@@ -128,8 +128,12 @@ export function levelAt(level: Level, t: number): number | null {
  */
 export function levelValue(level: Level, t: number): number | null {
   if (level.kind === "flat") return level.p;
-  if (levelAt(level, t) === null) return null;
   const [first, last] = level.a.t <= level.b.t ? [level.a, level.b] : [level.b, level.a];
-  if (level.log) return logValue(first.p, last.p, t - first.t, last.t - first.t);
-  return first.p + ((last.p - first.p) * (t - first.t)) / (last.t - first.t);
+  if (first.t === last.t || (t < first.t && !level.extendLeft) || (t > last.t && !level.extendRight)) return null;
+  if (level.log) {
+    const v = logValue(first.p, last.p, t - first.t, last.t - first.t);
+    return v !== null && v >= 1 && v <= Number.MAX_SAFE_INTEGER ? v : null;
+  }
+  const v = first.p + ((last.p - first.p) * (t - first.t)) / (last.t - first.t);
+  return Math.abs(v) <= Number.MAX_SAFE_INTEGER ? v : null;
 }

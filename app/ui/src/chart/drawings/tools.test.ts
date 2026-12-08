@@ -204,6 +204,15 @@ describe("log channel", () => {
     expect(tool.handles(g)[4]!.y).toBeCloseTo(c.y(200), 0);
   });
 
+  it("draws a linear channel with a middle line between odd prices on a log scale", () => {
+    // The middle line's anchors are halves of a tick: 100.5 and 300.5.
+    const odd = { ...body, log: undefined, c: { t: 25 * H, p: 251 } };
+    const g = tool.layout(odd, logC) as ChannelGeom;
+    expect(g.mid!.runs).not.toBeNull();
+    // The base is at 250 at 25 hours and the parallel at 251: the middle at 250.5.
+    expect(g.mid!.yAt(logC.x(25 * H))).toBeCloseTo(logC.y(250.5), 3);
+  });
+
   it("keeps the ratio when its base moves", () => {
     const moved = tool.moveHandle(body, 1, { t: 50 * H, p: 900 }, false) as typeof body;
     // The base is at 300 at 25 hours now: c goes to 450.
