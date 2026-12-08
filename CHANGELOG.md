@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.1 (unreleased)
+
+### Changed
+
+- Replay order ticket: a size above the free funds (or, for a reduce, above the position) is marked with the reason and cannot be placed, a 0–100 % size slider sets the size as a share of what the funds buy or of the position, and an order the engine refuses says why inside the ticket.
+
 ## 0.8.0 (unreleased)
 
 ### Added
