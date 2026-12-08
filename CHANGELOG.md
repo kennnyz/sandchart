@@ -11,6 +11,7 @@
 - Volume over the price, in its own pane, or hidden; Alt+V hides and shows it.
 - The last pair, timeframe, log scale and chart type are restored on start.
 - Chart menu on right click, and a countdown to the candle close under the last price.
+- The legend's candle prices and indicator values can each be hidden in the chart menu or Settings → Chart; chart images follow. In Russian the legend writes «Откр» and «Закр» instead of «О» and «З».
 - Chart image: save to a file or copy to the clipboard with the camera button, Alt+C or the chart menu.
 - Typing at the chart: a letter opens pair search, a digit opens a timeframe window (`15`, `4h`, `1D`); can be turned off in Settings.
 - Drawing tools: ray (Alt+Y), extended line (Alt+E), horizontal ray (Alt+J), vertical line (Alt+I), parallel channel (Alt+K), text label (Alt+X) and arrow (Alt+U). See [Drawing tools](docs/drawings.md).
