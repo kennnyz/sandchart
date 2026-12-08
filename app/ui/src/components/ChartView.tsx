@@ -737,7 +737,11 @@ export function ChartView({
       <Banner
         testId="module-off"
         tone="info"
-        text={bannerText("module_off", moduleTitle(offModule?.id ?? source), null)}
+        text={
+          !loading && count === 0
+            ? t("banner.moduleOffEmpty", { source: moduleTitle(offModule?.id ?? source) })
+            : bannerText("module_off", moduleTitle(offModule?.id ?? source), null)
+        }
         retryAt={null}
         retryLabel={() => ""}
         action={{ label: t("banner.openSettings"), testId: "module-off-settings", onAction: onModuleSettings }}

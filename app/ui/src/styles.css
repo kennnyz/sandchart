@@ -355,6 +355,9 @@ select:focus-visible {
 .dot[data-state="offline"] {
   background: var(--down);
 }
+.dot[data-state="off"] {
+  background: var(--muted);
+}
 .text-button {
   height: 26px;
   padding: 0 7px;
@@ -991,6 +994,12 @@ kbd.key {
   padding: 16px;
   color: var(--muted);
   font-size: 12px;
+}
+.search-off {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 .search-footer {
   height: 36px;

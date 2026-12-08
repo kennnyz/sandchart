@@ -230,6 +230,8 @@ export function App() {
   );
 
   const theme = themeName === "dark" ? dark : light;
+  // Nothing is live for the open pair, or for any pair when none is open.
+  const moduleOff = current ? offSources.includes(current.source) : idleModule !== null;
   return (
     <div className="app">
       <TopBar
@@ -239,6 +241,7 @@ export function App() {
         logScale={logScale}
         onLogScale={setLogScale}
         connection={connection}
+        moduleOff={moduleOff}
         theme={themeName}
         onTheme={changeTheme}
         onSettings={() => setSettingsSection("appearance")}
@@ -307,7 +310,7 @@ export function App() {
       <StatusBar
         source={sourceName(current?.source ?? "binance")}
         connection={connection}
-        moduleOff={current !== null && offSources.includes(current.source)}
+        moduleOff={moduleOff}
         updates={updates}
       />
       {indicatorsOpen && (
@@ -329,6 +332,8 @@ export function App() {
         <SymbolSearch
           backend={backend}
           mode={searchMode}
+          offModule={idleModule}
+          onModuleSettings={() => setSettingsSection("modules")}
           onOpen={(i) => openPair(i.id)}
           onAdd={addToWatchlist}
           onClose={() => setSearchMode(null)}

@@ -85,6 +85,19 @@ test("a_module_that_is_off_stops_its_pairs_everywhere_and_comes_back", async ({ 
   await expect(page.getByTestId("status-line")).toContainText("module off");
   for (const r of await page.getByTestId("watchlist-row").all()) await expect(r).toHaveAttribute("data-off", "true");
   await expect(page.getByTestId("alert-row")).toContainText("Paused: module off");
+  // The top bar does not call a module that is off live.
+  await expect(page.getByTestId("connection")).toHaveText("Module off");
+  await expect(page.getByTestId("connection").locator(".dot")).toHaveAttribute("data-state", "off");
+
+  // The search says why it has no pairs, and leads to the switch.
+  await page.getByTestId("symbol-button").click();
+  await expect(page.getByTestId("search-off")).toContainText("Pairs are unavailable: the Binance spot module is off.");
+  await expect(page.getByTestId("search")).not.toContainText("No pairs match");
+  await expect(page.getByTestId("search")).not.toContainText("0 pairs");
+  await page.getByTestId("search-off-settings").click();
+  await expect(page.getByTestId("search")).toHaveCount(0);
+  await expect(page.getByTestId("settings-tab-modules")).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Escape");
 
   // The state is kept over a reload.
   await page.reload();
@@ -114,6 +127,8 @@ test("with_no_module_on_at_startup_the_app_says_so_instead_of_loading", async ({
   await expect(start).toContainText("The Binance spot module is off");
   await expect(start).toContainText("Turn it on to load pairs and candles.");
   await expect(page.getByTestId("loading")).toHaveCount(0);
+  await expect(page.getByTestId("connection")).toHaveText("Module off");
+  await expect(page.getByTestId("status-line")).toContainText("module off");
 
   // Its button opens the settings on the modules; turned on, the list is synced and the default pair opens.
   await page.getByTestId("start-module-off-settings").click();
@@ -148,7 +163,7 @@ test("clears_the_data_of_a_module_that_is_off_after_a_confirmation", async ({ pa
   await expect(clear).toBeDisabled();
   // The chart is empty now, and still says why.
   await page.keyboard.press("Escape");
-  await expect(page.getByTestId("module-off")).toBeVisible();
+  await expect(page.getByTestId("module-off")).toContainText("The Binance spot module is off. No cached candles for this chart.");
   await expect(page.getByTestId("legend")).not.toHaveAttribute("data-time", /^\d+$/);
 
   // Turned on again, the candles are loaded anew.
@@ -215,4 +230,7 @@ test("the_modules_read_in_russian", async ({ page }) => {
   await toggle(page, "binance").click();
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("module-off")).toContainText("Модуль «Binance спот» выключен");
+  await expect(page.getByTestId("connection")).toHaveText("Модуль выключен");
+  await page.getByTestId("symbol-button").click();
+  await expect(page.getByTestId("search-off")).toContainText("Пары недоступны: модуль «Binance спот» выключен.");
 });

@@ -12,6 +12,8 @@ export interface TopBarProps {
   logScale: boolean;
   onLogScale: (on: boolean) => void;
   connection: ConnectionState;
+  /** The open pair's module is off: the connection says nothing about it. */
+  moduleOff: boolean;
   theme: "dark" | "light";
   onTheme: (t: "dark" | "light") => void;
   onSettings: () => void;
@@ -89,8 +91,8 @@ export function TopBar(p: TopBarProps) {
       </button>
       <div className="spacer" />
       <div className="connection" data-testid="connection">
-        <span className="dot" data-state={p.connection} />
-        {t(`conn.${p.connection}`)}
+        <span className="dot" data-state={p.moduleOff ? "off" : p.connection} />
+        {t(p.moduleOff ? "conn.moduleOff" : `conn.${p.connection}`)}
       </div>
       <button
         className="icon-button"
