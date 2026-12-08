@@ -1433,10 +1433,13 @@ button.settings-row:hover {
   column-gap: 16px;
   padding: 4px 8px 12px;
 }
-.shortcuts-section {
-  break-inside: avoid;
+/* A long section (the tools) may go on in the next column, between rows, with its title
+   kept above its first rows: the list stays as short as two even columns. */
+.shortcuts-section .ind-section {
+  break-after: avoid;
 }
 .shortcuts-row {
+  break-inside: avoid;
   display: flex;
   align-items: center;
   justify-content: space-between;
