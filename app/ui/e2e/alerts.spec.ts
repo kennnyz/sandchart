@@ -627,3 +627,95 @@ test("a_fired_alert_plays_the_sound_once_in_two_seconds_unless_it_is_off", async
   await expect.poll(async () => (await alerts(page)).every((a) => !a.active)).toBe(true);
   expect(await sounds()).toHaveLength(2);
 });
+
+test("a_line_drawn_on_the_log_scale_is_straight_there_and_its_alert_fires_at_it", async ({ page }) => {
+  const plot = await openChart(page);
+  await page.locator(".log-switch").click();
+  await expect(page.locator(".log-switch")).toHaveAttribute("aria-checked", "true");
+  // The drawings read the scale of the last painted frame.
+  await nextFrame(page);
+  const cx = Math.round(plot.left + plot.width / 2);
+  const y = Math.round(plot.top + plot.height * 0.5);
+  // Short and steep: extended to now, the log line pulls away from the linear one.
+  await page.keyboard.press("Alt+KeyT");
+  await page.mouse.click(cx - 200, y + 150);
+  await page.mouse.click(cx - 100, y - 50);
+  await expect.poll(async () => (await storedDrawings(page)).length).toBe(1);
+  type Line = { id: string; body: { a: { t: number; p: number }; b: { t: number; p: number }; log?: boolean } };
+  const [line] = (await storedDrawings(page)) as unknown as Line[];
+  expect(line!.body.log).toBe(true);
+
+  // A log line on the log scale is straight: its middle is on the segment between the clicks.
+  await page.mouse.dblclick(cx - 150, y + 50);
+  const pop = page.getByTestId("drawing-style");
+  await expect(pop).toBeVisible();
+  await expect(pop.getByTestId("dstyle-straight-log")).toHaveAttribute("aria-checked", "true");
+  await expect(pop.getByTestId("dstyle-log-hint")).toHaveCount(0);
+  await pop.locator("#dstyle-extend-right").check();
+  await pop.locator("#dstyle-alert-direction").selectOption("above");
+  await pop.getByTestId("drawing-alert-set").click();
+  await alertCount(page, 1);
+  await expect(pop.getByTestId("dstyle-level-now")).toBeVisible();
+
+  // Extended to now, the log line is above the linear line through the same points.
+  const { a, b } = line!.body;
+  const u = (Date.now() - a.t) / (b.t - a.t);
+  const linear = a.p + (b.p - a.p) * u;
+  const log = a.p * (b.p / a.p) ** u;
+  const gap = log - linear;
+  // The level moves far less than the gap while the test runs.
+  expect(((b.p - a.p) / (b.t - a.t)) * 20_000).toBeLessThan(gap / 8);
+  const below = Math.round(linear - gap);
+  await feed(page, below, below, below);
+  // Past the linear level, short of the drawn line: nothing.
+  const between = Math.round(linear + gap / 2);
+  await feed(page, below, between, between);
+  await page.waitForTimeout(100);
+  expect((await alerts(page))[0]!.active).toBe(true);
+  const past = Math.round(log + gap / 4);
+  await feed(page, below, past, past);
+  await expect(page.getByTestId("alert-toast")).toBeVisible();
+  expect((await alerts(page))[0]).toMatchObject({ active: false, triggeredPrice: past });
+});
+
+test("a_linear_line_on_the_log_scale_offers_the_switch_once", async ({ page }) => {
+  const plot = await openChart(page);
+  const cx = Math.round(plot.left + plot.width / 2);
+  const y = Math.round(plot.top + plot.height * 0.5);
+  type Body = { log?: boolean };
+  const bodies = async () => ((await storedDrawings(page)) as unknown as { body: Body }[]).map((d) => d.body);
+  // Drawn on the linear scale: a linear line, and no hint there.
+  await page.keyboard.press("Alt+KeyT");
+  await page.mouse.click(cx - 250, y + 60);
+  await page.mouse.click(cx - 150, y - 60);
+  await expect.poll(async () => (await bodies()).length).toBe(1);
+  expect((await bodies())[0]!.log).toBeUndefined();
+  await page.mouse.dblclick(cx - 200, y);
+  const pop = page.getByTestId("drawing-style");
+  await expect(pop.getByTestId("dstyle-straight-linear")).toHaveAttribute("aria-checked", "true");
+  await expect(pop.getByTestId("dstyle-log-hint")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  // On the log scale a new line is a log line; made linear there, it gets the hint.
+  await page.locator(".log-switch").click();
+  await nextFrame(page);
+  await page.keyboard.press("Alt+KeyT");
+  await page.mouse.click(cx + 50, y + 60);
+  await page.mouse.click(cx + 150, y - 60);
+  await expect.poll(async () => (await bodies()).length).toBe(2);
+  const second = async () => (await bodies())[1]!;
+  expect((await second()).log).toBe(true);
+  await page.mouse.dblclick(cx + 100, y);
+  await expect(pop).toBeVisible();
+  await expect(pop.getByTestId("dstyle-log-hint")).toHaveCount(0);
+  await pop.getByTestId("dstyle-straight-linear").click();
+  await expect.poll(async () => (await second()).log).toBeUndefined();
+  await expect(pop.getByTestId("dstyle-log-hint")).toBeVisible();
+  await pop.getByTestId("dstyle-log-hint-apply").click();
+  await expect.poll(async () => (await second()).log).toBe(true);
+  await expect(pop.getByTestId("dstyle-straight-log")).toHaveAttribute("aria-checked", "true");
+  // Answered once, the hint stays away.
+  await pop.getByTestId("dstyle-straight-linear").click();
+  await expect.poll(async () => (await second()).log).toBeUndefined();
+  await expect(pop.getByTestId("dstyle-log-hint")).toHaveCount(0);
+});

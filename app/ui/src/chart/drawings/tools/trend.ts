@@ -30,10 +30,11 @@ export const trendTool: ToolDef<Trend, TrendGeom> = {
   code: "KeyT",
   placement: { clicks: 2 },
 
-  create(points) {
+  /** A line drawn on the log scale is straight there: a log line. */
+  create(points, c) {
     const a = points[0]!;
     const b = points[1] ?? a;
-    return { kind: "trend", a: { ...a }, b: { ...b }, extendLeft: false, extendRight: false };
+    return { kind: "trend", a: { ...a }, b: { ...b }, extendLeft: false, extendRight: false, ...(c.logScale ? { log: true } : {}) };
   },
 
   timeSpan(body) {

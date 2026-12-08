@@ -1571,6 +1571,28 @@ button.settings-row:hover {
 .dstyle-width[aria-checked="true"] span {
   background: var(--fg);
 }
+.dstyle-mode {
+  width: auto;
+  padding: 0 8px;
+}
+.dstyle-mode:disabled {
+  opacity: 0.4;
+}
+.dstyle-note {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 0 0 6px;
+}
+.dstyle-log-hint {
+  border-left: 2px solid var(--line);
+  padding-left: 8px;
+}
+.dstyle-log-hint-actions {
+  display: flex;
+  gap: 12px;
+  margin-top: 4px;
+}
 .dstyle-levels {
   margin: 4px 0;
   padding: 0;

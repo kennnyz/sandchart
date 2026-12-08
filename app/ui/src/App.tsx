@@ -44,6 +44,7 @@ export function App() {
   /** The open search dialog and what ↵ does in it; null when closed. */
   const [searchMode, setSearchMode] = useState<SearchMode | null>(null);
   const watchlistVisible = useSetting(settings, "layout.watchlistVisible");
+  const logLineHint = useSetting(settings, "hints.logLine");
   /** Waiting for the instrument list to open the default pair (first run). */
   const [waitingDefault, setWaitingDefault] = useState(true);
   const [indicators] = useState(() => indicatorStore(backend));
@@ -286,6 +287,8 @@ export function App() {
               alerts={alerts}
               modules={modules}
               onModuleSettings={() => setSettingsSection("modules")}
+              logLineHint={logLineHint}
+              onLogLineHint={() => void settings.set("hints.logLine", false)}
             />
           )}
         </div>

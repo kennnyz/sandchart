@@ -56,6 +56,7 @@ async fn a_new_database_gives_every_default_and_no_meta_key() {
                 ("toolbar.notesTool", json!("text")),
                 ("alerts.sound", json!(true)),
                 ("alerts.volume", json!(70)),
+                ("hints.logLine", json!(true)),
                 ("updates.auto", json!(true)),
             ],
             legacy_imported: false,
@@ -136,7 +137,7 @@ async fn a_stored_value_that_does_not_fit_reads_as_the_default() {
     assert_eq!(value(&settings, "appearance.theme"), json!("dark"));
     assert_eq!(value(&settings, "chart.magnet"), json!(false));
     assert_eq!(value(&settings, "replay.qtyMode"), json!("quote"));
-    assert_eq!(settings.values.len(), 12);
+    assert_eq!(settings.values.len(), 13);
 }
 
 #[tokio::test]

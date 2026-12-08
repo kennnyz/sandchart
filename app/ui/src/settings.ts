@@ -23,6 +23,7 @@ export interface SettingTypes {
   "replay.resultsCollapsed": boolean;
   "alerts.sound": boolean;
   "alerts.volume": number;
+  "hints.logLine": boolean;
   "updates.auto": boolean;
   "toolbar.linesTool": "trend" | "ray" | "extended" | "hline" | "hray" | "vline" | "channel";
   "toolbar.positionsTool": "long" | "short";
@@ -52,6 +53,7 @@ export const SETTINGS: readonly SettingDef[] = [
   { key: "toolbar.notesTool", kind: { enum: ["text", "arrow", "note", "brush"] }, default: "text" },
   { key: "alerts.sound", kind: "bool", default: true },
   { key: "alerts.volume", kind: { int: { min: 0, max: 100 } }, default: 70 },
+  { key: "hints.logLine", kind: "bool", default: true },
   { key: "updates.auto", kind: "bool", default: true },
   { key: LEGACY_IMPORTED, kind: "bool", default: false },
 ];
@@ -66,6 +68,7 @@ export const DEFAULTS: SettingTypes = {
   "replay.resultsCollapsed": false,
   "alerts.sound": true,
   "alerts.volume": 70,
+  "hints.logLine": true,
   "updates.auto": true,
   "toolbar.linesTool": "trend",
   "toolbar.positionsTool": "long",

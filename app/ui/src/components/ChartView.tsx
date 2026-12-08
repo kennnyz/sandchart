@@ -21,6 +21,7 @@ import type { IndicatorStore } from "../state/indicators";
 import type { ModuleStore } from "../state/modules";
 import { MAX_REPLAY_FILE_MIB, type ReplayController, type ReplayStore, type ReplayView } from "../state/replay";
 import { Banner } from "./Banner";
+import { alertLevel } from "./AlertsPanel";
 import { DrawingStyle, type LineAlert } from "./DrawingStyle";
 import { IndicatorLegend } from "./IndicatorLegend";
 import { IndicatorSettings } from "./IndicatorSettings";
@@ -46,6 +47,9 @@ export interface ChartViewProps {
   modules: ModuleStore;
   /** Opens the settings on the modules. */
   onModuleSettings: () => void;
+  /** The hint on a linear sloped line on the log scale is still to be shown, and its answer. */
+  logLineHint: boolean;
+  onLogLineHint: () => void;
 }
 
 const NO_VALUES = new Map<string, Map<string, number>>();
@@ -256,6 +260,8 @@ export function ChartView({
   alerts,
   modules,
   onModuleSettings,
+  logLineHint,
+  onLogLineHint,
 }: ChartViewProps) {
   const lang = useLanguage();
   const hostRef = useRef<HTMLDivElement>(null);
@@ -584,6 +590,11 @@ export function ChartView({
       ? {
           current: alerts.state.forDrawing(styled.id),
           edges: styled.body.kind === "channel",
+          // A channel's alert on either edge has no one level.
+          levelNow: (() => {
+            const a = alerts.state.forDrawing(styled.id);
+            return a && !(styled.body.kind === "channel" && a.direction === "cross") ? alertLevel(a, drawings) : null;
+          })(),
           // The drawing may still be on its way to the engine; the alert waits for it.
           onSet: (direction) => void alerts.state.setForDrawing(styled, direction, drawings.state.settled()),
           onRemove: () => {
@@ -901,6 +912,9 @@ export function ChartView({
             onDelete={deleteStyled}
             onClose={closeStyle}
             onEditText={editStyledText}
+            logScale={priceMode === "log"}
+            logHint={logLineHint}
+            onLogHint={onLogLineHint}
           />
         )}
         {menuEdit && (

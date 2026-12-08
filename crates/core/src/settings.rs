@@ -101,6 +101,12 @@ pub const SETTINGS: &[SettingDef] = &[
         kind: Kind::Int { min: 0, max: 100 },
         default: "70",
     },
+    // The hint on a linear sloped line shown on the log scale (ADR 0015); off once answered.
+    SettingDef {
+        key: "hints.logLine",
+        kind: Kind::Bool,
+        default: "true",
+    },
     SettingDef {
         key: "updates.auto",
         kind: Kind::Bool,

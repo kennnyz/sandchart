@@ -54,11 +54,12 @@ export const channelTool: ToolDef<Channel, ChannelGeom> = {
   placement: { clicks: 3 },
 
   /** While the second point is placed the parallel lies on the base line. */
-  create(points) {
+  create(points, coords) {
     const a = points[0]!;
     const b = points[1] ?? a;
     const c = points[2] ?? b;
-    return { kind: "channel", a: { ...a }, b: { ...b }, c: { ...c }, extendLeft: false, extendRight: false, mid: true };
+    const log = coords.logScale ? { log: true } : {};
+    return { kind: "channel", a: { ...a }, b: { ...b }, c: { ...c }, extendLeft: false, extendRight: false, mid: true, ...log };
   },
 
   timeSpan(body) {

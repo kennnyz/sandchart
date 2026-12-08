@@ -13,6 +13,8 @@ export interface LineAlert {
   current: Alert | undefined;
   /** A channel: the directions name its edges. */
   edges: boolean;
+  /** The level the alert watches now, for a line that can change it (its mode); null without one. */
+  levelNow: string | null;
   onSet(direction: AlertDirection): void;
   onRemove(): void;
 }
@@ -28,6 +30,12 @@ export interface DrawingStyleProps {
   onClose(): void;
   /** Opens the text editor of a drawing that holds text. */
   onEditText(): void;
+  /** The chart is on the log price scale. */
+  logScale: boolean;
+  /** The hint on a linear sloped line on the log scale is still to be shown. */
+  logHint: boolean;
+  /** The hint was answered: it is not shown again. */
+  onLogHint(): void;
 }
 
 const WIDTH = 248;
@@ -125,6 +133,73 @@ function BodyOptions({ body, onBody, onEditText }: { body: DrawingBody; onBody(b
   return null;
 }
 
+type Sloped = Extract<DrawingBody, { kind: "trend" | "channel" }>;
+
+/** The body in a mode: `log` is written only when it is set, as the engine writes it. */
+function withLog(body: Sloped, log: boolean): Sloped {
+  const { log: _, ...rest } = body;
+  return log ? { ...rest, log } : rest;
+}
+
+/**
+ * Where a sloped line is straight: on the linear or on the log price scale (ADR 0015). Under it the
+ * level an active alert watches now, and on the log scale a one-time hint for a linear line.
+ */
+function LineMode(p: { body: Sloped; onBody(b: DrawingBody): void; levelNow: string | null; logScale: boolean; hint: boolean; onHint(): void }) {
+  const { body } = p;
+  const anchors = body.kind === "channel" ? [body.a, body.b, body.c] : [body.a, body.b];
+  // A log line needs prices above zero.
+  const canLog = anchors.every((a) => a.p > 0);
+  const flat = body.a.p === body.b.p;
+  return (
+    <>
+      <div className="ind-field">
+        <span id="dstyle-straight">{t("drawingStyle.straightOn")}</span>
+        <div className="dstyle-widths" role="radiogroup" aria-labelledby="dstyle-straight" data-testid="drawing-style-straight">
+          {(["linear", "log"] as const).map((m) => (
+            <button
+              key={m}
+              className="dstyle-width dstyle-mode"
+              role="radio"
+              data-testid={`dstyle-straight-${m}`}
+              aria-checked={!!body.log === (m === "log")}
+              disabled={m === "log" && !canLog}
+              onClick={() => p.onBody(withLog(body, m === "log"))}
+            >
+              {t(`drawingStyle.straight.${m}`)}
+            </button>
+          ))}
+        </div>
+      </div>
+      {p.levelNow !== null && (
+        <div className="dstyle-note" data-testid="dstyle-level-now">
+          {t("drawingStyle.levelNow", { price: p.levelNow })}
+        </div>
+      )}
+      {p.logScale && p.hint && !body.log && !flat && canLog && (
+        <div className="dstyle-note dstyle-log-hint" data-testid="dstyle-log-hint">
+          <span>{t("drawingStyle.logHint")}</span>
+          <div className="dstyle-log-hint-actions">
+            <button
+              className="text-button"
+              data-testid="dstyle-log-hint-apply"
+              onClick={() => {
+                p.onBody(withLog(body, true));
+                p.onHint();
+              }}
+            >
+              {t("drawingStyle.logHintApply")}
+            </button>
+            <button className="text-button" data-testid="dstyle-log-hint-dismiss" onClick={p.onHint}>
+              {t("drawingStyle.logHintDismiss")}
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 const DIRECTIONS: readonly AlertDirection[] = ["cross", "above", "below"];
 
 /** Direction, and set or remove: a changed direction of a set alert arms it again with it. */
@@ -176,7 +251,7 @@ function AlertSection({ alert }: { alert: LineAlert }) {
  * options of its kind, its alert (lines only), lock and delete. Every style change applies at once and is one undo step.
  * Esc closes, Tab stays inside.
  */
-export function DrawingStyle({ edit, alert, palette, hostWidth, hostHeight, onChange, onDelete, onClose, onEditText }: DrawingStyleProps) {
+export function DrawingStyle({ edit, alert, palette, hostWidth, hostHeight, onChange, onDelete, onClose, onEditText, logScale, logHint, onLogHint }: DrawingStyleProps) {
   const ref = useRef<HTMLDivElement>(null);
   const d = edit.drawing;
   const key = drawingLabelKey(d.body);
@@ -287,6 +362,16 @@ export function DrawingStyle({ edit, alert, palette, hostWidth, hostHeight, onCh
         <Toggle id="dstyle-dash" label={t("drawingStyle.dash")} checked={d.style.dash} onChange={(on) => style({ dash: on })} />
       )}
       <BodyOptions body={d.body} onBody={(body) => onChange({ body })} onEditText={onEditText} />
+      {(d.body.kind === "trend" || d.body.kind === "channel") && (
+        <LineMode
+          body={d.body}
+          onBody={(body) => onChange({ body })}
+          levelNow={alert?.current?.active ? alert.levelNow : null}
+          logScale={logScale}
+          hint={logHint}
+          onHint={onLogHint}
+        />
+      )}
       {alert && <AlertSection alert={alert} />}
       <Toggle id="dstyle-lock" label={t("drawingStyle.lock")} checked={d.locked} onChange={(on) => onChange({ locked: on })} />
       <div className="note-editor-footer dstyle-footer">
