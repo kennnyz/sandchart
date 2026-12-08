@@ -613,8 +613,8 @@ export interface MockBackend extends Backend {
   emitLive(e: LiveEvent): void;
   /** The text of the last `replaySave`, or null. */
   replayFile(): string | null;
-  /** The last saved snapshot: its name, size in bytes and pixel size from the PNG header; or null. */
-  lastSnapshot(): { name: string; bytes: number; width: number; height: number } | null;
+  /** The last saved or copied snapshot: where it went, its name, size in bytes and pixel size from the PNG header; or null. */
+  lastSnapshot(): { to: "file" | "clipboard"; name: string; bytes: number; width: number; height: number } | null;
   /** Drives mock agent sessions, as the MCP server writes them (TEST-ONLY). */
   agent: MockAgentControl;
 }
@@ -768,7 +768,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
   const modules = createMockModules({ candles: opts.candles, ...opts.modules });
   let session: MockSession | null = null;
   let savedReplay: string | null = null;
-  let savedSnapshot: { name: string; png: Uint8Array } | null = null;
+  let savedSnapshot: { to: "file" | "clipboard"; name: string; png: Uint8Array } | null = null;
   // ---- Agent sessions: TEST-ONLY copy of the engine's follow loop (agent.rs, ADR 0009). ----
   const agents = new Map<string, MockAgent>();
   let lastAgent: MockAgent | null = null;
@@ -1495,16 +1495,21 @@ export function createMockBackend(opts: MockOptions): MockBackend {
 
     lastSnapshot() {
       if (!savedSnapshot) return null;
-      const { name, png } = savedSnapshot;
+      const { to, name, png } = savedSnapshot;
       const v = new DataView(png.buffer, png.byteOffset, png.byteLength);
       // The IHDR chunk follows the 8-byte signature and its 8-byte header: width, then height.
-      return { name, bytes: png.byteLength, width: v.getUint32(16), height: v.getUint32(20) };
+      return { to, name, bytes: png.byteLength, width: v.getUint32(16), height: v.getUint32(20) };
     },
 
     async snapshotSave(png, name) {
       await delay();
-      savedSnapshot = { name, png };
+      savedSnapshot = { to: "file", name, png };
       return name;
+    },
+
+    async snapshotCopy(png) {
+      await delay();
+      savedSnapshot = { to: "clipboard", name: "", png };
     },
 
     agent: agentControl,

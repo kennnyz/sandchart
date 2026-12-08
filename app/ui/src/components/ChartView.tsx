@@ -1,5 +1,5 @@
-import { Bell, BellOff, ChevronsDown, ChevronsUp, EyeOff, ImageDown, Lock, LockOpen, Settings, Settings2, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Bell, BellOff, ChevronsDown, ChevronsUp, Copy, EyeOff, ImageDown, Lock, LockOpen, Settings, Settings2, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react";
 import type { Backend, ConnectionState, Drawing, InstrumentId, MarkNote, TimeframeCode } from "../backend/types";
 import { Chart, type AlertMenuAt, type ChartMenuAt, type PriceMenuAt } from "../chart/chart";
 import type { LineText, ReplayAction } from "../chart/replay";
@@ -54,6 +54,8 @@ export interface ChartViewProps {
   snapshotAlerts: boolean;
   /** Shows a short message in the status bar. */
   onNotice: (text: string) => void;
+  /** Set to what copies an image of the chart, for the camera button and Alt+C. */
+  copyImageRef: MutableRefObject<(() => void) | null>;
   /** The Heikin Ashi notice was dismissed once; `onHeikinNoticeSeen` dismisses it. */
   heikinNoticeSeen: boolean;
   onHeikinNoticeSeen: () => void;
@@ -288,6 +290,7 @@ export function ChartView({
   snapshotMark,
   snapshotAlerts,
   onNotice,
+  copyImageRef,
   heikinNoticeSeen,
   onHeikinNoticeSeen,
   connection,
@@ -736,10 +739,10 @@ export function ChartView({
       }
     });
   };
-  // The chart as a PNG: the base layer at the last bar with the legend and the brand strip, saved where the user picks.
-  const saveImage = async () => {
+  // The chart as a PNG: the base layer at the last bar with the legend and the brand strip.
+  const chartImage = async (): Promise<{ png: Uint8Array; name: string } | null> => {
     const inst = state?.instrument;
-    if (!chart || !inst || chart.count === 0) return;
+    if (!chart || !inst || chart.count === 0) return null;
     const last = chart.count - 1;
     const candle = chart.candle(last);
     const subtitle = `${tfLabel(tf)} · ${sourceName(source)}${chartTypeDef(chartType).synthetic ? ` · ${t(chartTypeDef(chartType).labelKey)}` : ""}`;
@@ -757,31 +760,51 @@ export function ChartView({
         : null;
     const stamp = new Date(now()).toISOString();
     const name = `${symbol}-${tfLabel(tf)}-${stamp.slice(0, 10)}-${stamp.slice(11, 13)}${stamp.slice(14, 16)}.png`;
+    const blob = await chart.snapshot({
+      legend: legendLines({
+        symbol,
+        subtitle,
+        candle,
+        prevClose: chart.candle(last - 1)?.close ?? null,
+        priceScale: inst.priceScale,
+        qtyScale: inst.qtyScale,
+        theme,
+      }),
+      indicators: new Map(rows),
+      volume,
+      brand: snapshotMark
+        ? { right: `${symbol} · ${tfLabel(tf)} · ${sourceName(source)} · ${stamp.slice(0, 10)} ${stamp.slice(11, 16)} UTC` }
+        : null,
+      alerts: snapshotAlerts,
+    });
+    return { png: new Uint8Array(await blob.arrayBuffer()), name };
+  };
+  // Saved where the user picks.
+  const saveImage = async () => {
     try {
-      const blob = await chart.snapshot({
-        legend: legendLines({
-          symbol,
-          subtitle,
-          candle,
-          prevClose: chart.candle(last - 1)?.close ?? null,
-          priceScale: inst.priceScale,
-          qtyScale: inst.qtyScale,
-          theme,
-        }),
-        indicators: new Map(rows),
-        volume,
-        brand: snapshotMark
-          ? { right: `${symbol} · ${tfLabel(tf)} · ${sourceName(source)} · ${stamp.slice(0, 10)} ${stamp.slice(11, 16)} UTC` }
-          : null,
-        alerts: snapshotAlerts,
-      });
-      const where = await backend.snapshotSave(new Uint8Array(await blob.arrayBuffer()), name);
+      const image = await chartImage();
+      if (!image) return;
+      const where = await backend.snapshotSave(image.png, image.name);
       if (where !== null) onNotice(t("snapshot.saved", { name: where.split(/[\\/]/).pop() ?? where }));
     } catch (e) {
-      console.error("snapshot failed", e);
+      console.error("snapshot save failed", e);
       onNotice(t("snapshot.failed"));
     }
   };
+  const copyImage = async () => {
+    try {
+      const image = await chartImage();
+      if (!image) return;
+      await backend.snapshotCopy(image.png);
+      onNotice(t("snapshot.copied"));
+    } catch (e) {
+      console.error("snapshot copy failed", e);
+      onNotice(t("snapshot.copyFailed"));
+    }
+  };
+  useEffect(() => {
+    copyImageRef.current = () => void copyImage();
+  });
 
   const logItem: MenuItem = {
     id: "log",
@@ -830,6 +853,7 @@ export function ChartView({
       { id: "sep-volume", separator: true },
       logItem,
       { id: "sep-scale", separator: true },
+      { id: "copyImage", label: t("chartMenu.copyImage"), icon: Copy, shortcut: altShortcutLabel("C"), onSelect: pick(() => void copyImage()) },
       { id: "saveImage", label: t("chartMenu.saveImage"), icon: ImageDown, onSelect: pick(() => void saveImage()) },
       { id: "sep-image", separator: true },
       { id: "settings", label: t("chartMenu.settings"), icon: Settings, onSelect: pick(onChartSettings) },

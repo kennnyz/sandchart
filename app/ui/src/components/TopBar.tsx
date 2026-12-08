@@ -1,8 +1,8 @@
-import { ChevronDown, Rewind, Moon, PanelRightOpen, Settings, SquareFunction, Sun } from "lucide-react";
+import { Camera, ChevronDown, Rewind, Moon, PanelRightOpen, Settings, SquareFunction, Sun } from "lucide-react";
 import type { ConnectionState, InstrumentId, TimeframeCode } from "../backend/types";
 import { t } from "../i18n";
 import type { ReplayPhase } from "../state/replay";
-import { shortcutLabel, sourceName } from "../labels";
+import { altShortcutLabel, shortcutLabel, sourceName } from "../labels";
 import { TimeframePicker } from "./TimeframePicker";
 import { ChartTypeButton } from "./ChartTypeButton";
 import type { ChartTypeId } from "../chart/types/registry";
@@ -21,6 +21,8 @@ export interface TopBarProps {
   theme: "dark" | "light";
   onTheme: (t: "dark" | "light") => void;
   onSettings: () => void;
+  /** Copies an image of the chart. */
+  onCopyImage: () => void;
   onSearch: () => void;
   onIndicators: () => void;
   /** Off: the button starts picking a replay start; otherwise it ends the replay. */
@@ -99,6 +101,16 @@ export function TopBar(p: TopBarProps) {
         <span className="dot" data-state={p.moduleOff ? "off" : p.connection} />
         {t(p.moduleOff ? "conn.moduleOff" : `conn.${p.connection}`)}
       </div>
+      <button
+        className="icon-button"
+        data-testid="camera-button"
+        title={`${t("snapshot.button")} (${altShortcutLabel("C")})`}
+        aria-label={t("snapshot.button")}
+        disabled={!p.current}
+        onClick={p.onCopyImage}
+      >
+        <Camera size={16} />
+      </button>
       <button
         className="icon-button"
         data-testid="theme-button"

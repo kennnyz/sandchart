@@ -370,6 +370,7 @@ test("the_countdown_is_off_in_the_settings_and_in_a_replay", async ({ page }) =>
 });
 
 interface SnapshotInfo {
+  to: "file" | "clipboard";
   name: string;
   bytes: number;
   width: number;
@@ -412,6 +413,7 @@ for (const lang of ["en", "ru"] as const) {
     await page.getByTestId("chart-menu-saveImage").click();
     await expect.poll(() => lastSnapshot(page)).not.toBeNull();
     const snap = (await lastSnapshot(page))!;
+    expect(snap.to).toBe("file");
     expect(snap.name).toBe("BTCUSDT-1h-2026-11-26-2305.png");
     // The chart area plus the 28 px strip, at least twice the CSS size.
     const k = snap.width / box.width;
@@ -463,3 +465,35 @@ test("image_settings_drop_the_brand_and_add_the_alerts", async ({ page }) => {
   const priceText = mockPrice(alertPrice);
   expect(d.text).toContain(priceText);
 });
+
+for (const lang of ["en", "ru"] as const) {
+  test(`the_camera_alt_c_and_the_menu_copy_an_image_in_${lang}`, async ({ page }, info) => {
+    await page.addInitScript((l) => {
+      if (localStorage.getItem("sandchart.mock.settings") === null) localStorage.setItem("sandchart.mock.settings", JSON.stringify({ "appearance.language": l }));
+    }, lang);
+    await openApp(page);
+    const copied = lang === "en" ? "Image copied" : "Снимок скопирован";
+    const camera = page.getByTestId("camera-button");
+    await expect(camera).toHaveAttribute("aria-label", lang === "en" ? "Copy chart image" : "Копировать снимок графика");
+    await camera.click();
+    await expect(page.getByTestId("status-notice")).toHaveText(copied);
+    const snap = (await lastSnapshot(page))!;
+    expect(snap.to).toBe("clipboard");
+    const box = await chartBox(page);
+    expect(snap.height).toBe(Math.round((box.height + 28) * (snap.width / box.width)));
+    await shot(page, info, `snapshot-copied-${lang}`);
+
+    await expect(page.getByTestId("status-notice")).toHaveCount(0, { timeout: 4000 });
+    const before = (await snapshotDebug(page)).size;
+    await page.keyboard.press("Alt+KeyC");
+    await expect(page.getByTestId("status-notice")).toHaveText(copied);
+    expect((await lastSnapshot(page))!.to).toBe("clipboard");
+    expect((await snapshotDebug(page)).size).toEqual(before);
+
+    await page.mouse.click(box.x + box.plotW / 2, box.y + box.height * 0.4, { button: "right" });
+    await expect(page.getByTestId("chart-menu-copyImage")).toContainText(/⌥C|Alt\+C/);
+    await shot(page, info, `chart-menu-image-${lang}`);
+    await page.getByTestId("chart-menu-saveImage").click();
+    await expect.poll(async () => (await lastSnapshot(page))!.to).toBe("file");
+  });
+}

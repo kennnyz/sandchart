@@ -12,10 +12,12 @@ use sandchart_core::replay::Command;
 use sandchart_core::{InstrumentId, Timeframe};
 use sandchart_engine::{Engine, EngineError};
 use tauri::async_runtime::{JoinHandle, spawn, spawn_blocking};
+use tauri::image::Image;
 use tauri::ipc::Channel;
 use tauri::ipc::{InvokeBody, Request};
 use tauri::plugin::PermissionState;
 use tauri::{AppHandle, State};
+use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
 
@@ -571,6 +573,27 @@ pub async fn snapshot_save(app: AppHandle, request: Request<'_>) -> CmdResult<Op
         std::fs::write(&path, bytes)
             .map_err(|e| ProblemDto::other(format!("cannot write {}: {e}", path.display())))?;
         Ok(Some(path.display().to_string()))
+    })
+    .await
+    .map_err(ProblemDto::other)?
+}
+
+/// Puts an image of the chart on the clipboard: a PNG sent as the raw request body, decoded to
+/// pixels here. The clipboard plugin's JavaScript API stays closed.
+#[tauri::command]
+pub async fn snapshot_copy(app: AppHandle, request: Request<'_>) -> CmdResult<()> {
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err(ProblemDto::other("the image must be sent as raw bytes"));
+    };
+    if !bytes.starts_with(PNG_SIGNATURE) {
+        return Err(ProblemDto::other("the image is not a PNG file"));
+    }
+    let bytes = bytes.clone();
+    spawn_blocking(move || {
+        let image = Image::from_bytes(&bytes).map_err(ProblemDto::other)?;
+        app.clipboard()
+            .write_image(&image)
+            .map_err(ProblemDto::other)
     })
     .await
     .map_err(ProblemDto::other)?

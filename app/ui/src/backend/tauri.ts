@@ -126,6 +126,7 @@ export const tauriBackend: Backend = {
   replayOpen: (bytes) => invoke("replay_open", bytes),
   replayExit: () => invoke("replay_exit"),
   snapshotSave: (png, name) => invoke("snapshot_save", png, { headers: { "x-file-name": name } }),
+  snapshotCopy: (png) => invoke("snapshot_copy", png),
   replayMarks: (tf) => invoke("replay_marks", { tf }),
   async replayMarkIndicators(tf, fromTime) {
     const wire = await invoke<WireResult[]>("replay_mark_indicators", { tf, fromTime });

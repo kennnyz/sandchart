@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { backend, firstUpdateCheckMs } from "./backend";
 import type { ConnectionState, Instrument, InstrumentId, TimeframeCode } from "./backend/types";
 import { withCandles } from "./chart/candleColors";
@@ -7,7 +7,7 @@ import { ChartView, Loading } from "./components/ChartView";
 import { DrawingToolbar } from "./components/DrawingToolbar";
 import { IndicatorsDialog } from "./components/IndicatorsDialog";
 import { Settings, type SettingsSection } from "./components/Settings";
-import { chartTypeKey, helpKey, settingsKey, volumeKey } from "./shortcuts";
+import { chartTypeKey, copyImageKey, helpKey, settingsKey, volumeKey } from "./shortcuts";
 import { markPointerFocus } from "./focus";
 import { StatusBar } from "./components/StatusBar";
 import { tfLabel } from "./components/TimeframePicker";
@@ -53,6 +53,8 @@ export function App() {
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   // A message of the last action in the status bar, gone after two seconds.
   const [notice, setNotice] = useState<{ text: string; n: number } | null>(null);
+  // What copies an image of the chart; the chart view sets it.
+  const copyImageRef = useRef<(() => void) | null>(null);
   const showNotice = useCallback((text: string) => setNotice((p) => ({ text, n: (p?.n ?? 0) + 1 })), []);
   useEffect(() => {
     if (!notice) return;
@@ -243,9 +245,14 @@ export function App() {
   }, []);
   const closeSettings = useCallback(() => setSettingsSection(null), []);
 
-  // Alt+1..5 picks a chart type and Alt+V moves the volume on (by the physical key: on macOS Alt changes the typed character).
+  // Alt+1..5 picks a chart type, Alt+V moves the volume on and Alt+C copies an image (by the physical key: on macOS Alt changes the typed character).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (copyImageKey(e)) {
+        e.preventDefault();
+        copyImageRef.current?.();
+        return;
+      }
       if (volumeKey(e)) {
         // Alt+V: over the price, in a pane, hidden, and round again.
         e.preventDefault();
@@ -302,6 +309,7 @@ export function App() {
         theme={themeName}
         onTheme={changeTheme}
         onSettings={() => setSettingsSection("appearance")}
+        onCopyImage={() => copyImageRef.current?.()}
         onSearch={() => setSearchMode("open")}
         onIndicators={() => setIndicatorsOpen(true)}
         replayPhase={replayPhase}
@@ -344,6 +352,7 @@ export function App() {
               snapshotMark={snapshotMark}
               snapshotAlerts={snapshotAlerts}
               onNotice={showNotice}
+              copyImageRef={copyImageRef}
               heikinNoticeSeen={heikinNoticeSeen}
               onHeikinNoticeSeen={() => void settings.set("chart.heikinNoticeSeen", true)}
               connection={connection}
