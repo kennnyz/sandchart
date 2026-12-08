@@ -140,17 +140,24 @@ impl Engine {
         }
         candles.sort_by_key(|c| c.open_time);
 
-        store.upsert_instruments(&[Instrument {
-            id: id.clone(),
-            base: symbol.to_owned(),
-            quote: String::new(),
-            price_scale,
-            qty_scale,
-        }])?;
+        // New scales delete the pair's candles of every timeframe, which are in the old ticks.
+        let rescaled = !store
+            .upsert_instruments(&[Instrument {
+                id: id.clone(),
+                base: symbol.to_owned(),
+                quote: String::new(),
+                price_scale,
+                qty_scale,
+            }])?
+            .is_empty();
         store.upsert_candles(&id, tf, &candles)?;
         // The bar cache is never locked while the store is (see `indicators.rs`).
         drop(store);
-        self.shared.drop_bars(&id, tf);
+        if rescaled {
+            self.shared.drop_bars_for(&id);
+        } else {
+            self.shared.drop_bars(&id, tf);
+        }
         Ok(id)
     }
 }

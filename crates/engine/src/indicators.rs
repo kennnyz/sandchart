@@ -575,6 +575,15 @@ impl Shared {
         }
     }
 
+    /// Drops the cached bars of `id` of any timeframe, after its candles were deleted. Must
+    /// not be called while the store is locked.
+    pub(crate) fn drop_bars_for(&self, id: &InstrumentId) {
+        let mut state = self.bar_state();
+        if state.cache.as_ref().is_some_and(|c| c.key.0 == *id) {
+            state.cache = None;
+        }
+    }
+
     /// Drops the cached bars when they are of one of `sources`, after their candles were
     /// deleted. Must not be called while the store is locked.
     pub(crate) fn drop_bars_of(&self, sources: &[&str]) {

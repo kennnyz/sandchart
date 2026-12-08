@@ -208,9 +208,36 @@ impl Store {
         migrations::down_to(&mut self.conn, version)
     }
 
-    pub fn upsert_instruments(&mut self, items: &[Instrument]) -> Result<(), StoreError> {
+    /// Inserts or updates `items`. Returns `(old, new)` for every stored instrument whose
+    /// price or quantity scale changed: its cached candles of every timeframe are in the old
+    /// ticks, so they and its history starts are deleted in the same transaction. Nothing
+    /// the user made (drawings, alerts) is touched.
+    pub fn upsert_instruments(
+        &mut self,
+        items: &[Instrument],
+    ) -> Result<Vec<(Instrument, Instrument)>, StoreError> {
         let tx = write(&mut self.conn)?;
+        let mut changed = Vec::new();
         {
+            let mut old_of = tx.prepare_cached(
+                "SELECT source, symbol, base, quote, price_scale, qty_scale
+                 FROM instruments WHERE source = ?1 AND symbol = ?2",
+            )?;
+            let mut drop_candles =
+                tx.prepare_cached("DELETE FROM candles WHERE source = ?1 AND symbol = ?2")?;
+            let mut drop_starts =
+                tx.prepare_cached("DELETE FROM history_start WHERE source = ?1 AND symbol = ?2")?;
+            for i in items {
+                let key = params![i.id.source, i.id.symbol];
+                let Some(old) = old_of.query_row(key, instrument_from_row).optional()? else {
+                    continue;
+                };
+                if (old.price_scale, old.qty_scale) != (i.price_scale, i.qty_scale) {
+                    drop_candles.execute(key)?;
+                    drop_starts.execute(key)?;
+                    changed.push((old, i.clone()));
+                }
+            }
             let mut stmt = tx.prepare_cached(
                 "INSERT INTO instruments (source, symbol, base, quote, price_scale, qty_scale)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -232,7 +259,7 @@ impl Store {
             }
         }
         tx.commit()?;
-        Ok(())
+        Ok(changed)
     }
 
     pub fn instrument(&self, id: &InstrumentId) -> Result<Option<Instrument>, StoreError> {

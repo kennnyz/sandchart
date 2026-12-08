@@ -874,12 +874,11 @@ async fn known_defect_a_short_catch_up_page_leaves_a_hole_in_the_cache() {
     assert_eq!(stored, hole);
 }
 
-/// Known defect: when the exchange changes a pair's price step, the instrument's
-/// `price_scale` is overwritten while the cached candles stay in the old ticks, and the next
-/// page in new ticks joins them: one series at two scales. Asserts today's result; a fix
-/// drops (or rescales) the pair's cached candles when its scale changes.
+/// When the exchange changes a pair's price step, its cached candles (in the old ticks) are
+/// deleted by the instrument sync, so the next load fetches the series again in the new
+/// ticks instead of joining the old ones.
 #[tokio::test]
-async fn known_defect_cached_candles_keep_the_old_ticks_when_the_price_step_changes() {
+async fn a_new_price_step_resets_the_pairs_cached_candles() {
     let f = fixture(&["BTCUSDT"]).await;
     f.provider.push_page(Ok(vec![candle(2), candle(1)]));
     f.engine
@@ -894,15 +893,13 @@ async fn known_defect_cached_candles_keep_the_old_ticks_when_the_price_step_chan
     };
     f.provider.set_instruments(vec![finer]);
     f.engine.sync_instruments("fake").await.unwrap();
-    let in_new_ticks = |c: Candle| Candle {
-        open: c.open * 10,
-        high: c.high * 10,
-        low: c.low * 10,
-        close: c.close * 10,
-        ..c
-    };
-    f.provider
-        .push_page(Ok(vec![in_new_ticks(candle(1)), in_new_ticks(candle(0))]));
+    let stored = f
+        .store()
+        .candles_before(&id("BTCUSDT"), Timeframe::H1, None, 10)
+        .unwrap();
+    assert_eq!(stored, vec![], "the candles in the old ticks are gone");
+    let fresh = vec![in_new_ticks(candle(1)), in_new_ticks(candle(0))];
+    f.provider.push_page(Ok(fresh.clone()));
 
     let page = f
         .engine
@@ -910,14 +907,48 @@ async fn known_defect_cached_candles_keep_the_old_ticks_when_the_price_step_chan
         .await
         .unwrap();
     assert_eq!(page.instrument.price_scale, 3);
+    assert_eq!(page.candles, fresh);
+}
+
+/// A live stream opened before the price step changed delivers candles in the old ticks: it
+/// stops storing them, so the reset cache does not mix the two scales again.
+#[tokio::test]
+async fn a_live_stream_in_the_old_ticks_stores_nothing_after_the_price_step_changes() {
+    let f = fixture(&["BTCUSDT"]).await;
+    let mut handle = f
+        .engine
+        .subscribe_live(&id("BTCUSDT"), Timeframe::H1)
+        .unwrap();
+    f.live_tx.send(live(2, true)).unwrap();
+    next_event(&mut handle).await;
+
+    f.provider.set_instruments(vec![Instrument {
+        price_scale: 3,
+        ..inst("BTCUSDT")
+    }]);
+    f.engine.sync_instruments("fake").await.unwrap();
+    f.live_tx.send(live(1, true)).unwrap();
+    // The chart still gets it: it shows the pair at the scale it opened with.
     assert_eq!(
-        page.candles,
-        vec![
-            candle(2), // still at two decimals: a tenth of its price at the new scale
-            in_new_ticks(candle(1)),
-            in_new_ticks(candle(0)),
-        ]
+        next_event(&mut handle).await,
+        LiveEvent::Candle(live(1, true).unwrap())
     );
+    let stored = f
+        .store()
+        .candles_before(&id("BTCUSDT"), Timeframe::H1, None, 10)
+        .unwrap();
+    assert_eq!(stored, vec![]);
+}
+
+/// `c` at three decimals instead of two.
+fn in_new_ticks(c: Candle) -> Candle {
+    Candle {
+        open: c.open * 10,
+        high: c.high * 10,
+        low: c.low * 10,
+        close: c.close * 10,
+        ..c
+    }
 }
 
 #[tokio::test]
