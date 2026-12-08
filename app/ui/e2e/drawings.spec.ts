@@ -1284,3 +1284,27 @@ test("horizontal_ray_runs_from_its_point_to_the_right", async ({ page }) => {
   expect((await settled(page)).drawingsPainted).toBe(1);
   expect(isBlue(await basePixel(page, cx + 200, y))).toBe(true);
 });
+
+test("vertical_line_snaps_to_a_bar_and_tags_its_time", async ({ page }) => {
+  const plot = await openChart(page);
+  const cx = Math.round(plot.left + plot.width / 2);
+  await page.keyboard.press("Alt+KeyI");
+  await expect(page.getByTestId("tool-group-lines")).toHaveAttribute("data-tool", "vline");
+  await page.mouse.click(cx + 3, plot.top + 100);
+  const [line] = await storedCount(page, 1);
+  expect(line!.body.kind).toBe("vline");
+  // On a bar's open time.
+  expect(line!.body.t! % 60_000).toBe(0);
+  await page.mouse.move(plot.left + 20, plot.top + 20);
+  await nextFrame(page);
+  const x = await page.evaluate(() => (window as unknown as { __sandchartDebug: { selectedHandles: { x: number }[] } }).__sandchartDebug.selectedHandles[0]!.x);
+  const px = Math.round(plot.left + x);
+  const ys = [0.2, 0.5, 0.8].map((k) => Math.round(plot.top + plot.height * k));
+  for (const y of ys) expect((await Promise.all([-1, 0, 1].map((d) => basePixel(page, px + d, y)))).some(isBlue)).toBe(true);
+  // The time tag on the axis below it, in the line's colour.
+  const tagY = Math.round(plot.top + plot.height + 13);
+  expect((await Promise.all([-6, 0, 6].map((d) => basePixel(page, px + d, tagY)))).some(isBlue)).toBe(true);
+  await page.reload();
+  await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
+  expect((await settled(page)).drawingsPainted).toBe(1);
+});

@@ -148,6 +148,8 @@ export interface LayerHost {
 
 /** Draws a price tag on the axis of the given canvas: price in ticks, background colour. */
 export type TagFn = (price: number, color: string) => void;
+/** Draws a time tag on the time axis of the given canvas at `x` (CSS px of the plot): time in ms, background colour. */
+export type TimeTagFn = (x: number, time: number, color: string) => void;
 
 interface CacheEntry {
   drawing: Drawing;
@@ -551,7 +553,7 @@ export class DrawingLayer {
   // ---- Painting ----
 
   /** Stored drawings, on the base layer after the indicators; `c` maps this frame. */
-  paintBase(ctx: CanvasRenderingContext2D, c: Coords, dpr: number, theme: ChartTheme, tag: TagFn): void {
+  paintBase(ctx: CanvasRenderingContext2D, c: Coords, dpr: number, theme: ChartTheme, tag: TagFn, timeTag?: TimeTagFn): void {
     this.coords = c;
     let painted = 0;
     if (c.count > 0 && c.plotW > 0 && c.priceH > 0) {
@@ -572,7 +574,9 @@ export class DrawingLayer {
       ctx.restore();
       for (const d of this.state.drawings) {
         const tool = this.visibleTool(d);
-        if (tool?.axisPrices && !isDragged(d.id)) for (const p of tool.axisPrices(d.body)) tag(p, color(theme, d.style));
+        if (!tool || isDragged(d.id)) continue;
+        for (const p of tool.axisPrices?.(d.body) ?? NONE) tag(p, color(theme, d.style));
+        for (const t of tool.axisTimes?.(d.body) ?? NONE) timeTag?.(c.x(t), t, color(theme, d.style));
       }
       this.paintBells(ctx, c, dpr, theme, isDragged);
     }
@@ -605,7 +609,7 @@ export class DrawingLayer {
   }
 
   /** Hover halo, handles, and the drawing being dragged or placed, on the overlay. */
-  paintOverlay(ctx: CanvasRenderingContext2D, dpr: number, theme: ChartTheme, tag: TagFn): void {
+  paintOverlay(ctx: CanvasRenderingContext2D, dpr: number, theme: ChartTheme, tag: TagFn, timeTag?: TimeTagFn): void {
     const c = this.coords;
     const debug = chartDebug();
     if (debug) {
@@ -625,6 +629,7 @@ export class DrawingLayer {
     const s = this.state;
     const e = this.edit?.moved ? this.edit : null;
     const tags: [number, string][] = [];
+    const timeTags: [number, string][] = [];
     begin(ctx, c, dpr);
 
     const dragging = (id: string) => e?.ids.has(id) === true;
@@ -646,6 +651,7 @@ export class DrawingLayer {
       paintHandles(ctx, tool.handles(g), color(theme, d.style), theme);
       if (tool.markers) paintHandles(ctx, tool.markers(g), color(theme, d.style), theme);
       for (const p of tool.axisPrices?.(item.body) ?? []) tags.push([p, color(theme, d.style)]);
+      for (const t of tool.axisTimes?.(item.body) ?? []) timeTags.push([t, color(theme, d.style)]);
     }
     if (debug) {
       debug.selectedHandles = [];
@@ -685,6 +691,7 @@ export class DrawingLayer {
       const col = color(theme, DEFAULT_STYLE);
       if (s.points.length > 0 && !stroke) paintHandles(ctx, points.map((a) => ({ x: c.x(a.t), y: c.y(a.p) })), col, theme);
       for (const p of placing.axisPrices?.(body) ?? []) tags.push([p, col]);
+      for (const t of placing.axisTimes?.(body) ?? []) timeTags.push([t, col]);
     }
     const snap = this.snapPreview();
     if (snap) paintSnap(ctx, snap, theme);
@@ -699,6 +706,7 @@ export class DrawingLayer {
     }
     ctx.restore();
     for (const [p, col] of tags) tag(p, col);
+    for (const [t, col] of timeTags) timeTag?.(c.x(t), t, col);
   }
 
   // ---- Pointer input (CSS px inside the price plot) ----

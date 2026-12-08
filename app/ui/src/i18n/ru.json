@@ -129,6 +129,7 @@
   "tools.ray": "Луч",
   "tools.extended": "Продлённая линия",
   "tools.hray": "Горизонтальный луч",
+  "tools.vline": "Вертикальная линия",
   "tools.label": "Инструменты рисования",
   "tools.title": "{name} ({shortcut})",
   "tools.trend": "Трендовая линия",

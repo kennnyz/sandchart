@@ -16,7 +16,7 @@ import { cmdHeld, macContextClick } from "./drawings/keys";
 import type { Box, ToolId } from "./drawings/registry";
 import type { DrawingChange } from "./drawings/state";
 import { alignOffset, hasOwnPane, layoutPanes, overlayRange, paneRange, seriesValues, type IndicatorLayer } from "./indicators";
-import { draw, drawingTag, drawOverlay, plotSize, priceAxisWidth, RenderBuffers, type Crosshair, type FrameInput, type Series } from "./render";
+import { draw, drawingTag, drawingTimeTag, drawOverlay, plotSize, priceAxisWidth, RenderBuffers, type Crosshair, type FrameInput, type Series } from "./render";
 import { onPlus, paintPlus, plusX } from "./plus";
 import type { IndicatorFrame } from "./renderIndicators";
 import { recordPills } from "./drawings/label";
@@ -938,8 +938,13 @@ export class Chart {
     // Under the drawings: a line the user drew at the same price stays on top.
     this.alertLevels.paintBase(this.ctx, coords, this.dpr, this.theme, this.instrument);
     for (const p of this.alertLevels.axisPrices()) drawingTag(this.ctx, f, this.buffers, p, this.theme.alert);
-    this.drawings.paintBase(this.ctx, coords, this.dpr, this.theme, (p, color) =>
-      drawingTag(this.ctx, f, this.buffers, p, color),
+    this.drawings.paintBase(
+      this.ctx,
+      coords,
+      this.dpr,
+      this.theme,
+      (p, color) => drawingTag(this.ctx, f, this.buffers, p, color),
+      (x, t, color) => drawingTimeTag(this.ctx, f, this.buffers, x, t, color),
     );
     this.marks.paintBase(this.ctx, coords, this.dpr, this.theme);
     // The replay's labels (cut tag, trade labels) are recorded, so the marks' labels keep clear of them.
@@ -1001,7 +1006,13 @@ export class Chart {
     this.reportMarksHover(inPlot && m ? this.marks.hoverAt(m.x, m.y) : null);
     const octx = this.octx;
     drawOverlay(f, octx, inPlot ? ch : null, this.buffers, () => {
-      this.drawings.paintOverlay(octx, this.dpr, this.theme, (p, color) => drawingTag(octx, f, this.buffers, p, color));
+      this.drawings.paintOverlay(
+        octx,
+        this.dpr,
+        this.theme,
+        (p, color) => drawingTag(octx, f, this.buffers, p, color),
+        (x, t, color) => drawingTimeTag(octx, f, this.buffers, x, t, color),
+      );
       if (this.pickCb && inPlot && this.crosshairIndex !== null) {
         const x = indexToX(this.view, this.crosshairIndex, plotW);
         this.replay.paintPick(octx, x, plotW, plotH, this.dpr, this.theme);

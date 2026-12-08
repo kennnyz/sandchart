@@ -374,7 +374,7 @@ export function drawOverlay(
     const left = Math.floor((lx - half) * dpr) - px;
     ctx.fillRect(left, ph + px, Math.ceil((lx + half) * dpr) + px - left, H - ph - px);
   }
-  timeLabel(ctx, th, chTime, chX, ph, pw, dpr);
+  timeLabel(ctx, chTime, chX, ph, pw, dpr, th.crosshairLabelBg, th.fg);
 }
 
 /**
@@ -400,6 +400,34 @@ export function drawingTag(ctx: CanvasRenderingContext2D, f: FrameInput, buf: Re
   ctx.font = buf.axisFont(dpr);
   ctx.textBaseline = "middle";
   priceLabel(ctx, formatPrice(price, f.priceDecimals), y, pw, W, dpr, bg, th.bg);
+}
+
+/**
+ * A drawing's time tag on the time axis at `xCss` (a vertical line's), `bg` with the chart ground
+ * as text: the time labels it would crowd are covered first. Nothing outside the plot's width.
+ */
+export function drawingTimeTag(ctx: CanvasRenderingContext2D, f: FrameInput, buf: RenderBuffers, xCss: number, time: number, bg: string): void {
+  const { dpr, theme: th } = f;
+  const { plotW, plotH } = plotSize(f.width, f.height, f.axisWidth);
+  if (!(xCss >= 0 && xCss <= plotW) || plotH <= 0) return;
+  const pw = Math.round(plotW * dpr);
+  const ph = Math.round(plotH * dpr);
+  const H = Math.round(f.height * dpr);
+  const px = Math.max(1, Math.round(dpr));
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.font = buf.axisFont(dpr);
+  ctx.textBaseline = "middle";
+  const text = formatCrosshairTime(time, f.tf, true);
+  const half = ctx.measureText(text).width / 2 / dpr + LABEL_PAD;
+  ctx.fillStyle = th.bg;
+  for (let k = 0; k < buf.timeLabelCount; k++) {
+    const lx = buf.timeLabelX[k]!;
+    const lh = buf.timeLabelHalf[k]!;
+    if (Math.abs(lx - xCss) >= half + lh + LABEL_PAD) continue;
+    const left = Math.floor((lx - lh) * dpr) - px;
+    ctx.fillRect(left, ph + px, Math.ceil((lx + lh) * dpr) + px - left, H - ph - px);
+  }
+  timeLabel(ctx, text, xCss, ph, pw, dpr, bg, th.bg);
 }
 
 /** Tints the area before the first candle, draws a 1 px line at its edge and the label. */
@@ -450,20 +478,21 @@ function priceLabel(
 
 function timeLabel(
   ctx: CanvasRenderingContext2D,
-  th: ChartTheme,
   text: string,
   xCss: number,
   ph: number,
   pw: number,
   dpr: number,
+  bg: string,
+  fg: string,
 ): void {
   const w = ctx.measureText(text).width + 2 * LABEL_PAD * dpr;
   const h = Math.round((TIME_AXIS_HEIGHT - 4) * dpr);
   const left = Math.round(Math.min(Math.max(0, xCss * dpr - w / 2), pw - w));
   const top = ph + Math.round(2 * dpr);
-  ctx.fillStyle = th.crosshairLabelBg;
+  ctx.fillStyle = bg;
   ctx.fillRect(left, top, Math.round(w), h);
-  ctx.fillStyle = th.fg;
+  ctx.fillStyle = fg;
   ctx.textAlign = "center";
   ctx.fillText(text, left + w / 2, top + h / 2);
 }

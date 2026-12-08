@@ -60,6 +60,10 @@ pub enum DrawingBody {
     Hray {
         a: Anchor,
     },
+    /// A line across the plot at time `t`.
+    Vline {
+        t: i64,
+    },
     Rect {
         a: Anchor,
         b: Anchor,
@@ -154,6 +158,7 @@ pub fn validate(d: &Drawing) -> Result<(), String> {
         DrawingBody::Trend { a, b, .. } | DrawingBody::Rect { a, b, .. } => check_pair(*a, *b),
         DrawingBody::Hline { p } => check_int("price", *p),
         DrawingBody::Hray { a } => check_anchor("point a", *a),
+        DrawingBody::Vline { t } => check_int("line time", *t),
         DrawingBody::Fib { a, b, levels } => {
             check_pair(*a, *b)?;
             if levels.is_empty() || levels.len() > MAX_FIB_LEVELS {
@@ -258,7 +263,7 @@ impl Drawing {
             DrawingBody::Brush { points } => DrawingBody::Brush {
                 points: points.iter().map(|a| anchor(*a)).collect::<Option<_>>()?,
             },
-            DrawingBody::Note { .. } => self.body.clone(),
+            DrawingBody::Vline { .. } | DrawingBody::Note { .. } => self.body.clone(),
         };
         Some(Drawing {
             price_scale: to,
@@ -378,6 +383,7 @@ mod tests {
             trend(),
             DrawingBody::Hline { p: 5 },
             DrawingBody::Hray { a: at(3, 5) },
+            DrawingBody::Vline { t: 3 },
             fib(vec![0.236]),
             position(Side::Long, 90, 100, 120, 1_001),
             brush(3),

@@ -82,6 +82,15 @@ export const HorizontalRayIcon = icon(
   </>,
 );
 
+/** A line across the chart at one time, with its anchor point. */
+export const VerticalLineIcon = icon(
+  "VerticalLineIcon",
+  <>
+    <path d="M12 3v7M12 14v7" />
+    <circle cx="12" cy="12" r="2" />
+  </>,
+);
+
 /** Retracement levels over the dashed move they are drawn on. */
 export const FibonacciIcon = icon(
   "FibonacciIcon",

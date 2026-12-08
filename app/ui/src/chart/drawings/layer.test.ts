@@ -251,6 +251,23 @@ describe("replay cut", () => {
     expect(painted()).toBe(7);
   });
 
+  it("tags a vertical line's time on the axis, and a replay hides it until its time is revealed", () => {
+    const l = layer();
+    const c = coords();
+    const vline = drawing({ kind: "vline", t: 60 * STEP }, "v");
+    l.setDrawings([vline]);
+    const tagged = () => {
+      const times: [number, number][] = [];
+      l.paintBase(ctx, c, 1, dark, () => {}, (x, t) => times.push([x, t]));
+      return times;
+    };
+    expect(tagged()).toEqual([[c.x(60 * STEP), 60 * STEP]]);
+    l.setCut(60 * STEP);
+    expect(tagged()).toEqual([]);
+    l.setCut(61 * STEP);
+    expect(tagged()).toEqual([[c.x(60 * STEP), 60 * STEP]]);
+  });
+
   it("drops the selection of a drawing the cut hides", () => {
     const l = layer();
     l.setDrawings([drawing({ kind: "note", t: 60 * STEP, text: "later" }, "later")]);

@@ -129,6 +129,7 @@
   "tools.ray": "Ray",
   "tools.extended": "Extended line",
   "tools.hray": "Horizontal ray",
+  "tools.vline": "Vertical line",
   "tools.label": "Drawing tools",
   "tools.title": "{name} ({shortcut})",
   "tools.trend": "Trend line",

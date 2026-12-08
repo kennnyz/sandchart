@@ -202,6 +202,8 @@ export type DrawingBody =
   | { kind: "hline"; p: number }
   /** A level from `a` on to the right. */
   | { kind: "hray"; a: Anchor }
+  /** A line across the plot at time `t`. */
+  | { kind: "vline"; t: number }
   | { kind: "rect"; a: Anchor; b: Anchor; extendRight: boolean }
   /** `levels`: 1..=16 ratios of the a-b range, each in -5..=5. */
   | { kind: "fib"; a: Anchor; b: Anchor; levels: number[] }

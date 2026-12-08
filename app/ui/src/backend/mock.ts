@@ -496,6 +496,8 @@ export function mockValidateDrawing(d: DrawingInput): string | null {
       return checkInt("price", b.p);
     case "hray":
       return checkInt("point a time", b.a.t) ?? checkInt("point a price", b.a.p);
+    case "vline":
+      return checkInt("line time", b.t);
     case "fib": {
       const bad = checkPair(b.a, b.b);
       if (bad) return bad;

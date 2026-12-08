@@ -11,6 +11,7 @@ import { longTool, shortTool } from "./tools/position";
 import { rectTool } from "./tools/rect";
 import { extendedTool, rayTool } from "./tools/ray";
 import { trendTool } from "./tools/trend";
+import { vlineTool } from "./tools/vline";
 
 /**
  * How a tool is placed: `clicks` points, one per click (or press, drag and release).
@@ -107,6 +108,8 @@ export interface ToolDef<B extends DrawingBody = DrawingBody, G = unknown> {
   moveHandle(body: B, index: number, a: Anchor, horizontal: boolean): B;
   /** Prices to tag on the price axis in the drawing's colour. */
   axisPrices?(body: B): number[];
+  /** Times to tag on the time axis in the drawing's colour (a vertical line). */
+  axisTimes?(body: B): number[];
   /** Extra painting on the overlay while the pointer is over the drawing (a tooltip). */
   paintHover?(ctx: CanvasRenderingContext2D, g: G, look: Look, c: Coords): void;
   /**
@@ -133,6 +136,7 @@ export const TOOLS: readonly ToolDef[] = [
   erase(extendedTool),
   erase(hlineTool),
   erase(hrayTool),
+  erase(vlineTool),
   erase(fibTool),
   erase(rectTool),
   erase(longTool),

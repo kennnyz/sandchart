@@ -21,20 +21,20 @@ const mover = (dx: number, dy: number): Mover => ({
 
 describe("registry", () => {
   it("lists the tools with distinct shortcuts and i18n keys", () => {
-    expect(TOOLS.map((t) => t.id)).toEqual(["trend", "ray", "extended", "hline", "hray", "fib", "rect", "long", "short", "note", "brush"]);
+    expect(TOOLS.map((t) => t.id)).toEqual(["trend", "ray", "extended", "hline", "hray", "vline", "fib", "rect", "long", "short", "note", "brush"]);
     expect(new Set(TOOLS.map((t) => t.id)).size).toBe(TOOLS.length);
     expect(new Set(TOOLS.map((t) => t.labelKey)).size).toBe(TOOLS.length);
     expect(new Set(TOOLS.map((t) => t.code)).size).toBe(TOOLS.length);
     expect(toolFor("trend")?.code).toBe("KeyT");
     expect(toolFor("hline")?.code).toBe("KeyH");
-    expect(TOOLS.map((t) => t.code)).toEqual(["KeyT", "KeyY", "KeyE", "KeyH", "KeyJ", "KeyF", "KeyB", "KeyL", "KeyS", "KeyN", "KeyP"]);
+    expect(TOOLS.map((t) => t.code)).toEqual(["KeyT", "KeyY", "KeyE", "KeyH", "KeyJ", "KeyI", "KeyF", "KeyB", "KeyL", "KeyS", "KeyN", "KeyP"]);
     // Only the brush stays picked after a placement.
     expect(TOOLS.filter((t) => t.sticky).map((t) => t.kind)).toEqual(["brush"]);
   });
 
   it("puts every tool in a group, in rail order", () => {
     expect(TOOL_GROUPS.flatMap((g) => toolsOf(g).map((t) => t.id))).toEqual(TOOLS.map((t) => t.id));
-    expect(toolsOf("lines").map((t) => t.id)).toEqual(["trend", "ray", "extended", "hline", "hray"]);
+    expect(toolsOf("lines").map((t) => t.id)).toEqual(["trend", "ray", "extended", "hline", "hray", "vline"]);
     expect(toolsOf("positions").map((t) => t.id)).toEqual(["long", "short"]);
     expect(toolsOf("studies")).toEqual([]);
   });
@@ -91,6 +91,29 @@ describe("hray", () => {
   it("moves its point by the handle and by the body", () => {
     expect(tool.moveHandle(body, 0, at(200, 100), false)).toEqual({ kind: "hray", a: { t: c.t(200), p: 900 } });
     expect(tool.moveBy(body, mover(10, 50))).toEqual({ kind: "hray", a: { t: c.t(410), p: 650 } });
+  });
+});
+
+describe("vline", () => {
+  const tool = toolFor("vline")!;
+
+  it("is placed at the open of the bar under the click and tags its time", () => {
+    const body = tool.create([at(503, 300)], c);
+    expect(body).toEqual({ kind: "vline", t: c.t(500) });
+    expect(tool.axisTimes!(body)).toEqual([c.t(500)]);
+    expect(tool.timeSpan(body)).toEqual([c.t(500), c.t(500)]);
+    const g = tool.layout(body, c);
+    expect(tool.handles(g)).toEqual([{ x: 500, y: 500 }]);
+    expect(tool.hitTest(g, 504, 20, 6)).toBe(true);
+    expect(tool.hitTest(g, 510, 20, 6)).toBe(false);
+    expect(tool.touches(g, { left: 450, top: 10, right: 550, bottom: 20 })).toBe(true);
+    expect(tool.touches(g, { left: 510, top: 10, right: 550, bottom: 20 })).toBe(false);
+  });
+
+  it("moves by time only", () => {
+    const body: DrawingBody = { kind: "vline", t: c.t(500) };
+    expect(tool.moveBy(body, mover(20, 70))).toEqual({ kind: "vline", t: c.t(520) });
+    expect(tool.moveHandle(body, 0, at(300, 10), false)).toEqual({ kind: "vline", t: c.t(300) });
   });
 });
 

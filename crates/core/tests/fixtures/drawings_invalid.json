@@ -38,6 +38,7 @@
     {"name": "a hidden drawing is checked too", "drawing": {"id": "d-1_A", "body": {"kind": "trend", "a": {"t": 1, "p": 100}, "b": {"t": 1, "p": 100}, "extendLeft": false, "extendRight": false}, "style": {"color": 0, "width": 1, "dash": false}, "hidden": true, "z": 0}, "error": "the two points of a drawing must differ"},
     {"name": "a hidden drawing with a bad colour", "drawing": {"id": "d-1_A", "body": {"kind": "hline", "p": 1}, "style": {"color": 8, "width": 1, "dash": false}, "hidden": true, "z": 0}, "error": "colour slot 8 is not in 0..=7"},
     {"name": "horizontal ray price past 2^53", "drawing": {"id": "d-1_A", "body": {"kind": "hray", "a": {"t": 1, "p": 9007199254740992}}, "style": {"color": 0, "width": 1, "dash": false}, "z": 0}, "error": "point a price 9007199254740992 is outside ±(2^53 - 1)"},
-    {"name": "horizontal ray time past 2^53", "drawing": {"id": "d-1_A", "body": {"kind": "hray", "a": {"t": -9007199254740992, "p": 1}}, "style": {"color": 0, "width": 1, "dash": false}, "z": 0}, "error": "point a time -9007199254740992 is outside ±(2^53 - 1)"}
+    {"name": "horizontal ray time past 2^53", "drawing": {"id": "d-1_A", "body": {"kind": "hray", "a": {"t": -9007199254740992, "p": 1}}, "style": {"color": 0, "width": 1, "dash": false}, "z": 0}, "error": "point a time -9007199254740992 is outside ±(2^53 - 1)"},
+    {"name": "vertical line time past 2^53", "drawing": {"id": "d-1_A", "body": {"kind": "vline", "t": 9007199254740992}, "style": {"color": 0, "width": 1, "dash": false}, "z": 0}, "error": "line time 9007199254740992 is outside ±(2^53 - 1)"}
   ]
 }
