@@ -10,7 +10,8 @@ import type {
 } from "../backend/types";
 import { toProblem } from "../backend/types";
 import type { DrawingCommand, MenuAction, MenuEdit, StyleAction, StyleEdit, TextEdit, TextResult } from "../chart/drawings/layer";
-import type { ToolId } from "../chart/drawings/registry";
+import { toolById, toolsOf, type ToolGroup, type ToolId } from "../chart/drawings/registry";
+import type { SettingKey } from "../settings";
 import type { DrawingChange, DrawingPatch } from "../chart/drawings/state";
 import { type Prefs, memorySettings } from "./settings";
 
@@ -72,6 +73,13 @@ function positionOf(d: Drawing | null | undefined): PositionBody | null {
   const { side, entry, stop, take, endT } = body;
   return { side, entry, stop, take, endT };
 }
+
+/** The settings that keep the last tool picked in each group of more than one tool. */
+const SLOT_KEYS: Partial<Record<ToolGroup, SettingKey>> = {
+  lines: "toolbar.linesTool",
+  positions: "toolbar.positionsTool",
+  notes: "toolbar.notesTool",
+};
 
 const sameId = (a: InstrumentId, b: InstrumentId) => a.source === b.source && a.symbol === b.symbol;
 const isLine = (d: Drawing) => d.body.kind === "hline" || d.body.kind === "trend";
@@ -149,6 +157,8 @@ export class DrawingController {
     surface.onDrawingCommit((c) => this.store(c));
     surface.onDrawingTool((id) => {
       this.tool = id;
+      const key = id && SLOT_KEYS[toolById(id)!.group];
+      if (key) void this.prefs.set(key, id as never);
       this.onChange();
     });
     surface.onDrawingText((edit) => {
@@ -256,6 +266,14 @@ export class DrawingController {
   }
 
   /** Picking a tool shows hidden drawings again: a new one should not be placed unseen. */
+  /** The tool a group's button shows: the last one picked in the group, else its first. */
+  slot(group: ToolGroup): ToolId | null {
+    const tools = toolsOf(group);
+    const key = SLOT_KEYS[group];
+    const kept = key && this.prefs.get(key);
+    return (tools.find((t) => t.id === kept) ?? tools[0])?.id ?? null;
+  }
+
   toggleTool(id: ToolId): void {
     if (this.tool !== id) this.setHidden(false);
     this.surface?.setDrawingTool(this.tool === id ? null : id);

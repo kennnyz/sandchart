@@ -22,6 +22,9 @@ export interface SettingTypes {
   "replay.qtyMode": "qty" | "quote";
   "replay.resultsCollapsed": boolean;
   "updates.auto": boolean;
+  "toolbar.linesTool": "trend" | "hline";
+  "toolbar.positionsTool": "long" | "short";
+  "toolbar.notesTool": "note" | "brush";
 }
 
 export type SettingKey = keyof SettingTypes;
@@ -42,6 +45,9 @@ export const SETTINGS: readonly SettingDef[] = [
   { key: "chart.magnet", kind: "bool", default: false },
   { key: "replay.qtyMode", kind: { enum: ["qty", "quote"] }, default: "qty" },
   { key: "replay.resultsCollapsed", kind: "bool", default: false },
+  { key: "toolbar.linesTool", kind: { enum: ["trend", "hline"] }, default: "trend" },
+  { key: "toolbar.positionsTool", kind: { enum: ["long", "short"] }, default: "long" },
+  { key: "toolbar.notesTool", kind: { enum: ["note", "brush"] }, default: "note" },
   { key: "updates.auto", kind: "bool", default: true },
   { key: LEGACY_IMPORTED, kind: "bool", default: false },
 ];
@@ -55,6 +61,9 @@ export const DEFAULTS: SettingTypes = {
   "replay.qtyMode": "qty",
   "replay.resultsCollapsed": false,
   "updates.auto": true,
+  "toolbar.linesTool": "trend",
+  "toolbar.positionsTool": "long",
+  "toolbar.notesTool": "note",
 };
 
 /** The `localStorage` keys of 0.7 that are imported once and then removed. */

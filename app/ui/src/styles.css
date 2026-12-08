@@ -160,6 +160,30 @@ select:focus-visible {
   background: var(--fg-8);
   color: var(--fg);
 }
+/* A group of the rail: its button, and a corner that opens the list of its tools. */
+.tool-slot {
+  position: relative;
+}
+.tool-more {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 10px;
+  height: 10px;
+  border-radius: 0 0 6px 0;
+}
+.tool-more::after {
+  content: "";
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  border-left: 4px solid transparent;
+  border-bottom: 4px solid var(--muted);
+}
+.tool-more:hover::after,
+.tool-more[aria-expanded="true"]::after {
+  border-bottom-color: var(--fg);
+}
 .tools-sep {
   width: 20px;
   height: 1px;
