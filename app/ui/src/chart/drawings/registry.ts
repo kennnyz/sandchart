@@ -107,6 +107,8 @@ export interface ToolDef<B extends DrawingBody = DrawingBody, G = unknown> {
    * end. Returns `body` itself when the result would be invalid.
    */
   moveHandle(body: B, index: number, a: Anchor, horizontal: boolean): B;
+  /** Style controls the popover leaves out; all show by default. A text has no width or dash. */
+  style?: { width?: false; dash?: false };
   /** Prices to tag on the price axis in the drawing's colour. */
   axisPrices?(body: B): number[];
   /** Times to tag on the time axis in the drawing's colour (a vertical line). */

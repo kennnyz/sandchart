@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from
 import type { Alert, AlertDirection, DrawingBody } from "../backend/types";
 import type { StyleEdit } from "../chart/drawings/layer";
 import { typing } from "../chart/drawings/keys";
-import { drawingLabelKey } from "../chart/drawings/registry";
+import { drawingLabelKey, toolFor } from "../chart/drawings/registry";
 import type { DrawingPatch } from "../chart/drawings/state";
 import { FIB_LEVELS } from "../chart/drawings/tools/fib";
 import { t } from "../i18n";
@@ -151,6 +151,7 @@ export function DrawingStyle({ edit, alert, palette, hostWidth, hostHeight, onCh
   const d = edit.drawing;
   const key = drawingLabelKey(d.body);
   const name = key ? t(key) : d.body.kind;
+  const controls = toolFor(d.body.kind)?.style;
   const [top, setTop] = useState(edit.y + GAP);
   const left = Math.min(Math.max(8, edit.x - 24), Math.max(8, hostWidth - WIDTH - 8));
 
@@ -231,26 +232,30 @@ export function DrawingStyle({ edit, alert, palette, hostWidth, hostHeight, onCh
           ))}
         </div>
       </div>
-      <div className="ind-field">
-        <span id="dstyle-width">{t("drawingStyle.width")}</span>
-        <div className="dstyle-widths" role="radiogroup" aria-labelledby="dstyle-width">
-          {WIDTHS.map((w) => (
-            <button
-              key={w}
-              className="dstyle-width"
-              role="radio"
-              data-testid={`drawing-width-${w}`}
-              aria-checked={w === d.style.width}
-              aria-label={t("drawingStyle.widthN", { n: w })}
-              title={t("drawingStyle.widthN", { n: w })}
-              onClick={() => style({ width: w })}
-            >
-              <span style={{ height: w }} />
-            </button>
-          ))}
+      {controls?.width !== false && (
+        <div className="ind-field">
+          <span id="dstyle-width">{t("drawingStyle.width")}</span>
+          <div className="dstyle-widths" role="radiogroup" aria-labelledby="dstyle-width">
+            {WIDTHS.map((w) => (
+              <button
+                key={w}
+                className="dstyle-width"
+                role="radio"
+                data-testid={`drawing-width-${w}`}
+                aria-checked={w === d.style.width}
+                aria-label={t("drawingStyle.widthN", { n: w })}
+                title={t("drawingStyle.widthN", { n: w })}
+                onClick={() => style({ width: w })}
+              >
+                <span style={{ height: w }} />
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
-      <Toggle id="dstyle-dash" label={t("drawingStyle.dash")} checked={d.style.dash} onChange={(on) => style({ dash: on })} />
+      )}
+      {controls?.dash !== false && (
+        <Toggle id="dstyle-dash" label={t("drawingStyle.dash")} checked={d.style.dash} onChange={(on) => style({ dash: on })} />
+      )}
       <BodyOptions body={d.body} onBody={(body) => onChange({ body })} />
       {alert && <AlertSection alert={alert} />}
       <Toggle id="dstyle-lock" label={t("drawingStyle.lock")} checked={d.locked} onChange={(on) => onChange({ locked: on })} />
