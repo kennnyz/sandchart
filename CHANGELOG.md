@@ -20,6 +20,7 @@
 - A sound when an alert fires, with a switch and a volume in Settings → Chart → Alerts.
 - Sloped lines remember the price scale they are straight on. A line drawn on the log scale stays straight there and its alert fires at the line as drawn; on the other scale the line curves and the alert follows the curve. The style popover switches a line between **Linear** and **Log**. See [Lines on the log scale](docs/alerts.md#lines-on-the-log-scale).
 - `save_drawing` over MCP takes the new kinds; an agent's `replay_status` lists the owner's horizontal rays and channels.
+- A 0–100 % size slider in the replay order ticket sets the size as a share of what the free funds buy, or of the position for a reduce.
 
 ### Fixed
 
@@ -27,6 +28,7 @@
 - Replay on a higher timeframe no longer shows the oldest bar as whole when the loaded candles start inside it: that bar is left out instead of showing a wrong open, range and volume.
 - When the exchange changes a pair's price or quantity step, the pair's cached candles are deleted and loaded again, instead of mixing old and new ticks in one chart. Drawings and alerts are kept.
 - A `.replay` file of a 3d session opens again: Binance counts each pair's 3-day candles from that pair's first day, not from 1970, and the file reader now accepts that grid.
+- Replay order ticket: a size above the free funds (or, for a reduce, above the position) is marked with the reason and cannot be placed, and an order the engine refuses says why inside the ticket.
 
 ### Security
 

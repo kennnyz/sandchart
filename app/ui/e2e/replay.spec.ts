@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { shot } from "./shot";
 
 const PRICE_AXIS = 72;
 const TIME_AXIS = 26;
@@ -952,14 +953,16 @@ test("account locked after first order", async ({ page }) => {
   await fee.press("Enter");
   await expect(fee).toHaveValue("0");
 
-  // A refused order says why in the bar's message; the ticket stays as typed.
+  // A size above the funds is marked in the ticket and cannot be placed; nothing is ordered.
   await page.getByTestId("replay-buy").click();
   await expect(page.getByTestId("ticket-fee")).toHaveText("Fee ≈ 0.00 USDT");
   await expect(page.getByTestId("ticket-free")).toHaveText("Available: 5\u2009000.00 USDT");
   await page.getByTestId("ticket-qty").fill("1000");
+  await expect(page.getByTestId("ticket-size-problem")).toHaveText(/^Not enough funds: needs [\d\u202f]+\.\d{2} USDT, 5\u202f000\.00 USDT available$/);
+  await expect(page.getByTestId("ticket-submit")).toBeDisabled();
   await page.keyboard.press("Enter");
-  await expect(page.getByTestId("replay-error")).toContainText("not enough funds: the order needs");
   await expect(page.getByTestId("order-ticket")).toBeVisible();
+  await expect(page.getByTestId("replay-error")).toHaveCount(0);
   await expect(balance).toBeEnabled();
 
   // The first order fixes them.
@@ -969,6 +972,158 @@ test("account locked after first order", async ({ page }) => {
   await expect(balance).toBeDisabled();
   await expect(fee).toBeDisabled();
   await expect(page.getByTestId("account-fields")).toHaveAttribute("title", "The balance and fee are fixed after the first order");
+});
+
+/** Ticks of the market price the ticket shows ("Market ≈ 23 456.78"). */
+async function marketTicks(page: Page): Promise<bigint> {
+  return BigInt(ticksOf((await page.getByTestId("ticket-market-price").textContent())!));
+}
+
+/** What `qty` (ticks of 10^-5) costs at `price` (cents) with a fee of 0.1 %, rounded up, as the engine. */
+const costOf = (qty: bigint, price: bigint) => {
+  const m = qty * price * 1_001_000n;
+  const unit = 100_000n * 1_000_000n;
+  return m / unit + (m % unit !== 0n ? 1n : 0n);
+};
+const usd = (cents: bigint) => `${cents / 100n}.${String(cents % 100n).padStart(2, "0")}`;
+const btc = (ticks: bigint) => `${ticks / 100_000n}.${String(ticks % 100_000n).padStart(5, "0")}`;
+
+test("the ticket holds the size to the funds; the slider sets it as a share of the most", async ({ page }, info) => {
+  const plot = await openChart(page);
+  await startAt(page, plot, plot.width * 0.4);
+  await page.getByTestId("replay-buy").click();
+  const qty = page.getByTestId("ticket-qty");
+  const slider = page.getByTestId("ticket-slider");
+  const submit = page.getByTestId("ticket-submit");
+  const problem = page.getByTestId("ticket-size-problem");
+  await expect(page.getByTestId("ticket-free")).toHaveText("Available: 10\u2009000.00 USDT");
+  // The default size (about 1 % at risk) is a share of the most; the risk line is there.
+  await expect(slider).toHaveAttribute("aria-valuenow", /^\d+$/);
+  await expect(page.getByTestId("ticket-risk")).toBeVisible();
+
+  // The owner's case: 23 999 USDT with 10 000 available, as a quote amount.
+  await page.getByTestId("ticket-swap").click();
+  await expect(qty).toHaveAttribute("data-mode", "quote");
+  await qty.fill("23999");
+  await expect(qty).toHaveAttribute("aria-invalid", "true");
+  await expect(problem).toHaveText(/^Not enough funds: needs 24\u202f0\d\d\.\d{2} USDT, 10\u202f000\.00 USDT available$/);
+  await expect(submit).toBeDisabled();
+  await expect(slider).toHaveAttribute("aria-valuenow", "100");
+  await shot(page, info, "ticket-over-balance");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("order-ticket")).toBeVisible();
+  await expect(page.getByTestId("replay-error")).toHaveCount(0);
+
+  // 100 % is the most the funds buy at the price, fee included: one tick more does not fit.
+  await page.getByTestId("ticket-swap").click();
+  await page.getByTestId("ticket-slider-100").click();
+  await expect(slider).toHaveAttribute("aria-valuenow", "100");
+  await expect(problem).toHaveCount(0);
+  await expect(qty).toHaveAttribute("aria-invalid", "false");
+  await expect(submit).toBeEnabled();
+  const price = await marketTicks(page);
+  const max = BigInt(ticksOf(await qty.inputValue()));
+  expect(costOf(max, price)).toBeLessThanOrEqual(1_000_000n);
+  expect(costOf(max + 1n, price)).toBeGreaterThan(1_000_000n);
+  await expect(page.getByTestId("ticket-risk")).toContainText("Risk to stop:");
+
+  // 50 % is half of it, in the unit shown; the quote amount says the same order.
+  await page.getByTestId("ticket-slider-50").click();
+  await expect(slider).toHaveAttribute("aria-valuenow", "50");
+  await expect(slider).toHaveAttribute("aria-valuetext", "50 %");
+  await expect(qty).toHaveValue(btc(max / 2n));
+  await expect(page.getByTestId("ticket-submit")).toHaveText(`Place Buy market ${btc(max / 2n)}`);
+  await page.getByTestId("ticket-swap").click();
+  await expect(page.getByTestId("ticket-equivalent")).toHaveText(`≈ ${btc(max / 2n)} BTC`);
+  await expect(slider).toHaveAttribute("aria-valuenow", "50");
+  await page.getByTestId("ticket-swap").click();
+
+  // A typed size moves the slider: a quarter (rounded up) shows 25 %; above the most it pins at 100.
+  await qty.fill(btc((max + 3n) / 4n));
+  await expect(slider).toHaveAttribute("aria-valuenow", "25");
+  await qty.fill(btc(max + 1n));
+  await expect(slider).toHaveAttribute("aria-valuenow", "100");
+  await expect(qty).toHaveAttribute("aria-invalid", "true");
+  await expect(submit).toBeDisabled();
+
+  // The keyboard: Home, End, the arrows and Page Down.
+  await slider.focus();
+  await page.keyboard.press("Home");
+  await expect(slider).toHaveAttribute("aria-valuenow", "0");
+  await expect(submit).toBeDisabled();
+  await page.keyboard.press("End");
+  await expect(slider).toHaveAttribute("aria-valuenow", "100");
+  await expect(qty).toHaveValue(btc(max));
+  await page.keyboard.press("ArrowLeft");
+  await expect(slider).toHaveAttribute("aria-valuenow", "99");
+  await expect(qty).toHaveValue(btc((max * 99n) / 100n));
+  await page.keyboard.press("PageDown");
+  await expect(slider).toHaveAttribute("aria-valuenow", "89");
+  await page.keyboard.press("ArrowRight");
+  await expect(slider).toHaveAttribute("aria-valuenow", "90");
+  // The replay did not step under the ticket.
+  await expect(page.getByTestId("order-ticket")).toBeVisible();
+
+  // Placed at 50 %: the position holds that much.
+  await page.getByTestId("ticket-slider-50").click();
+  await submit.click();
+  await expect(page.getByTestId("order-ticket")).toHaveCount(0);
+  await expect(page.getByTestId("replay-trade-qty")).toHaveText(btc(max / 2n));
+
+  // A sell reduces it: the slider is a share of the position, and more than it is marked.
+  await page.getByTestId("replay-sell").click();
+  await expect(slider).toHaveAttribute("aria-label", "Size, % of the position");
+  await expect(slider).toHaveAttribute("aria-valuenow", "100");
+  await qty.fill(btc(max / 2n + 1n));
+  await expect(problem).toHaveText(`More than the position: it holds ${btc(max / 2n)} BTC`);
+  await expect(submit).toBeDisabled();
+  await page.getByTestId("ticket-slider-25").click();
+  await expect(qty).toHaveValue(btc(max / 2n / 4n));
+  await expect(submit).toBeEnabled();
+  await shot(page, info, "ticket-reduce-slider");
+});
+
+test("the ticket's funds line and slider in Russian in the light theme", async ({ page }, info) => {
+  await page.addInitScript(() => {
+    if (localStorage.getItem("sandchart.mock.settings") === null)
+      localStorage.setItem("sandchart.mock.settings", JSON.stringify({ "appearance.theme": "light", "appearance.language": "ru" }));
+  });
+  const plot = await openChart(page);
+  await startAt(page, plot, plot.width * 0.4);
+  await page.getByTestId("replay-buy").click();
+  const ticket = page.getByTestId("order-ticket");
+  const height = (await ticket.boundingBox())!.height;
+  await page.getByTestId("ticket-qty").fill("1000");
+  await expect(page.getByTestId("ticket-size-problem")).toHaveText(/^Не хватает средств: нужно [\d\u202f]+\.\d{2} USDT, доступно 10\u202f000\.00 USDT$/);
+  await expect(page.getByTestId("ticket-slider")).toHaveAttribute("aria-label", "Размер, % от того, что можно купить на доступные средства");
+  // The line takes the place of the "≈" one: the ticket grows by one line at most.
+  expect((await ticket.boundingBox())!.height - height).toBeLessThanOrEqual(18);
+  await shot(page, info, "ticket-over-balance-ru-light");
+});
+
+test("an order the engine refuses says why inside the ticket until it is edited", async ({ page }) => {
+  const plot = await openChart(page);
+  await startAt(page, plot, plot.width * 0.4);
+  // A buy limit 1 % under the market, pending while flat.
+  await page.getByTestId("replay-buy").click();
+  const price = await marketTicks(page);
+  await page.getByTestId("ticket-limit").click();
+  await page.getByTestId("ticket-price").fill(usd((price * 99n) / 100n));
+  await page.getByTestId("ticket-submit").click();
+  await expect(page.getByTestId("order-ticket")).toHaveCount(0);
+  await expect(page.getByTestId("replay-error")).toHaveCount(0);
+
+  // A sell would open the other way while it is pending: the engine refuses, and the ticket says so.
+  await page.getByTestId("replay-sell").click();
+  await page.getByTestId("ticket-submit").click();
+  const refusal = page.getByTestId("ticket-refusal");
+  await expect(refusal).toContainText("orders to open on the other side are pending");
+  await expect(refusal).toHaveAttribute("role", "alert");
+  await expect(page.getByTestId("replay-error")).toContainText("orders to open on the other side are pending");
+  await expect(page.getByTestId("order-ticket")).toBeVisible();
+  // Any edit clears it.
+  await page.getByTestId("ticket-slider-50").click();
+  await expect(refusal).toHaveCount(0);
 });
 
 test("the money strip shows the balance and fee fields in a 1024px window in Russian", async ({ page }) => {

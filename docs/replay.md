@@ -106,8 +106,10 @@ The replay keys never use Alt, so they do not clash with the drawing tools (Alt 
 
 - **Market** or **Limit**. A market order fills at the close of the current step. A limit order waits at its price and is checked from the next bar on.
 - **Quantity** or **Amount** in the quote asset (the swap button changes which one you type; the choice is remembered). Until you type over it, the size risks about 1 % of the balance to the stop, as far as the free funds buy.
+- A size slider under it, from 0 to 100 % with marks at 25, 50, 75 and 100 (click a mark, drag, or use the arrow keys, Page Up and Page Down, Home and End). For an order that opens or adds, 100 % is the most the free funds buy at the order's price (the limit price, or the close for a market order) with the fee; for a reduce, it is the whole position. Moving it sets the size in the unit you type in; typing a size moves it.
+- A size the ticket cannot place is marked red with the reason under it, and **Place** is off: an order that opens or adds whose value plus fee is more than the free funds ("Not enough funds: needs …, … available"), or a reduce larger than the position.
 - **Stop** and **Take**, only while there is no position. The stop is 1.5 % away and the take at 2 R by default; the take can be left empty. They become the stop and take of the position when the order fills.
-- A line with the risk to the stop (in money and as a percent of the balance), the fee and the free funds. The engine checks the order; if it refuses, its reason shows above the chart.
+- A line with the risk to the stop (in money and as a percent of the balance), the fee and the free funds. The engine checks the order again; if it refuses, its reason shows in the ticket above **Place** and above the chart, until you change the order.
 
 **One position.** There is one position at a time, long or short. An order in its direction **adds** to it: the average entry is recomputed and the size grows. An order against it **reduces** it, and never past zero: a market order larger than the position is refused, and a limit order fills at most what is left. **Close position** closes all of it.
 
