@@ -492,6 +492,7 @@ export function mockValidateDrawing(d: DrawingInput): string | null {
   switch (b.kind) {
     case "trend":
     case "rect":
+    case "arrow":
       return checkPair(b.a, b.b);
     case "hline":
       return checkInt("price", b.p);

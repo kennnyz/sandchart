@@ -1,6 +1,6 @@
 # Drawing tools
 
-Sandchart can draw on the chart: trend lines, rays and extended lines, horizontal levels and rays, vertical lines, parallel channels, rectangles, Fibonacci retracements, long and short positions, a brush, text labels, notes on bars and a ruler. This page covers every tool, how to place and edit it, the shortcuts, and where drawings are kept.
+Sandchart can draw on the chart: trend lines, rays and extended lines, horizontal levels and rays, vertical lines, parallel channels, rectangles, Fibonacci retracements, long and short positions, a brush, text labels, arrows, notes on bars and a ruler. This page covers every tool, how to place and edit it, the shortcuts, and where drawings are kept.
 
 - [The tools](#the-tools)
 - [Placing and editing](#placing-and-editing)
@@ -32,6 +32,7 @@ The tools rail is on the left of the chart, in groups: lines, Fibonacci, zones, 
 | Short position | Alt+S | The same, mirrored: the stop above the entry, the take below. |
 | Brush | Alt+P | Press and draw. The stroke is simplified to at most 500 points when you release. The brush stays picked for the next stroke until Esc or another tool. |
 | Text | Alt+X | Click where the label goes and type it (up to 8 lines and 500 bytes); save with ⌘Enter (Ctrl+Enter). It sits on a small pill in its color, its top left corner at the click. Double-click it to change the text; the style popover sets the size (S, M, L) and has **Edit…** too. An empty text is no label. |
+| Arrow | Alt+U | Click the tail, then the tip (or drag from one to the other). The head is filled; its size follows the line's width, and only the line is dashed. |
 | Note | Alt+N | Click a bar. A marker appears above the bar's high and an editor opens; write the text (up to 2000 bytes) and save with ⌘Enter (Ctrl+Enter). Hover the marker to read the first line. An empty text deletes the note. |
 | Ruler | Alt+R | Not stored. See [Shift, magnet and ruler](#shift-magnet-and-ruler). |
 
@@ -41,7 +42,7 @@ A position's zones are gray; only its numbers are colored: the take and stop dis
 
 - **Select** a drawing by clicking it. Its handles show. A click on empty space deselects it.
 - **Move** it by dragging its body. **Reshape** it by dragging a handle.
-- **Handles**: a trend line has one on each end and one in the middle, which moves the whole line. A rectangle has one on each corner and one in the middle of each edge; an edge handle moves only that side. A Fibonacci retracement has its two ends, a position its stop, take, entry and end. A brush stroke shows a marker on each end while it is selected, but has no handles: it only moves. A horizontal line has one in the middle, a horizontal ray one at its point (a text label has none: drag it by its body), a vertical line one halfway up. A channel has its two base ends, one on the parallel above each of them (they move only the parallel, keeping its slope) and one in the middle of the base, which moves the whole channel.
+- **Handles**: a trend line or an arrow has one on each end and one in the middle, which moves the whole line. A rectangle has one on each corner and one in the middle of each edge; an edge handle moves only that side. A Fibonacci retracement has its two ends, a position its stop, take, entry and end. A brush stroke shows a marker on each end while it is selected, but has no handles: it only moves. A horizontal line has one in the middle, a horizontal ray one at its point (a text label has none: drag it by its body), a vertical line one halfway up. A channel has its two base ends, one on the parallel above each of them (they move only the parallel, keeping its slope) and one in the middle of the base, which moves the whole channel.
 - **Delete** the selection with Delete or Backspace. When a line among it has an [alert](alerts.md), a question asks first, since the alert is deleted with the line and undo brings back only the line: **Delete** goes on, **Cancel** or Esc keeps them.
 - **Esc** drops a half-placed drawing and the tool, closes a popover, and deselects.
 - **Undo** with ⌘Z (Ctrl+Z), **redo** with ⇧⌘Z (Ctrl+Shift+Z). Every change counts: placing, moving, reshaping, deleting, and each change in the style popover. The history lasts for the session, up to 200 steps, and starts over when you open another pair.
@@ -111,7 +112,7 @@ The eye button at the bottom of the tools rail opens a menu. While drawings are 
 | Keys | What |
 | --- | --- |
 | Alt+T, Y, E, H, J, I, K | Pick the trend line, ray, extended line, horizontal line, horizontal ray, vertical line or parallel channel (press again to put it down) |
-| Alt+F, B, L, S, X, N, P | Pick the Fibonacci retracement, rectangle, long, short, text, note or brush tool |
+| Alt+F, B, L, S, X, U, N, P | Pick the Fibonacci retracement, rectangle, long, short, text, arrow, note or brush tool |
 | Alt+R | Arm the ruler for the next drag |
 | Alt+M | Magnet on or off |
 | ⌘ / Ctrl held | Snap the point to the bar under the pointer while placing or dragging a handle; with a tool picked, a ring shows where |

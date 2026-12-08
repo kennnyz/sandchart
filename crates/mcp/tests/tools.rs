@@ -1169,6 +1169,11 @@ async fn every_price_of_a_drawing_comes_with_its_decimal_and_saves_back_as_it_is
                     "text": "Range\nhigh", "size": 2 }),
         ),
         (
+            json!({ "kind": "arrow", "a": pt(0, 10_000), "b": pt(1, 9_900) }),
+            json!({ "kind": "arrow", "a": { "t": T0, "p": 10_000, "pDecimal": "100.00" },
+                    "b": { "t": T0 + H, "p": 9_900, "pDecimal": "99.00" } }),
+        ),
+        (
             json!({ "kind": "brush", "points": [pt(0, 5), pt(1, -7)] }),
             json!({ "kind": "brush", "points": [
                 { "t": T0, "p": 5, "pDecimal": "0.05" }, { "t": T0 + H, "p": -7, "pDecimal": "-0.07" }

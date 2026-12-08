@@ -4,7 +4,7 @@
 
 ### Added
 
-- Drawing tools: ray (Alt+Y), extended line (Alt+E), horizontal ray (Alt+J), vertical line (Alt+I), parallel channel (Alt+K) and text label (Alt+X). See [Drawing tools](docs/drawings.md).
+- Drawing tools: ray (Alt+Y), extended line (Alt+E), horizontal ray (Alt+J), vertical line (Alt+I), parallel channel (Alt+K), text label (Alt+X) and arrow (Alt+U). See [Drawing tools](docs/drawings.md).
 - The tools rail is grouped: each group shows the tool used last in it and opens a list of its tools.
 - Alerts on horizontal rays and on either edge of a channel. See [Alerts](docs/alerts.md).
 - A sound when an alert fires, with a switch in Settings → Chart → Alerts.

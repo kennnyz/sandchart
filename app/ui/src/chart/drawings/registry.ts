@@ -9,6 +9,7 @@ import { hlineTool } from "./tools/hline";
 import { hrayTool } from "./tools/hray";
 import { noteTool } from "./tools/note";
 import { textTool } from "./tools/text";
+import { arrowTool } from "./tools/arrow";
 import { longTool, shortTool } from "./tools/position";
 import { rectTool } from "./tools/rect";
 import { extendedTool, rayTool } from "./tools/ray";
@@ -156,6 +157,7 @@ export const TOOLS: readonly ToolDef[] = [
   erase(longTool),
   erase(shortTool),
   erase(textTool),
+  erase(arrowTool),
   erase(noteTool),
   erase(brushTool),
 ];

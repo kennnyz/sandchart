@@ -207,6 +207,7 @@ Saves a drawing with the same rules as the app ([Drawing tools](drawings.md)): a
 | `position` | `side` (`long` or `short`), `entry` (a point), `stop`, `take`, `endT` |
 | `brush` | `points` (2 to 500 points) |
 | `note` | `t`, `text` (1 to 2000 bytes) |
+| `arrow` | `a` (the tail), `b` (the tip) |
 | `text` | `a`, `text` (1 to 500 bytes, at most 8 lines, no control characters but line breaks), `size` (0 small, 1 medium, 2 large) |
 
 ```json

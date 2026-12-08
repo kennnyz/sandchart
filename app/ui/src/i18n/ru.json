@@ -132,6 +132,7 @@
   "tools.vline": "Вертикальная линия",
   "tools.channel": "Параллельный канал",
   "tools.text": "Текст",
+  "tools.arrow": "Стрелка",
   "tools.label": "Инструменты рисования",
   "tools.title": "{name} ({shortcut})",
   "tools.trend": "Трендовая линия",

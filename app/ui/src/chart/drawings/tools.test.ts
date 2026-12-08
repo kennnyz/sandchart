@@ -23,13 +23,13 @@ const mover = (dx: number, dy: number): Mover => ({
 
 describe("registry", () => {
   it("lists the tools with distinct shortcuts and i18n keys", () => {
-    expect(TOOLS.map((t) => t.id)).toEqual(["trend", "ray", "extended", "hline", "hray", "vline", "channel", "fib", "rect", "long", "short", "text", "note", "brush"]);
+    expect(TOOLS.map((t) => t.id)).toEqual(["trend", "ray", "extended", "hline", "hray", "vline", "channel", "fib", "rect", "long", "short", "text", "arrow", "note", "brush"]);
     expect(new Set(TOOLS.map((t) => t.id)).size).toBe(TOOLS.length);
     expect(new Set(TOOLS.map((t) => t.labelKey)).size).toBe(TOOLS.length);
     expect(new Set(TOOLS.map((t) => t.code)).size).toBe(TOOLS.length);
     expect(toolFor("trend")?.code).toBe("KeyT");
     expect(toolFor("hline")?.code).toBe("KeyH");
-    expect(TOOLS.map((t) => t.code)).toEqual(["KeyT", "KeyY", "KeyE", "KeyH", "KeyJ", "KeyI", "KeyK", "KeyF", "KeyB", "KeyL", "KeyS", "KeyX", "KeyN", "KeyP"]);
+    expect(TOOLS.map((t) => t.code)).toEqual(["KeyT", "KeyY", "KeyE", "KeyH", "KeyJ", "KeyI", "KeyK", "KeyF", "KeyB", "KeyL", "KeyS", "KeyX", "KeyU", "KeyN", "KeyP"]);
     // Only the brush stays picked after a placement.
     expect(TOOLS.filter((t) => t.sticky).map((t) => t.kind)).toEqual(["brush"]);
   });
@@ -205,6 +205,58 @@ describe("text", () => {
     expect(clampLabelText("a\tb\u0007")).toBe("a b ");
     expect(clampLabelText("1\n2\n3\n4\n5\n6\n7\n8\n9")).toBe("1\n2\n3\n4\n5\n6\n7\n8");
     expect(new TextEncoder().encode(clampLabelText("ж".repeat(300))).length).toBe(500);
+  });
+});
+
+describe("arrow", () => {
+  const arrow = toolById("arrow")!;
+  type Ar = Extract<DrawingBody, { kind: "arrow" }>;
+  const body: Ar = { kind: "arrow", a: at(100, 500), b: at(300, 500) };
+  /** A context that records the head it fills. */
+  function painted(width: number) {
+    const g = arrow.layout(body, c) as { head: number[] | null };
+    const fills: number[][] = [];
+    let pts: number[] = [];
+    const ctx = {
+      stroke() {},
+      setLineDash() {},
+      beginPath: () => (pts = []),
+      moveTo: (x: number, y: number) => pts.push(x, y),
+      lineTo: (x: number, y: number) => pts.push(x, y),
+      closePath() {},
+      fill: () => fills.push(pts),
+      fillStyle: "",
+    } as unknown as CanvasRenderingContext2D;
+    (globalThis as { Path2D?: unknown }).Path2D ??= class {
+      moveTo() {}
+      lineTo() {}
+    };
+    arrow.paint(ctx, g, { width, color: "#fff" } as never);
+    return { g, fills };
+  }
+
+  it("places a tail and a head, with three handles and the middle as the grip", () => {
+    expect(arrow.create([at(100, 500), at(300, 500)], c)).toEqual(body);
+    const g = arrow.layout(body, c);
+    expect(arrow.handles(g)).toEqual([{ x: 100, y: 500 }, { x: 300, y: 500 }, { x: 200, y: 500 }]);
+    expect(arrow.grip).toBe(2);
+  });
+
+  it("fills a head 6 + 2·width px long at its tip, hit inside it and on the line", () => {
+    const { g, fills } = painted(2);
+    // 10 px long, 5 px to each side of the line.
+    expect(fills).toEqual([[300, 500, 290, 505, 290, 495]]);
+    expect(arrow.hitTest(g, 293, 503, 0)).toBe(true);
+    expect(arrow.hitTest(g, 297, 503, 0)).toBe(false);
+    expect(arrow.hitTest(g, 200, 501, 2)).toBe(true);
+    expect(arrow.hitTest(g, 200, 510, 2)).toBe(false);
+    expect(arrow.hitTest(g, 305, 500, 2)).toBe(false);
+  });
+
+  it("moves and reshapes like a trend line; the head cannot sit on the tail", () => {
+    expect(arrow.moveBy(body, mover(10, -20))).toEqual({ kind: "arrow", a: at(110, 480), b: at(310, 480) });
+    expect(arrow.moveHandle(body, 1, at(400, 300), true)).toEqual({ ...body, b: at(400, 500) });
+    expect(arrow.moveHandle(body, 1, at(100, 500), false)).toBe(body);
   });
 });
 

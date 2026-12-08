@@ -1388,3 +1388,24 @@ test("text_label_is_typed_resized_and_edited_from_the_style", async ({ page }) =
   await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
   expect((await settled(page)).drawingsPainted).toBe(1);
 });
+
+test("arrow_takes_two_clicks_and_fills_its_head", async ({ page }) => {
+  const plot = await openChart(page);
+  const cx = Math.round(plot.left + plot.width / 2);
+  const y = Math.round(plot.top + plot.height * 0.3);
+  await page.keyboard.press("Alt+KeyU");
+  await expect(page.getByTestId("tool-group-notes")).toHaveAttribute("data-tool", "arrow");
+  await page.mouse.click(cx - 200, y);
+  await page.mouse.click(cx, y);
+  const [arrow] = await storedCount(page, 1);
+  expect(arrow!.body.kind).toBe("arrow");
+  await page.mouse.move(plot.left + 20, plot.top + 20);
+  await nextFrame(page);
+  // The head is filled to the side of the line, just before the tip.
+  const side = await Promise.all([-3, -2, 2, 3].map((dy) => basePixel(page, cx - 5, y + dy)));
+  expect(side.some(isBlue)).toBe(true);
+  expect(isBlue(await basePixel(page, cx - 100, y + 4))).toBe(false);
+  await page.reload();
+  await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
+  expect((await settled(page)).drawingsPainted).toBe(1);
+});

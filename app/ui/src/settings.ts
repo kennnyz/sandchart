@@ -25,7 +25,7 @@ export interface SettingTypes {
   "updates.auto": boolean;
   "toolbar.linesTool": "trend" | "ray" | "extended" | "hline" | "hray" | "vline" | "channel";
   "toolbar.positionsTool": "long" | "short";
-  "toolbar.notesTool": "text" | "note" | "brush";
+  "toolbar.notesTool": "text" | "arrow" | "note" | "brush";
 }
 
 export type SettingKey = keyof SettingTypes;
@@ -48,7 +48,7 @@ export const SETTINGS: readonly SettingDef[] = [
   { key: "replay.resultsCollapsed", kind: "bool", default: false },
   { key: "toolbar.linesTool", kind: { enum: ["trend", "ray", "extended", "hline", "hray", "vline", "channel"] }, default: "trend" },
   { key: "toolbar.positionsTool", kind: { enum: ["long", "short"] }, default: "long" },
-  { key: "toolbar.notesTool", kind: { enum: ["text", "note", "brush"] }, default: "text" },
+  { key: "toolbar.notesTool", kind: { enum: ["text", "arrow", "note", "brush"] }, default: "text" },
   { key: "alerts.sound", kind: "bool", default: true },
   { key: "updates.auto", kind: "bool", default: true },
   { key: LEGACY_IMPORTED, kind: "bool", default: false },

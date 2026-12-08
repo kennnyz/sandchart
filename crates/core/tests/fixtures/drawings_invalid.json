@@ -52,6 +52,8 @@
     {"name": "text with a tab", "drawing": {"id": "d-1_A", "body": {"kind": "text", "a": {"t": 1, "p": 100}, "text": "a\tb", "size": 1}, "style": {"color": 0, "width": 1, "dash": false}, "z": 0}, "error": "a text may hold line breaks but no other control characters"},
     {"name": "text with a Windows line break", "drawing": {"id": "d-1_A", "body": {"kind": "text", "a": {"t": 1, "p": 100}, "text": "a\r\nb", "size": 1}, "style": {"color": 0, "width": 1, "dash": false}, "z": 0}, "error": "a text may hold line breaks but no other control characters"},
     {"name": "text of nine lines", "drawing": {"id": "d-1_A", "body": {"kind": "text", "a": {"t": 1, "p": 100}, "text": "1\n2\n3\n4\n5\n6\n7\n8\n9", "size": 1}, "style": {"color": 0, "width": 1, "dash": false}, "z": 0}, "error": "a text has at most 8 lines"},
-    {"name": "text with a point price past 2^53", "drawing": {"id": "d-1_A", "body": {"kind": "text", "a": {"t": 1, "p": 9007199254740992}, "text": "x", "size": 1}, "style": {"color": 0, "width": 1, "dash": false}, "z": 0}, "error": "point a price 9007199254740992 is outside ±(2^53 - 1)"}
+    {"name": "text with a point price past 2^53", "drawing": {"id": "d-1_A", "body": {"kind": "text", "a": {"t": 1, "p": 9007199254740992}, "text": "x", "size": 1}, "style": {"color": 0, "width": 1, "dash": false}, "z": 0}, "error": "point a price 9007199254740992 is outside ±(2^53 - 1)"},
+    {"name": "arrow same points", "drawing": {"id": "d-1_A", "body": {"kind": "arrow", "a": {"t": 3, "p": 3}, "b": {"t": 3, "p": 3}}, "style": {"color": 0, "width": 1, "dash": false}, "z": 0}, "error": "the two points of a drawing must differ"},
+    {"name": "arrow head price past 2^53", "drawing": {"id": "d-1_A", "body": {"kind": "arrow", "a": {"t": 3, "p": 3}, "b": {"t": 4, "p": -9007199254740992}}, "style": {"color": 0, "width": 1, "dash": false}, "z": 0}, "error": "point b price -9007199254740992 is outside ±(2^53 - 1)"}
   ]
 }

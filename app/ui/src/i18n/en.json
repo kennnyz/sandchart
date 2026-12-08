@@ -132,6 +132,7 @@
   "tools.vline": "Vertical line",
   "tools.channel": "Parallel channel",
   "tools.text": "Text",
+  "tools.arrow": "Arrow",
   "tools.label": "Drawing tools",
   "tools.title": "{name} ({shortcut})",
   "tools.trend": "Trend line",

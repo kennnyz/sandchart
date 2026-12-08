@@ -98,6 +98,11 @@ pub enum DrawingBody {
         t: i64,
         text: String,
     },
+    /// An arrow from `a` to its head at `b`.
+    Arrow {
+        a: Anchor,
+        b: Anchor,
+    },
     /// A label at `a`: 1 to 500 bytes, at most 8 lines, `size` 0 to 2.
     Text {
         a: Anchor,
@@ -176,7 +181,9 @@ pub fn validate(d: &Drawing) -> Result<(), String> {
     check_int("z", d.z)?;
     check_int("updated_at", d.updated_at)?;
     match &d.body {
-        DrawingBody::Trend { a, b, .. } | DrawingBody::Rect { a, b, .. } => check_pair(*a, *b),
+        DrawingBody::Trend { a, b, .. }
+        | DrawingBody::Rect { a, b, .. }
+        | DrawingBody::Arrow { a, b } => check_pair(*a, *b),
         DrawingBody::Hline { p } => check_int("price", *p),
         DrawingBody::Hray { a } => check_anchor("point a", *a),
         DrawingBody::Vline { t } => check_int("line time", *t),
@@ -330,6 +337,10 @@ impl Drawing {
                 extend_right: *extend_right,
                 mid: *mid,
             },
+            DrawingBody::Arrow { a, b } => DrawingBody::Arrow {
+                a: anchor(*a)?,
+                b: anchor(*b)?,
+            },
             DrawingBody::Text { a, text, size } => DrawingBody::Text {
                 a: anchor(*a)?,
                 text: text.clone(),
@@ -472,6 +483,10 @@ mod tests {
                 a: at(1, 2),
                 text: "hi".into(),
                 size: 2,
+            },
+            DrawingBody::Arrow {
+                a: at(1, 2),
+                b: at(3, 4),
             },
         ] {
             let text = serde_json::to_string(&body).unwrap();

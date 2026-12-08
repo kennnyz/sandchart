@@ -214,6 +214,8 @@ export type DrawingBody =
   | { kind: "brush"; points: Anchor[] }
   /** 1..=2000 bytes of UTF-8 text. */
   | { kind: "note"; t: number; text: string }
+  /** An arrow from `a` to its head at `b`. */
+  | { kind: "arrow"; a: Anchor; b: Anchor }
   /** A label at `a`: 1..=500 bytes, at most 8 lines, no control characters but line breaks; `size` 0..=2. */
   | { kind: "text"; a: Anchor; text: string; size: number };
 export type DrawingKind = DrawingBody["kind"];

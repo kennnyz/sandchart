@@ -86,7 +86,7 @@ pub const SETTINGS: &[SettingDef] = &[
     },
     SettingDef {
         key: "toolbar.notesTool",
-        kind: Kind::Enum(&["text", "note", "brush"]),
+        kind: Kind::Enum(&["text", "arrow", "note", "brush"]),
         default: "\"text\"",
     },
     // A sound when an alert fires, in the app's window.
