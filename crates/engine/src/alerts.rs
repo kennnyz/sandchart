@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use sandchart_core::alert::{Alert, AlertKind, Level, Update, Watch, validate};
-use sandchart_core::drawing::{DrawingBody, validate_id};
+use sandchart_core::drawing::{DrawingBody, validate as validate_drawing, validate_id};
 use sandchart_core::{Candle, Drawing, InstrumentId, Timeframe};
 use sandchart_store::{MAX_ACTIVE_ALERTS, MAX_ALERT_PAIRS, Store, StoreError};
 use tokio::sync::{Notify, broadcast};
@@ -386,6 +386,9 @@ pub(crate) fn drawing_body(
     let Some(d) = d.rescaled(price_scale) else {
         return Ok(Err("the line does not fit the new tick size".into()));
     };
+    if let Err(e) = validate_drawing(&d) {
+        return Ok(Err(format!("the line breaks at the new tick size: {e}")));
+    }
     Ok(Ok(d.body))
 }
 
@@ -746,5 +749,51 @@ mod tests {
         hub.settled(&fired);
         hub.reload(&store, 5).unwrap();
         assert_eq!(armed_ids(&hub), ["a"]);
+    }
+
+    #[test]
+    fn a_line_broken_by_a_new_tick_size_is_not_read() {
+        let id = InstrumentId {
+            source: "fake".into(),
+            symbol: "BTCUSDT".into(),
+        };
+        let mut s = Store::open_in_memory().unwrap();
+        s.upsert_instruments(&[Instrument {
+            id: id.clone(),
+            base: "BTC".into(),
+            quote: "USDT".into(),
+            price_scale: 3,
+            qty_scale: 3,
+        }])
+        .unwrap();
+        let at = |t: i64, p: i64| sandchart_core::drawing::Anchor { t, p };
+        s.upsert_drawing(&Drawing {
+            id: "t".into(),
+            instrument: id.clone(),
+            price_scale: 3,
+            body: DrawingBody::Trend {
+                a: at(0, 4),
+                b: at(1, 1_000),
+                extend_left: false,
+                extend_right: false,
+                log: true,
+            },
+            style: sandchart_core::drawing::Style {
+                color: 0,
+                width: 1,
+                dash: false,
+            },
+            locked: false,
+            hidden: false,
+            z: 0,
+            updated_at: 0,
+        })
+        .unwrap();
+        assert!(drawing_body(&s, &id, 3, "t").unwrap().is_ok());
+        // At two decimals 0.004 rounds to 0: a log line cannot have it.
+        assert_eq!(
+            drawing_body(&s, &id, 2, "t").unwrap(),
+            Err("the line breaks at the new tick size: a log line needs prices above zero".into())
+        );
     }
 }
