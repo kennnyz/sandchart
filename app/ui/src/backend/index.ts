@@ -129,6 +129,7 @@ function browserMock(): Backend {
     checkUpdate: 0,
     drawingWrites: 0,
     replayFile: () => mock.replayFile(),
+    lastSnapshot: () => mock.lastSnapshot(),
     emitLive: (e: LiveEvent) => mock.emitLive(e),
     agent: mock.agent,
     /** `agentSessions` calls answered so far. */

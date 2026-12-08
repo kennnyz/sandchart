@@ -6,6 +6,7 @@ import { hasOwnPane, layoutPanes } from "../chart/indicators";
 import { TIME_AXIS_HEIGHT, VOLUME_HEIGHT, type ChartTheme } from "../chart/theme";
 import { t } from "../i18n";
 import { resolvedParams, type IndicatorState } from "../state/indicators";
+import type { LegendLine } from "./legendLines";
 
 /** Top of the indicator rows on the price plot: under the two lines of the main legend. */
 const PRICE_ROWS_TOP = 54;
@@ -38,6 +39,30 @@ export function indicatorTitle(info: IndicatorInfo, inst: IndicatorInstance): st
     .map(([, v]) => paramText(v))
     .filter((s): s is string => s !== null);
   return [info.meta.name, ...parts].join(" ");
+}
+
+/** Decimals of an indicator value: the price's on the price plot or below 1, else 2. */
+function valueDecimals(onPrice: boolean, v: number | undefined, priceScale: number): number {
+  return onPrice || (v !== undefined && Math.abs(v) < 1) ? Math.max(2, priceScale) : 2;
+}
+
+/** The row of `inst` as text for the chart image: its title and the values at the last bar. */
+export function indicatorLine(
+  state: IndicatorState,
+  inst: IndicatorInstance,
+  at: Map<string, number> | undefined,
+  theme: ChartTheme,
+  priceScale: number,
+): LegendLine {
+  const info = state.info(inst.moduleId);
+  const line: LegendLine = [{ text: info ? indicatorTitle(info, inst) : inst.moduleId, color: theme.fg, gap: 8 }];
+  for (const s of info?.meta.series ?? []) {
+    if (s.kind !== "line" && s.kind !== "histogram") continue;
+    const v = at?.get(s.id);
+    const color = theme.indicatorPalette[inst.colors[s.id] ?? s.color] ?? theme.fg;
+    line.push({ text: v === undefined ? "—" : formatValue(v, valueDecimals(s.pane === "price", v, priceScale)), color, gap: 8 });
+  }
+  return line;
 }
 
 interface RowProps extends Omit<IndicatorLegendProps, "hostHeight"> {
@@ -77,7 +102,7 @@ function Row({ state, values, theme, priceScale, onSettings, inst, action }: Row
           if (s.kind !== "line" && s.kind !== "histogram") return null;
           const v = at.get(s.id);
           const color = theme.indicatorPalette[inst.colors[s.id] ?? s.color] ?? theme.fg;
-          const decimals = s.pane === "price" || (v !== undefined && Math.abs(v) < 1) ? Math.max(2, priceScale) : 2;
+          const decimals = valueDecimals(s.pane === "price", v, priceScale);
           return (
             <span key={s.id} className="ind-value mono" data-testid="indicator-value" style={{ color }}>
               {v === undefined ? "—" : formatValue(v, decimals)}

@@ -2432,3 +2432,6 @@ button.settings-row:hover {
   margin: 3px 4px;
   background: var(--line);
 }
+.statusbar .status-notice {
+  color: var(--fg);
+}

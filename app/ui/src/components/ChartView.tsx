@@ -1,4 +1,4 @@
-import { Bell, BellOff, ChevronsDown, ChevronsUp, EyeOff, Lock, LockOpen, Settings, Settings2, Trash2 } from "lucide-react";
+import { Bell, BellOff, ChevronsDown, ChevronsUp, EyeOff, ImageDown, Lock, LockOpen, Settings, Settings2, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Backend, ConnectionState, Drawing, InstrumentId, MarkNote, TimeframeCode } from "../backend/types";
 import { Chart, type AlertMenuAt, type ChartMenuAt, type PriceMenuAt } from "../chart/chart";
@@ -23,9 +23,11 @@ import type { ModuleStore } from "../state/modules";
 import { MAX_REPLAY_FILE_MIB, type ReplayController, type ReplayStore, type ReplayView } from "../state/replay";
 import { Banner } from "./Banner";
 import { DrawingStyle, type LineAlert } from "./DrawingStyle";
-import { IndicatorLegend } from "./IndicatorLegend";
+import { IndicatorLegend, indicatorLine } from "./IndicatorLegend";
 import { IndicatorSettings } from "./IndicatorSettings";
 import { Legend, trimZeros } from "./Legend";
+import { legendLines, type LegendLine } from "./legendLines";
+import { now } from "../clock";
 import { Menu, type MenuEntry, type MenuItem } from "./Menu";
 import { NoteEditor } from "./NoteEditor";
 import { ReplayBar } from "./ReplayBar";
@@ -47,6 +49,11 @@ export interface ChartViewProps {
   onLogScale: (on: boolean) => void;
   /** Opens Settings at the chart's section. */
   onChartSettings: () => void;
+  /** Image settings: the brand strip under the chart, and the alert levels on it. */
+  snapshotMark: boolean;
+  snapshotAlerts: boolean;
+  /** Shows a short message in the status bar. */
+  onNotice: (text: string) => void;
   /** The Heikin Ashi notice was dismissed once; `onHeikinNoticeSeen` dismisses it. */
   heikinNoticeSeen: boolean;
   onHeikinNoticeSeen: () => void;
@@ -278,6 +285,9 @@ export function ChartView({
   onVolumeMode,
   onLogScale,
   onChartSettings,
+  snapshotMark,
+  snapshotAlerts,
+  onNotice,
   heikinNoticeSeen,
   onHeikinNoticeSeen,
   connection,
@@ -726,6 +736,53 @@ export function ChartView({
       }
     });
   };
+  // The chart as a PNG: the base layer at the last bar with the legend and the brand strip, saved where the user picks.
+  const saveImage = async () => {
+    const inst = state?.instrument;
+    if (!chart || !inst || chart.count === 0) return;
+    const last = chart.count - 1;
+    const candle = chart.candle(last);
+    const subtitle = `${tfLabel(tf)} · ${sourceName(source)}${chartTypeDef(chartType).synthetic ? ` · ${t(chartTypeDef(chartType).labelKey)}` : ""}`;
+    const values = chart.indicatorValues(last);
+    const rows = ind
+      .allInstances()
+      .filter((i) => !i.hidden)
+      .map((i) => [i.instance, indicatorLine(ind, i, values.get(i.instance), theme, inst.priceScale)] as const);
+    const volume: LegendLine | null =
+      volumeMode === "pane" && candle
+        ? [
+            { text: `${t("volume.legend")} `, color: theme.muted },
+            { text: trimZeros(formatPrice(candle.volume, inst.qtyScale)), color: theme.fg },
+          ]
+        : null;
+    const stamp = new Date(now()).toISOString();
+    const name = `${symbol}-${tfLabel(tf)}-${stamp.slice(0, 10)}-${stamp.slice(11, 13)}${stamp.slice(14, 16)}.png`;
+    try {
+      const blob = await chart.snapshot({
+        legend: legendLines({
+          symbol,
+          subtitle,
+          candle,
+          prevClose: chart.candle(last - 1)?.close ?? null,
+          priceScale: inst.priceScale,
+          qtyScale: inst.qtyScale,
+          theme,
+        }),
+        indicators: new Map(rows),
+        volume,
+        brand: snapshotMark
+          ? { right: `${symbol} · ${tfLabel(tf)} · ${sourceName(source)} · ${stamp.slice(0, 10)} ${stamp.slice(11, 16)} UTC` }
+          : null,
+        alerts: snapshotAlerts,
+      });
+      const where = await backend.snapshotSave(new Uint8Array(await blob.arrayBuffer()), name);
+      if (where !== null) onNotice(t("snapshot.saved", { name: where.split(/[\\/]/).pop() ?? where }));
+    } catch (e) {
+      console.error("snapshot failed", e);
+      onNotice(t("snapshot.failed"));
+    }
+  };
+
   const logItem: MenuItem = {
     id: "log",
     label: t("chartMenu.log"),
@@ -773,6 +830,8 @@ export function ChartView({
       { id: "sep-volume", separator: true },
       logItem,
       { id: "sep-scale", separator: true },
+      { id: "saveImage", label: t("chartMenu.saveImage"), icon: ImageDown, onSelect: pick(() => void saveImage()) },
+      { id: "sep-image", separator: true },
       { id: "settings", label: t("chartMenu.settings"), icon: Settings, onSelect: pick(onChartSettings) },
     ];
   }

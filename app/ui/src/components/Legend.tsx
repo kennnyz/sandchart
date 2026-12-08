@@ -1,8 +1,9 @@
 import type { ReactNode } from "react";
 import type { LiveCandle } from "../backend/types";
-import { formatChange, formatPrice } from "../chart/format";
 import { MONO_FAMILY, type ChartTheme } from "../chart/theme";
-import { t } from "../i18n";
+import { legendLines, type LegendPart } from "./legendLines";
+
+export { trimZeros } from "./legendLines";
 
 export interface LegendProps {
   symbol: string;
@@ -20,23 +21,20 @@ export interface LegendProps {
   notice?: ReactNode;
 }
 
-export function trimZeros(s: string): string {
-  return s.includes(".") ? s.replace(/\.?0+$/, "") : s;
+function part(p: LegendPart, i: number) {
+  const style = p.strong
+    ? { color: p.color, fontSize: 15, fontWeight: 600, marginRight: p.gap }
+    : { color: p.color, marginRight: p.gap };
+  return (
+    <span key={i} style={style}>
+      {p.text}
+    </span>
+  );
 }
 
 /** Symbol, timeframe and O H L C V of the candle under the crosshair (or the last one). */
 export function Legend({ symbol, subtitle, dataSymbol, candle, prevClose, priceScale, qtyScale, theme, notice }: LegendProps) {
-  const label = { color: theme.muted };
-  const value = { color: theme.fg, marginRight: 10 };
-  let change = null;
-  if (candle) {
-    const c = formatChange(candle.close - (prevClose ?? candle.open), prevClose ?? candle.open, priceScale);
-    change = (
-      <span style={{ color: c.dir < 0 ? theme.down : theme.up, marginRight: 10 }}>
-        {c.abs} ({c.pct})
-      </span>
-    );
-  }
+  const [head, values] = legendLines({ symbol, subtitle, candle, prevClose, priceScale, qtyScale, theme });
   return (
     <div
       data-testid="legend"
@@ -55,25 +53,8 @@ export function Legend({ symbol, subtitle, dataSymbol, candle, prevClose, priceS
         userSelect: "none",
       }}
     >
-      <div>
-        <span style={{ color: theme.fg, fontSize: 15, fontWeight: 600, marginRight: 8 }}>{symbol}</span>
-        <span style={{ color: theme.muted }}>{subtitle}</span>
-      </div>
-      {candle && (
-        <div>
-          <span style={label}>{t("legend.open")} </span>
-          <span style={value}>{formatPrice(candle.open, priceScale)}</span>
-          <span style={label}>{t("legend.high")} </span>
-          <span style={value}>{formatPrice(candle.high, priceScale)}</span>
-          <span style={label}>{t("legend.low")} </span>
-          <span style={value}>{formatPrice(candle.low, priceScale)}</span>
-          <span style={label}>{t("legend.close")} </span>
-          <span style={value}>{formatPrice(candle.close, priceScale)}</span>
-          {change}
-          <span style={label}>{t("legend.volume")} </span>
-          <span style={value}>{trimZeros(formatPrice(candle.volume, qtyScale))}</span>
-        </div>
-      )}
+      <div>{head!.map(part)}</div>
+      {values && <div>{values.map(part)}</div>}
       {notice}
     </div>
   );

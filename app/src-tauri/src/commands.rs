@@ -518,6 +518,64 @@ pub async fn replay_open(
     Ok(to_replay_state_dto(st)?)
 }
 
+/// The first bytes of every PNG file.
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+/// A file name the save panel can suggest: letters, digits, `.`, `-` and `_` of `raw`, at most
+/// 100 of them, ending in `.png`; `chart.png` when nothing is left.
+fn snapshot_file_name(raw: &str) -> String {
+    let stem: String = raw
+        .trim_end_matches(".png")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .take(96)
+        .collect();
+    let stem = stem.trim_start_matches('.');
+    if stem.is_empty() {
+        "chart.png".into()
+    } else {
+        format!("{stem}.png")
+    }
+}
+
+/// Saves an image of the chart: a PNG sent as the raw request body, its suggested file name in
+/// the `x-file-name` header. Asks where with the native save panel and writes the file there.
+/// Returns the path, or `None` when the user cancelled. The web view gets no file system access.
+#[tauri::command]
+pub async fn snapshot_save(app: AppHandle, request: Request<'_>) -> CmdResult<Option<String>> {
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err(ProblemDto::other("the image must be sent as raw bytes"));
+    };
+    if !bytes.starts_with(PNG_SIGNATURE) {
+        return Err(ProblemDto::other("the image is not a PNG file"));
+    }
+    let name = snapshot_file_name(
+        request
+            .headers()
+            .get("x-file-name")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or(""),
+    );
+    let bytes = bytes.clone();
+    spawn_blocking(move || {
+        let Some(path) = app
+            .dialog()
+            .file()
+            .add_filter("PNG image", &["png"])
+            .set_file_name(name)
+            .blocking_save_file()
+        else {
+            return Ok(None);
+        };
+        let path = path.into_path().map_err(ProblemDto::other)?;
+        std::fs::write(&path, bytes)
+            .map_err(|e| ProblemDto::other(format!("cannot write {}: {e}", path.display())))?;
+        Ok(Some(path.display().to_string()))
+    })
+    .await
+    .map_err(ProblemDto::other)?
+}
+
 #[tauri::command]
 pub fn replay_exit(state: State<'_, AppState>) {
     state.engine.replay_exit();
@@ -712,6 +770,19 @@ mod tests {
         assert!(check_module_size(&[0; 16]).is_ok());
         let err = check_module_size(&vec![0; MAX_MODULE_BYTES + 1]).unwrap_err();
         assert!(err.message.contains("20 MiB"));
+    }
+
+    #[test]
+    fn snapshot_file_names_keep_only_safe_characters() {
+        assert_eq!(
+            snapshot_file_name("BTCUSDT-1h-2026-12-05-2300.png"),
+            "BTCUSDT-1h-2026-12-05-2300.png"
+        );
+        assert_eq!(snapshot_file_name("../../etc/passwd"), "etcpasswd.png");
+        assert_eq!(snapshot_file_name("a/b\\c d.png"), "abcd.png");
+        assert_eq!(snapshot_file_name(""), "chart.png");
+        assert_eq!(snapshot_file_name("...png"), "chart.png");
+        assert_eq!(snapshot_file_name(&"x".repeat(300)).len(), 100);
     }
 
     #[test]

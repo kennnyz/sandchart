@@ -201,7 +201,7 @@ for (const lang of ["en", "ru"] as const) {
     // The price group first (what the "+" offers), then the volume, the scale and the settings.
     await expect(page.getByTestId("chart-menu-alert")).toBeVisible();
     await expect(page.getByTestId("chart-menu-hline")).toBeVisible();
-    await expect(menu.getByRole("separator")).toHaveCount(3);
+    await expect(menu.getByRole("separator")).toHaveCount(4);
     await expect(menu.getByRole("menuitemradio")).toHaveCount(3);
     await expect(page.getByTestId("chart-menu-volume-overlay")).toHaveAttribute("aria-checked", "true");
     await expect(page.getByTestId("chart-menu-log")).toHaveAttribute("role", "menuitemcheckbox");
@@ -367,4 +367,99 @@ test("the_countdown_is_off_in_the_settings_and_in_a_replay", async ({ page }) =>
   await expect(legend(page)).toHaveAttribute("data-time", /^\d+$/);
   await page.waitForTimeout(300);
   expect((await countdownDebug(page)).countdown).toBeNull();
+});
+
+interface SnapshotInfo {
+  name: string;
+  bytes: number;
+  width: number;
+  height: number;
+}
+
+/** Ticks of the mock pair (scale 2) as the chart writes them. */
+function mockPrice(ticks: number): string {
+  const s = String(ticks).padStart(3, "0");
+  return `${s.slice(0, -2).replace(/\B(?=(\d{3})+$)/g, "\u2009")}.${s.slice(-2)}`;
+}
+
+async function lastSnapshot(page: Page): Promise<SnapshotInfo | null> {
+  return page.evaluate(() => (window as unknown as { __sandchartMock: { lastSnapshot(): SnapshotInfo | null } }).__sandchartMock.lastSnapshot());
+}
+
+async function snapshotDebug(page: Page): Promise<{ text: string; size: [number, number] }> {
+  return page.evaluate(() => {
+    const d = (window as unknown as { __sandchartDebug: { snapshotText: string; snapshotSize: [number, number] } }).__sandchartDebug;
+    return { text: d.snapshotText, size: d.snapshotSize };
+  });
+}
+
+for (const lang of ["en", "ru"] as const) {
+  test(`save_image_writes_a_png_with_the_legend_and_the_brand_in_${lang}`, async ({ page }, info) => {
+    await page.addInitScript((l) => {
+      if (localStorage.getItem("sandchart.mock.settings") === null) localStorage.setItem("sandchart.mock.settings", JSON.stringify({ "appearance.language": l }));
+    }, lang);
+    // Fixed clock: 2026-11-26 23:05 UTC.
+    await openApp(page, `?mockLatency=10&now=${Date.UTC(2026, 10, 26, 23, 5)}`);
+    const box = await chartBox(page);
+    const y = box.y + box.height * 0.4;
+    // An alert at a price that shows nowhere else: the image leaves it out by default.
+    await page.mouse.click(box.x + box.plotW / 2, y, { button: "right" });
+    await page.getByTestId("chart-menu-alert").click();
+    await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("sandchart.mock.alerts") ?? "[]").length as number)).toBe(1);
+
+    // Away from the alert's level, which has a menu of its own.
+    await page.mouse.click(box.x + box.plotW / 2, y + 80, { button: "right" });
+    await page.getByTestId("chart-menu-saveImage").click();
+    await expect.poll(() => lastSnapshot(page)).not.toBeNull();
+    const snap = (await lastSnapshot(page))!;
+    expect(snap.name).toBe("BTCUSDT-1h-2026-11-26-2305.png");
+    // The chart area plus the 28 px strip, at least twice the CSS size.
+    const k = snap.width / box.width;
+    expect(k).toBeGreaterThanOrEqual(2);
+    expect(snap.height).toBe(Math.round((box.height + 28) * k));
+    await expect(page.getByTestId("status-notice")).toHaveText(lang === "en" ? `Saved ${snap.name}` : `Сохранено: ${snap.name}`);
+    await shot(page, info, `snapshot-saved-${lang}`);
+    await expect(page.getByTestId("status-notice")).toHaveCount(0, { timeout: 4000 });
+
+    const d = await snapshotDebug(page);
+    expect(d.text).toContain("BTCUSDT");
+    expect(d.text).toContain("Sandchart");
+    expect(d.text).toContain("BTCUSDT · 1h · Mock · 2026-11-26 23:05 UTC");
+    const alertPrice = await page.evaluate(() => {
+      const [a] = JSON.parse(localStorage.getItem("sandchart.mock.alerts") ?? "[]") as { kind: { price: number } }[];
+      return a!.kind.price;
+    });
+    // The alert's level label is not drawn: its price is not among the texts.
+    const priceText = mockPrice(alertPrice);
+    expect(d.text).not.toContain(priceText);
+  });
+}
+
+test("image_settings_drop_the_brand_and_add_the_alerts", async ({ page }) => {
+  await openApp(page);
+  const box = await chartBox(page);
+  const y = box.y + box.height * 0.4;
+  await page.mouse.click(box.x + box.plotW / 2, y, { button: "right" });
+  await page.getByTestId("chart-menu-alert").click();
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("sandchart.mock.alerts") ?? "[]").length as number)).toBe(1);
+  await page.mouse.click(box.x + box.plotW / 2, y + 80, { button: "right" });
+  await page.getByTestId("chart-menu-settings").click();
+  await page.getByTestId("settings-snapshot-mark").click();
+  await page.getByTestId("settings-snapshot-alerts").click();
+  await expect.poll(() => storedSettings(page)).toMatchObject({ "chart.snapshotMark": false, "chart.snapshotAlerts": true });
+  await page.keyboard.press("Escape");
+
+  await page.mouse.click(box.x + box.plotW / 2, y + 80, { button: "right" });
+  await page.getByTestId("chart-menu-saveImage").click();
+  await expect.poll(() => lastSnapshot(page)).not.toBeNull();
+  const snap = (await lastSnapshot(page))!;
+  expect(snap.height).toBe(Math.round(box.height * (snap.width / box.width)));
+  const d = await snapshotDebug(page);
+  expect(d.text).not.toContain("Sandchart");
+  const alertPrice = await page.evaluate(() => {
+    const [a] = JSON.parse(localStorage.getItem("sandchart.mock.alerts") ?? "[]") as { kind: { price: number } }[];
+    return a!.kind.price;
+  });
+  const priceText = mockPrice(alertPrice);
+  expect(d.text).toContain(priceText);
 });

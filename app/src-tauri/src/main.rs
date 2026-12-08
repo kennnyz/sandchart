@@ -279,6 +279,7 @@ fn main() {
             commands::replay_save,
             commands::replay_open,
             commands::replay_exit,
+            commands::snapshot_save,
             commands::replay_marks,
             commands::replay_mark_indicators,
             commands::agent_sessions,

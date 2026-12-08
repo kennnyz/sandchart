@@ -104,6 +104,9 @@ export interface ChartDebug {
   chartType: string;
   /** The countdown text of the last overlay frame, null when none is shown. */
   countdown: string | null;
+  /** Every text the last image of the chart drew, one per line, and its size in pixels. */
+  snapshotText: string;
+  snapshotSize: [number, number];
   /** Note markers at the last base frame, in CSS px of the chart. */
   noteMarkers: { x: number; y: number; focused: boolean }[];
 }
@@ -134,6 +137,8 @@ export function enableChartDebug(): void {
     noteMarkers: [],
     chartType: "candles",
     countdown: null,
+    snapshotText: "",
+    snapshotSize: [0, 0],
     drawingsPainted: 0,
     selectedDrawing: null,
     hoveredDrawing: null,

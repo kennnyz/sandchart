@@ -25,6 +25,7 @@ import { drawingCut, ReplayLayer, snapStart, type ReplayAction, type ReplayMarks
 import { autoscale, PriceScale, type PriceScaleMode } from "./scale";
 import { AXIS_FONT, PRICE_AXIS_WIDTH, VOLUME_HEIGHT, type ChartTheme } from "./theme";
 import { now } from "../clock";
+import { BRAND_HEIGHT, paintBrand, paintLegend, SNAPSHOT_FONTS, snapshotScale, type SnapshotOptions } from "./snapshot";
 import { closeTime } from "../timeframes";
 import { chartType, type ChartTypeDef, type ChartTypeId } from "./types/registry";
 import type { VolumeMode } from "./volume";
@@ -1062,37 +1063,13 @@ export class Chart {
       countdown: this.countdown !== null && s.count > 0,
     };
     draw(f, this.buffers);
-    // Months differ in length: 1M extrapolates by calendar months, not by 30 days.
-    const step: Step = this.tf === "1M" ? "month" : (STEP_MS.get(this.tf) ?? 60 * MINUTE);
-    // The magnet offers the real prices: on a line only the close, which is all it draws.
-    const snap = this.type.snap === "close" ? closes(s) : s;
-    const coords = new Coords(s.time, s.count, this.view, scale, plotW, priceH, step, decimals, snap, this.extentOf());
-    // Under the drawings: a line the user drew at the same price stays on top.
-    this.alertLevels.paintBase(this.ctx, coords, this.dpr, this.theme, this.instrument);
-    for (const p of this.alertLevels.axisPrices()) drawingTag(this.ctx, f, this.buffers, p, this.theme.alert);
-    this.drawings.paintBase(this.ctx, coords, this.dpr, this.theme, (p, color) =>
-      drawingTag(this.ctx, f, this.buffers, p, color),
-    );
-    this.marks.paintBase(this.ctx, coords, this.dpr, this.theme);
-    // The replay's labels (cut tag, trade labels) are recorded, so the marks' labels keep clear of them.
-    const taken: Box[] = [];
-    recordPills(taken);
-    try {
-      this.replay.paintBase(this.ctx, coords, this.dpr, this.theme, this.marks.legendBox());
-    } finally {
-      recordPills(null);
-    }
-    this.marks.paintLabels(this.ctx, coords, this.dpr, this.theme, taken);
-    const agentColor = this.theme.indicatorPalette[AGENT_SLOT] ?? this.theme.fg;
-    const agentPrices = this.marks.axisPrices();
-    for (const p of agentPrices) drawingTag(this.ctx, f, this.buffers, p, agentColor);
+    const coords = this.paintLayers(f, this.buffers, true);
     const dbgMarks = chartDebug();
     if (dbgMarks) {
-      dbgMarks.agentAxisPrices = agentPrices;
+      dbgMarks.agentAxisPrices = this.marks.axisPrices();
       dbgMarks.marksLegend = this.marks.legendBox();
       dbgMarks.priceHeight = coords.priceH;
     }
-    for (const { price, color } of this.replay.axisTags()) drawingTag(this.ctx, f, this.buffers, price, color);
     this.lastFrame = f;
     // The marks under a still pointer may have changed with this frame (a step, a seek).
     const mm = this.mouse;
@@ -1115,6 +1092,85 @@ export class Chart {
       debug.priceRange = [scale.min, scale.max];
       debug.chartType = this.type.id;
     }
+  }
+
+  /**
+   * What the base layer draws over the bars after `draw`: alert levels (unless `alerts` is
+   * false), drawings, agent marks, the replay, and their tags on the price axis.
+   */
+  private paintLayers(f: FrameInput, buf: RenderBuffers, alerts: boolean): Coords {
+    const { ctx, dpr, theme, series: s } = f;
+    const { plotW, plotH } = plotSize(f.width, f.height, f.axisWidth);
+    const priceH = f.indicators ? f.indicators.priceH : plotH;
+    // Months differ in length: 1M extrapolates by calendar months, not by 30 days.
+    const step: Step = this.tf === "1M" ? "month" : (STEP_MS.get(this.tf) ?? 60 * MINUTE);
+    // The magnet offers the real prices: on a line only the close, which is all it draws.
+    const snap = this.type.snap === "close" ? closes(s) : s;
+    const coords = new Coords(s.time, s.count, f.view, f.scale, plotW, priceH, step, f.priceDecimals, snap, this.extentOf());
+    const tag = (p: number, color: string) => drawingTag(ctx, f, buf, p, color);
+    // Under the drawings: a line the user drew at the same price stays on top.
+    if (alerts) {
+      this.alertLevels.paintBase(ctx, coords, dpr, theme, this.instrument);
+      for (const p of this.alertLevels.axisPrices()) tag(p, theme.alert);
+    }
+    this.drawings.paintBase(ctx, coords, dpr, theme, tag, alerts);
+    this.marks.paintBase(ctx, coords, dpr, theme);
+    // The replay's labels (cut tag, trade labels) are recorded, so the marks' labels keep clear of them.
+    const taken: Box[] = [];
+    recordPills(taken);
+    try {
+      this.replay.paintBase(ctx, coords, dpr, theme, this.marks.legendBox());
+    } finally {
+      recordPills(null);
+    }
+    this.marks.paintLabels(ctx, coords, dpr, theme, taken);
+    const agentColor = theme.indicatorPalette[AGENT_SLOT] ?? theme.fg;
+    for (const p of this.marks.axisPrices()) tag(p, agentColor);
+    for (const { price, color } of this.replay.axisTags()) tag(price, color);
+    return coords;
+  }
+
+  /**
+   * A PNG of the chart as the base layer shows it, at max(2, devicePixelRatio) pixels per CSS px
+   * (at most 16 Mpx): no crosshair, handles or "+", the last-price label without the countdown,
+   * the legend drawn from `o`, and the brand strip under it when `o.brand` is given.
+   */
+  async snapshot(o: SnapshotOptions): Promise<Blob> {
+    await Promise.all(SNAPSHOT_FONTS.map((font) => document.fonts.load(font)));
+    const base = this.lastFrame;
+    if (!base) throw new Error("the chart is not drawn yet");
+    const strip = o.brand ? BRAND_HEIGHT : 0;
+    const k = snapshotScale(base.width, base.height + strip, this.dpr);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(base.width * k);
+    canvas.height = Math.round((base.height + strip) * k);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("no 2D canvas for the image");
+    const debug = chartDebug();
+    const texts: string[] = [];
+    if (debug) {
+      const fill = ctx.fillText.bind(ctx);
+      ctx.fillText = (text: string, x: number, y: number) => {
+        texts.push(text);
+        fill(text, x, y);
+      };
+    }
+    const f: FrameInput = { ...base, ctx, dpr: k, countdown: false };
+    draw(f, new RenderBuffers());
+    this.paintLayers(f, new RenderBuffers(), o.alerts);
+    const ind = this.ind;
+    const rows = ind.layers.map((l, i) => ({ instance: l.instance, paneTop: ind.panes.find((p) => p.layer === i)?.top ?? null }));
+    paintLegend(ctx, k, o, rows, this.volumeMode === "pane" ? (ind.volume?.top ?? null) : null);
+    if (o.brand) paintBrand(ctx, k, this.theme, base.width, base.height, o.brand.right);
+    // The layers above keep what they hit-test against; the next frame draws them on screen again.
+    this.invalidate();
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+    if (!blob) throw new Error("the image could not be encoded");
+    if (debug) {
+      debug.snapshotText = texts.join("\n");
+      debug.snapshotSize = [canvas.width, canvas.height];
+    }
+    return blob;
   }
 
   private renderOverlay(): void {

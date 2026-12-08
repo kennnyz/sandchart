@@ -198,6 +198,8 @@ function Chart({ drawings, replay }: Pick<SettingsProps, "drawings" | "replay">)
   const volumeMode = useSetting(settings, "chart.volumeMode");
   const restoreLast = useSetting(settings, "chart.restoreLast");
   const countdown = useSetting(settings, "chart.countdown");
+  const snapshotMark = useSetting(settings, "chart.snapshotMark");
+  const snapshotAlerts = useSetting(settings, "chart.snapshotAlerts");
   return (
     <>
       <div className="ind-section">{t("settings.group.chart")}</div>
@@ -234,6 +236,20 @@ function Chart({ drawings, replay }: Pick<SettingsProps, "drawings" | "replay">)
         testid="settings-restore-last"
         on={restoreLast}
         onChange={(on) => void settings.set("chart.restoreLast", on)}
+      />
+      <div className="ind-section">{t("settings.group.image")}</div>
+      <SwitchRow
+        label={t("settings.snapshot.mark")}
+        testid="settings-snapshot-mark"
+        on={snapshotMark}
+        onChange={(on) => void settings.set("chart.snapshotMark", on)}
+      />
+      <SwitchRow
+        label={t("settings.snapshot.alerts")}
+        hint={t("settings.snapshot.includes")}
+        testid="settings-snapshot-alerts"
+        on={snapshotAlerts}
+        onChange={(on) => void settings.set("chart.snapshotAlerts", on)}
       />
       <div className="ind-section">{t("settings.group.drawings")}</div>
       <SwitchRow

@@ -33,6 +33,9 @@ const DEFAULT_SYMBOL = "BTCUSDT";
 
 const sameId = (a: InstrumentId, b: InstrumentId) => a.source === b.source && a.symbol === b.symbol;
 
+/** How long a status bar message stays. */
+const NOTICE_MS = 2000;
+
 export function App() {
   const lang = useLanguage(); // re-render everything when the language changes
   const themeName = useSetting(settings, "appearance.theme");
@@ -45,7 +48,17 @@ export function App() {
   const heikinNoticeSeen = useSetting(settings, "chart.heikinNoticeSeen");
   const volumeMode = useSetting(settings, "chart.volumeMode");
   const countdown = useSetting(settings, "chart.countdown");
+  const snapshotMark = useSetting(settings, "chart.snapshotMark");
+  const snapshotAlerts = useSetting(settings, "chart.snapshotAlerts");
   const [connection, setConnection] = useState<ConnectionState>("connecting");
+  // A message of the last action in the status bar, gone after two seconds.
+  const [notice, setNotice] = useState<{ text: string; n: number } | null>(null);
+  const showNotice = useCallback((text: string) => setNotice((p) => ({ text, n: (p?.n ?? 0) + 1 })), []);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [notice]);
   const [watchlist, setWatchlistState] = useState<InstrumentId[]>([]);
   const [savedVersion, setSavedVersion] = useState(0);
   /** The open search dialog and what ↵ does in it; null when closed. */
@@ -328,6 +341,9 @@ export function App() {
               onVolumeMode={(mode) => void settings.set("chart.volumeMode", mode)}
               onLogScale={(on) => void settings.set("chart.logScale", on)}
               onChartSettings={() => setSettingsSection("chart")}
+              snapshotMark={snapshotMark}
+              snapshotAlerts={snapshotAlerts}
+              onNotice={showNotice}
               heikinNoticeSeen={heikinNoticeSeen}
               onHeikinNoticeSeen={() => void settings.set("chart.heikinNoticeSeen", true)}
               connection={connection}
@@ -363,6 +379,7 @@ export function App() {
         source={sourceName(current?.source ?? "binance")}
         connection={connection}
         moduleOff={moduleOff}
+        notice={notice?.text ?? null}
         updates={updates}
       />
       {indicatorsOpen && (
