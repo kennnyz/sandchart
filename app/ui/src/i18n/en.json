@@ -449,7 +449,7 @@
   "modules.intro": "A module adds data or features. A module that is off makes no requests.",
   "modules.state.on": "On",
   "modules.state.off": "Off",
-  "modules.state.fixed": "Always on",
+  "modules.state.fixed": "Can't be turned off",
   "modules.hosts": "Hosts: {n}",
   "modules.candles": "Candles: {n}",
   "modules.noData": "No cached data",
@@ -480,6 +480,7 @@
   "host.purpose.update_file": "Update download",
   "module.binance.title": "Binance spot",
   "module.binance.desc": "Candles, live prices and 24 h change of Binance spot pairs.",
+  "module.binance.off": "While it is off: no live prices, alerts are paused, and the chart shows only cached candles.",
   "module.updates.title": "Updates",
-  "module.updates.desc": "Checks GitHub for a newer version and downloads it when you ask."
+  "module.updates.desc": "Contacts GitHub only when it checks for a newer version: when you ask, or by itself if “Check automatically” is on in About. Downloads an update only when you ask."
 }

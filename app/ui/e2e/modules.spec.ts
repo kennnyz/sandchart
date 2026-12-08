@@ -43,8 +43,12 @@ test("lists_the_modules_with_their_hosts_and_data", async ({ page }) => {
   await expect(row(page, "binance")).toContainText("Binance spot");
   await expect(page.getByTestId("module-meta-binance")).toHaveText("Hosts: 10 · Candles: 200 000");
   await expect(toggle(page, "binance")).toHaveAttribute("aria-checked", "true");
-  // The update check has no switch here and no data.
-  await expect(row(page, "updates")).toContainText("Always on");
+  // What turning it off means is said before the click.
+  await expect(row(page, "binance")).toContainText("While it is off: no live prices, alerts are paused, and the chart shows only cached candles.");
+  // The update check has no switch here and no data; it contacts its host only on a check.
+  await expect(row(page, "updates")).toContainText("Can't be turned off");
+  await expect(row(page, "updates")).not.toContainText("Always on");
+  await expect(row(page, "updates")).toContainText("by itself if “Check automatically” is on in About");
   await expect(toggle(page, "updates")).toHaveCount(0);
   await expect(page.getByTestId("module-meta-updates")).toHaveText("Hosts: 2 · Automatic check: on");
 
@@ -243,6 +247,8 @@ test("the_modules_read_in_russian", async ({ page }) => {
   await openModules(page);
   await expect(page.getByTestId("settings-tab-modules")).toHaveText("Модули");
   await expect(page.getByTestId("module-meta-binance")).toHaveText("Хостов: 10 · Свечей: 200 000");
+  await expect(row(page, "binance")).toContainText("Пока выключен: нет живых цен");
+  await expect(row(page, "updates")).toContainText("Не отключается");
   await toggle(page, "binance").click();
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("module-off")).toContainText("Модуль «Binance спот» выключен");

@@ -71,6 +71,8 @@ export function ModuleRow({ module: m, modules, autoCheck }: ModuleRowProps) {
   };
   const title = moduleTitle(m.id);
   const desc = optional(`module.${m.id}.desc`);
+  /** What the user is without while the module is off. */
+  const offHint = m.switch === "fixed" ? undefined : optional(`module.${m.id}.off`);
   const busy = modules.busy.has(m.id);
   const data =
     m.sources.length === 0
@@ -97,6 +99,7 @@ export function ModuleRow({ module: m, modules, autoCheck }: ModuleRowProps) {
         <div className="module-main">
           <div className="module-title">{title}</div>
           {desc && <div className="settings-hint">{desc}</div>}
+          {offHint && <div className="settings-hint">{offHint}</div>}
           <div className="settings-hint mono" data-testid={`module-meta-${m.id}`}>
             {t("modules.hosts", { n: m.hosts.length })} · {data}
           </div>

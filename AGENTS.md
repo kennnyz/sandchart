@@ -109,7 +109,7 @@ Read ADR 0012 first. A module is a static description plus the code it switches;
 2. Add it to `REGISTRY` in `crates/data/src/modules.rs` and build its providers in `providers`, each over `Net::new(gate.clone(), …)`.
 3. Update the snapshot `crates/data/tests/fixtures/modules.json` by hand: the module and the hosts of its revision. Adding a host later raises `rev` and adds the new revision's hosts to the snapshot; never edit the hosts of an old revision.
 4. Mirror it in `MOCK_REGISTRY` in `app/ui/src/backend/mockModules.ts`; its test compares the copy with the snapshot.
-5. Add `module.<id>.title`, `module.<id>.desc` and any new `host.purpose.<purpose>` to `en.json` and `ru.json`; the same test checks both languages.
+5. Add `module.<id>.title`, `module.<id>.desc`, `module.<id>.off` (what the user is without while it is off) and any new `host.purpose.<purpose>` to `en.json` and `ru.json`; the same test checks both languages.
 6. Add the module and its hosts to "Privacy and network" in `README.md`.
 7. The first opt-in module also brings what ADR 0012 left for it (decision 12): the consent dialog and `module.<id>.consentRev`.
 8. Tests: a request of the module while it is off must not happen (see `crates/engine/tests/modules.rs` and `crates/mcp/tests/tools.rs`).
