@@ -25,7 +25,7 @@
   "chartMenu.autoScale": "Автомасштаб",
   "chartMenu.log": "Лог-шкала",
   "chartMenu.settings": "Настройки графика…",
-  "shortcuts.volume": "Объём: поверх, панель, скрыт",
+  "shortcuts.volume": "Скрыть или показать объём",
   "settings.group.candles": "Свечи",
   "settings.candles.title": "Цвета свечей",
   "settings.candles.mono": "Монохром",

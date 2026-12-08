@@ -50,6 +50,11 @@ export function App() {
   const heikinNoticeSeen = useSetting(settings, "chart.heikinNoticeSeen");
   const volumeMode = useSetting(settings, "chart.volumeMode");
   const countdown = useSetting(settings, "chart.countdown");
+  // Where the volume was last shown, for Alt+V to bring it back there (over the price after a start with it hidden).
+  const shownVolume = useRef<"overlay" | "pane">(volumeMode === "pane" ? "pane" : "overlay");
+  useEffect(() => {
+    if (volumeMode !== "hidden") shownVolume.current = volumeMode;
+  }, [volumeMode]);
   const snapshotMark = useSetting(settings, "chart.snapshotMark");
   const snapshotAlerts = useSetting(settings, "chart.snapshotAlerts");
   const [connection, setConnection] = useState<ConnectionState>("connecting");
@@ -269,11 +274,10 @@ export function App() {
         return;
       }
       if (volumeKey(e)) {
-        // Alt+V: over the price, in a pane, hidden, and round again.
+        // Alt+V hides the volume, and shows it again where it was: over the price or in its pane.
         e.preventDefault();
-        const modes = ["overlay", "pane", "hidden"] as const;
-        const now = modes.indexOf(settings.get("chart.volumeMode"));
-        void settings.set("chart.volumeMode", modes[(now + 1) % modes.length]!);
+        const now = settings.get("chart.volumeMode");
+        void settings.set("chart.volumeMode", now === "hidden" ? shownVolume.current : "hidden");
         return;
       }
       const id = chartTypeKey(e);

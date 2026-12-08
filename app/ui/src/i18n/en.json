@@ -25,7 +25,7 @@
   "chartMenu.autoScale": "Auto scale",
   "chartMenu.log": "Log scale",
   "chartMenu.settings": "Chart settings…",
-  "shortcuts.volume": "Volume: over, pane, hidden",
+  "shortcuts.volume": "Hide or show volume",
   "settings.group.candles": "Candles",
   "settings.candles.title": "Candle colours",
   "settings.candles.mono": "Monochrome",

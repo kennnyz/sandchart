@@ -225,7 +225,13 @@ for (const lang of ["en", "ru"] as const) {
     await page.getByTestId("chart-menu-log").click();
     await expect(page.locator(".log-switch")).toHaveAttribute("aria-checked", "true");
 
-    // Alt+V goes round: pane, hidden, over.
+    // Alt+V hides the volume and brings it back to its pane, not over the price.
+    await page.keyboard.press("Alt+KeyV");
+    await expect.poll(() => storedSettings(page)).toMatchObject({ "chart.volumeMode": "hidden" });
+    await page.keyboard.press("Alt+KeyV");
+    await expect.poll(() => storedSettings(page)).toMatchObject({ "chart.volumeMode": "pane" });
+    await page.mouse.click(x, y, { button: "right" });
+    await page.getByTestId("chart-menu-volume-overlay").click();
     await page.keyboard.press("Alt+KeyV");
     await expect.poll(() => storedSettings(page)).toMatchObject({ "chart.volumeMode": "hidden" });
     await page.keyboard.press("Alt+KeyV");

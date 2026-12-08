@@ -97,7 +97,7 @@ export function chartTypeKey(e: KeyLike): ChartTypeId | null {
   return CHART_TYPES.find((ct) => ct.code === e.code)?.id ?? null;
 }
 
-/** Alt+V outside a text field moves the volume to its next place (by the physical key). */
+/** Alt+V outside a text field hides or shows the volume (by the physical key). */
 export function volumeKey(e: KeyLike): boolean {
   return e.code === "KeyV" && e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && !typing(e.target);
 }
