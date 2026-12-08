@@ -1194,7 +1194,7 @@ button:disabled {
   width: 760px;
   /* Grows with the window, so every section fits on a usual screen; a fixed height
      keeps the window still when the section changes. */
-  height: min(720px, calc(100vh - 120px));
+  height: min(780px, calc(100vh - 120px));
   max-height: none;
 }
 .settings-main {

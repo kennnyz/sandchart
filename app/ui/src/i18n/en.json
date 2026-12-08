@@ -42,7 +42,6 @@
   "settings.chart.countdown": "Countdown to candle close",
   "settings.chart.legendPrices": "Candle prices",
   "settings.chart.legendValues": "Indicator values",
-  "settings.chart.legend.hint": "In the legend over the chart and on the chart image.",
   "interval.label": "Timeframe",
   "interval.none": "No such timeframe",
   "interval.hint": "↵ apply · Esc cancel",

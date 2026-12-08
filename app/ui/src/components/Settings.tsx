@@ -239,7 +239,6 @@ function Chart({ drawings, replay }: Pick<SettingsProps, "drawings" | "replay">)
       />
       <SwitchRow
         label={t("settings.chart.legendPrices")}
-        hint={t("settings.chart.legend.hint")}
         testid="settings-legend-prices"
         on={legendPrices}
         onChange={(on) => void settings.set("chart.legendPrices", on)}
