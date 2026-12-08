@@ -53,9 +53,13 @@ export interface FrameInput {
   volume?: VolumeMode;
   /** The instrument's quantity scale, for the volume pane's labels. */
   qtyScale?: number;
+  /** The last-price label has a second line for the countdown, which the overlay writes. */
+  countdown?: boolean;
 }
 
 const LABEL_HEIGHT = 18;
+/** The last-price label with the countdown: the price line and a 14 px line under it (over it at the bottom). */
+const COUNTDOWN_LABEL_HEIGHT = 32;
 const LABEL_PAD = 8;
 const MIN_TIME_LABEL_SPACING = 100;
 const MIN_PRICE_TICK_SPACING = 56;
@@ -80,6 +84,8 @@ export class RenderBuffers {
   timeLabelCount = 0;
   /** Largest volume on screen in the last base frame's volume pane, 0 without one: its scale. */
   volumeMax = 0;
+  /** Centre row (CSS px) of the countdown line of the last-price label in the last base frame; NaN without one. */
+  countdownY = NaN;
   private fontDpr = 0;
   font = "";
   private markerFontDpr = 0;
@@ -169,6 +175,7 @@ export function draw(f: FrameInput, buf: RenderBuffers): void {
   buf.priceLabelCount = 0;
   buf.timeLabelCount = 0;
   buf.volumeMax = 0;
+  buf.countdownY = NaN;
   if (plotW <= 0 || plotH <= 0) return;
 
   const [first, last] = visibleRange(view, plotW, s.count);
@@ -210,6 +217,7 @@ export function draw(f: FrameInput, buf: RenderBuffers): void {
 
   const lastClose = s.count > 0 ? s.close[s.count - 1]! : NaN;
   const lastY = s.count > 0 ? f.scale.toY(lastClose) : NaN;
+  const label = lastLabelBox(lastY, priceH, f.countdown === true);
   ctx.lineWidth = px;
   if (Number.isFinite(lastY)) {
     ctx.strokeStyle = th.lastPriceLine;
@@ -264,7 +272,7 @@ export function draw(f: FrameInput, buf: RenderBuffers): void {
     prevLabel = ticksValue;
     const y = f.scale.toY(t);
     if (y < LABEL_HEIGHT / 2 || y > priceH - LABEL_HEIGHT / 2) continue;
-    if (Math.abs(y - lastY) < LABEL_HEIGHT) continue;
+    if (y > label.top - LABEL_HEIGHT / 2 && y < label.top + label.height + LABEL_HEIGHT / 2) continue;
     const row = Math.round(y * dpr);
     ctx.fillText(formatPrice(ticksValue, f.priceDecimals), pw + LABEL_PAD * dpr, row);
     recordPriceLabel(buf, row / dpr);
@@ -311,8 +319,45 @@ export function draw(f: FrameInput, buf: RenderBuffers): void {
   }
 
   if (Number.isFinite(lastY) && lastY >= 0 && lastY <= priceH) {
+    if (f.countdown) {
+      ctx.fillStyle = th.lastPriceBg;
+      ctx.fillRect(pw, Math.round(label.top * dpr), W - pw, Math.round(label.height * dpr));
+      buf.countdownY = label.second;
+    }
     priceLabel(ctx, formatPrice(lastClose, f.priceDecimals), lastY, pw, W, dpr, th.lastPriceBg, th.lastPriceText);
   }
+}
+
+/** Where the last-price label at row `y` sits: one line, or with the countdown a second line under the price (over it near the bottom). */
+function lastLabelBox(y: number, priceH: number, countdown: boolean): { top: number; height: number; second: number } {
+  const half = LABEL_HEIGHT / 2;
+  if (!countdown) return { top: y - half, height: LABEL_HEIGHT, second: NaN };
+  const extra = COUNTDOWN_LABEL_HEIGHT - LABEL_HEIGHT;
+  return y + half + extra <= priceH
+    ? { top: y - half, height: COUNTDOWN_LABEL_HEIGHT, second: y + half + extra / 2 }
+    : { top: y + half - COUNTDOWN_LABEL_HEIGHT, height: COUNTDOWN_LABEL_HEIGHT, second: y - half - extra / 2 };
+}
+
+/**
+ * The countdown line of the last-price label, on the overlay with its own ground (tags of the
+ * base layer may lie over the label); nothing when the last base frame drew no such line.
+ */
+export function drawCountdown(ctx: CanvasRenderingContext2D, f: FrameInput, buf: RenderBuffers, text: string): void {
+  const y = buf.countdownY;
+  if (!Number.isFinite(y)) return;
+  const { dpr, theme: th } = f;
+  const { plotW } = plotSize(f.width, f.height, f.axisWidth);
+  const pw = Math.round(plotW * dpr);
+  const W = Math.round(f.width * dpr);
+  const h = Math.round((COUNTDOWN_LABEL_HEIGHT - LABEL_HEIGHT) * dpr);
+  const top = Math.round(y * dpr - h / 2);
+  ctx.fillStyle = th.lastPriceBg;
+  ctx.fillRect(pw, top, W - pw, h);
+  ctx.font = buf.markerFont(dpr);
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "left";
+  ctx.fillStyle = th.lastPriceText;
+  ctx.fillText(text, pw + LABEL_PAD * dpr, top + h / 2);
 }
 
 function recordPriceLabel(buf: RenderBuffers, y: number): void {

@@ -38,6 +38,8 @@
   "settings.chart.volume.pane": "Своя панель",
   "settings.chart.volume.hidden": "Скрыт",
   "settings.chart.restoreLast": "Открывать последний график при запуске",
+  "countdown.days": "{d}д {h}ч",
+  "settings.chart.countdown": "Отсчёт до закрытия свечи",
   "conn.connected": "Онлайн",
   "conn.connecting": "Подключение",
   "conn.reconnecting": "Переподключение",

@@ -16,7 +16,7 @@ import { cmdHeld, macContextClick } from "./drawings/keys";
 import type { Box, ToolId } from "./drawings/registry";
 import type { DrawingChange } from "./drawings/state";
 import { alignOffset, hasOwnPane, layoutPanes, overlayRange, paneRange, seriesValues, type IndicatorLayer } from "./indicators";
-import { draw, drawingTag, drawOverlay, plotSize, priceAxisWidth, RenderBuffers, type Crosshair, type FrameInput, type Series } from "./render";
+import { draw, drawCountdown, drawingTag, drawOverlay, plotSize, priceAxisWidth, RenderBuffers, type Crosshair, type FrameInput, type Series } from "./render";
 import { onPlus, paintPlus, plusX } from "./plus";
 import type { IndicatorFrame } from "./renderIndicators";
 import { recordPills } from "./drawings/label";
@@ -24,6 +24,8 @@ import { AGENT_SLOT, MarksLayer, type ChartMarks, type MarksHover } from "./mark
 import { drawingCut, ReplayLayer, snapStart, type ReplayAction, type ReplayMarks } from "./replay";
 import { autoscale, PriceScale, type PriceScaleMode } from "./scale";
 import { AXIS_FONT, PRICE_AXIS_WIDTH, VOLUME_HEIGHT, type ChartTheme } from "./theme";
+import { now } from "../clock";
+import { closeTime } from "../timeframes";
 import { chartType, type ChartTypeDef, type ChartTypeId } from "./types/registry";
 import type { VolumeMode } from "./volume";
 import { gestureZoomFactor, indexToX, panBy, visibleRange, xToIndex, zoomAt, type Viewport } from "./viewport";
@@ -162,6 +164,9 @@ export class Chart {
   private shown = this.series;
   private type: ChartTypeDef = chartType("candles");
   private volumeMode: VolumeMode = "overlay";
+  /** Formats the time left until the last candle closes; null shows no countdown. */
+  private countdown: ((ms: number) => string) | null = null;
+  private countdownTimer = 0;
   private instrument: Instrument | null = null;
   private tf: TimeframeCode = "1h";
   private atHistoryStart = false;
@@ -392,6 +397,37 @@ export class Chart {
     this.type = next;
     this.rebuildShown(0);
     this.invalidate();
+  }
+
+  /**
+   * A countdown to the close of the last candle under the last price, by `now()`, or none.
+   * The overlay is drawn once a second on the whole second while the window is visible.
+   */
+  setCountdown(format: ((ms: number) => string) | null): void {
+    if (format === this.countdown) return;
+    const was = this.countdown !== null;
+    this.countdown = format;
+    if (was !== (format !== null)) {
+      if (format) document.addEventListener("visibilitychange", this.onVisibility);
+      else document.removeEventListener("visibilitychange", this.onVisibility);
+    }
+    this.scheduleCountdown();
+    this.invalidate();
+  }
+
+  private readonly onVisibility = (): void => {
+    this.scheduleCountdown();
+    if (!document.hidden) this.invalidateOverlay();
+  };
+
+  private scheduleCountdown(): void {
+    clearTimeout(this.countdownTimer);
+    this.countdownTimer = 0;
+    if (!this.countdown || this.destroyed || document.hidden) return;
+    this.countdownTimer = window.setTimeout(() => {
+      this.invalidateOverlay();
+      this.scheduleCountdown();
+    }, 1000 - (now() % 1000));
   }
 
   /** Volume over the price, in a pane of its own under it, or not drawn; the legend keeps it. */
@@ -744,6 +780,8 @@ export class Chart {
   destroy(): void {
     this.destroyed = true;
     cancelAnimationFrame(this.frame);
+    clearTimeout(this.countdownTimer);
+    document.removeEventListener("visibilitychange", this.onVisibility);
     this.resizeObserver.disconnect();
     window.removeEventListener("keydown", this.onModifier);
     window.removeEventListener("keyup", this.onModifier);
@@ -1021,6 +1059,7 @@ export class Chart {
       indicators: this.ind,
       volume: this.volumeMode,
       qtyScale: this.instrument?.qtyScale ?? 0,
+      countdown: this.countdown !== null && s.count > 0,
     };
     draw(f, this.buffers);
     // Months differ in length: 1M extrapolates by calendar months, not by 30 days.
@@ -1096,13 +1135,21 @@ export class Chart {
     if (dbg) dbg.crosshair = inPlot ? { x: ch.x, y: ch.y } : null;
     this.reportMarksHover(inPlot && m ? this.marks.hoverAt(m.x, m.y) : null);
     const octx = this.octx;
+    let countdown: string | null = null;
     drawOverlay(f, octx, inPlot ? ch : null, this.buffers, () => {
       this.drawings.paintOverlay(octx, this.dpr, this.theme, (p, color) => drawingTag(octx, f, this.buffers, p, color));
       if (this.pickCb && inPlot && this.crosshairIndex !== null) {
         const x = indexToX(this.view, this.crosshairIndex, plotW);
         this.replay.paintPick(octx, x, plotW, plotH, this.dpr, this.theme);
       }
+      // Under the crosshair's price label, which covers it.
+      const s = this.series;
+      if (this.countdown && s.count > 0 && Number.isFinite(this.buffers.countdownY)) {
+        countdown = this.countdown(closeTime(this.tf, s.time[s.count - 1]!) - now());
+        drawCountdown(octx, f, this.buffers, countdown);
+      }
     });
+    if (dbg) dbg.countdown = countdown;
     // Over the crosshair line, at the left edge of its price label.
     const plus = m !== null && this.plusShown(m);
     if (plus) paintPlus(octx, plotW, m.y, this.dpr, this.onPlusAt(m), this.theme);

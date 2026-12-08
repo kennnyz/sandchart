@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import type { Backend, ConnectionState, Drawing, InstrumentId, MarkNote, TimeframeCode } from "../backend/types";
 import { Chart, type AlertMenuAt, type ChartMenuAt, type PriceMenuAt } from "../chart/chart";
 import type { LineText, ReplayAction } from "../chart/replay";
-import { formatDate, formatPrice, formatUtcClock } from "../chart/format";
+import { formatCountdown, formatDate, formatPrice, formatUtcClock } from "../chart/format";
 import { priceMenuEntries } from "../chart/plus";
 import { HorizontalLevelIcon } from "../icons";
 import type { PriceScaleMode } from "../chart/scale";
@@ -41,6 +41,8 @@ export interface ChartViewProps {
   priceMode: PriceScaleMode;
   chartType: ChartTypeId;
   volumeMode: VolumeMode;
+  /** The countdown to the candle's close is on in the settings. */
+  countdown: boolean;
   onVolumeMode: (mode: VolumeMode) => void;
   onLogScale: (on: boolean) => void;
   /** Opens Settings at the chart's section. */
@@ -272,6 +274,7 @@ export function ChartView({
   priceMode,
   chartType,
   volumeMode,
+  countdown,
   onVolumeMode,
   onLogScale,
   onChartSettings,
@@ -374,6 +377,11 @@ export function ChartView({
   // from the provider or from what the cache still has.
   const offModule = modules.state.offModule(source);
   const moduleKey = offModule ? `${offModule.id}:${offModule.candles === 0 ? "empty" : "cached"}` : "";
+  // No countdown without a "now": in a replay or while watching an agent, or with no live data (the module is off).
+  const counting = countdown && rp.phase === "off" && !offModule;
+  useEffect(() => {
+    chart?.setCountdown(counting ? (ms) => formatCountdown(ms, (d, h) => t("countdown.days", { d, h })) : null);
+  }, [chart, counting, lang]);
   const loadedModuleKey = useRef(moduleKey);
   useEffect(() => {
     if (!parts || loadedModuleKey.current === moduleKey) return;

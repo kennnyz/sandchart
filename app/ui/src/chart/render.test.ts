@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { SeriesSpec } from "../backend/types";
 import { formatPrice } from "./format";
 import type { IndicatorLayer } from "./indicators";
-import { draw, drawOverlay, priceAxisWidth, RenderBuffers, type FrameInput, type Series } from "./render";
+import { draw, drawCountdown, drawOverlay, priceAxisWidth, RenderBuffers, type FrameInput, type Series } from "./render";
 import type { IndicatorFrame } from "./renderIndicators";
 import { PriceScale } from "./scale";
 import { dark } from "./theme";
@@ -314,5 +314,36 @@ describe("volume modes", () => {
     const over = fullRecorder();
     drawOverlay(f, over.ctx, { x: 100, y: 510 + 10 + 60, index: 10 }, buf);
     expect(over.text().split("\n").some((op) => op.startsWith("fillText(125,"))).toBe(true);
+  });
+});
+
+describe("countdown", () => {
+  it("grows the last-price label to two lines and the overlay writes the second", () => {
+    const f = defaultFrame(fullRecorder().ctx, 4);
+    const lastY = f.scale.toY(f.series.close[f.series.count - 1]!);
+    const buf = new RenderBuffers();
+    const base = fullRecorder();
+    draw({ ...f, ctx: base.ctx, countdown: true }, buf);
+    // Under the price: the 14 px line's centre is 16 px below the price row.
+    expect(buf.countdownY).toBeCloseTo(lastY + 16, 6);
+    expect(base.text()).toContain(`fillRect(2456,${Math.round((lastY - 9) * 2)},144,64)`);
+    const over = fullRecorder();
+    drawCountdown(over.ctx, f, buf, "41:07");
+    expect(over.text()).toContain(`fillText(41:07,2472,${Math.round((lastY + 16) * 2 - 14) + 14})`);
+
+    // Without it nothing is left for the overlay.
+    const plain = new RenderBuffers();
+    draw(f, plain);
+    expect(plain.countdownY).toBeNaN();
+  });
+
+  it("opens upwards at the bottom of the price plot", () => {
+    const f = defaultFrame(fullRecorder().ctx, 4);
+    const last = f.series.close[f.series.count - 1]!;
+    // The scale puts the last close 5 px over the bottom.
+    const scale = new PriceScale(last - 5 * (2300 / 600), last - 5 * (2300 / 600) + 2300, 600, "linear");
+    const buf = new RenderBuffers();
+    draw({ ...f, scale, countdown: true }, buf);
+    expect(buf.countdownY).toBeCloseTo(scale.toY(last) - 16, 6);
   });
 });

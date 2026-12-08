@@ -38,6 +38,8 @@
   "settings.chart.volume.pane": "Own pane",
   "settings.chart.volume.hidden": "Hidden",
   "settings.chart.restoreLast": "Open the last chart on start",
+  "countdown.days": "{d}d {h}h",
+  "settings.chart.countdown": "Countdown to candle close",
   "conn.connected": "Live",
   "conn.connecting": "Connecting",
   "conn.reconnecting": "Reconnecting",

@@ -197,6 +197,7 @@ function Chart({ drawings, replay }: Pick<SettingsProps, "drawings" | "replay">)
   const chartType = useSetting(settings, "chart.type");
   const volumeMode = useSetting(settings, "chart.volumeMode");
   const restoreLast = useSetting(settings, "chart.restoreLast");
+  const countdown = useSetting(settings, "chart.countdown");
   return (
     <>
       <div className="ind-section">{t("settings.group.chart")}</div>
@@ -222,6 +223,12 @@ function Chart({ drawings, replay }: Pick<SettingsProps, "drawings" | "replay">)
           onChange={(v) => void settings.set("chart.volumeMode", v)}
         />
       </Row>
+      <SwitchRow
+        label={t("settings.chart.countdown")}
+        testid="settings-countdown"
+        on={countdown}
+        onChange={(on) => void settings.set("chart.countdown", on)}
+      />
       <SwitchRow
         label={t("settings.chart.restoreLast")}
         testid="settings-restore-last"

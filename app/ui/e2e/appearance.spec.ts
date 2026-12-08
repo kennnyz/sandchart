@@ -305,3 +305,66 @@ for (const lang of ["en", "ru"] as const) {
     await shot(page, info, `settings-chart-${lang}`);
   });
 }
+
+interface CountdownDebug {
+  countdown: string | null;
+  lastBarTime: number | null;
+  overlayDraws: number;
+}
+
+async function countdownDebug(page: Page): Promise<CountdownDebug> {
+  return page.evaluate(() => {
+    const d = (window as unknown as { __sandchartDebug: CountdownDebug }).__sandchartDebug;
+    return { countdown: d.countdown, lastBarTime: d.lastBarTime, overlayDraws: d.overlayDraws };
+  });
+}
+
+for (const lang of ["en", "ru"] as const) {
+  test(`the_countdown_to_the_candle_close_in_${lang}`, async ({ page }, info) => {
+    await page.addInitScript((l) => {
+      if (localStorage.getItem("sandchart.mock.settings") === null) localStorage.setItem("sandchart.mock.settings", JSON.stringify({ "appearance.language": l }));
+    }, lang);
+    await openApp(page);
+    await expect.poll(async () => (await countdownDebug(page)).lastBarTime).not.toBeNull();
+    const open = (await countdownDebug(page)).lastBarTime!;
+    // 18 min 53 s into the hour: 41:07 to go, on the clock the mock fixes with ?now=.
+    await openApp(page, `?mockLatency=10&now=${open + (18 * 60 + 53) * 1000}`);
+    await expect.poll(async () => (await countdownDebug(page)).countdown).toBe("41:07");
+    await shot(page, info, `countdown-1h-${lang}`);
+
+    // A week: days and hours.
+    await page.locator(".timeframes .tf", { hasText: /^1W$/ }).click();
+    await expect.poll(async () => (await countdownDebug(page)).countdown).toMatch(lang === "en" ? /^\d+d \d\dh$/ : /^\d+д \d\dч$/);
+
+    // A hidden window draws nothing more.
+    await page.evaluate(() => {
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    // A frame already asked for may still come.
+    await page.waitForTimeout(200);
+    const before = (await countdownDebug(page)).overlayDraws;
+    await page.waitForTimeout(2500);
+    expect((await countdownDebug(page)).overlayDraws).toBe(before);
+  });
+}
+
+test("the_countdown_is_off_in_the_settings_and_in_a_replay", async ({ page }) => {
+  await openApp(page);
+  await expect.poll(async () => (await countdownDebug(page)).countdown).toBe("00:00");
+  // Ticking: a frame of the overlay every second.
+  const before = (await countdownDebug(page)).overlayDraws;
+  await expect.poll(async () => (await countdownDebug(page)).overlayDraws, { timeout: 4000 }).toBeGreaterThan(before + 1);
+  await page.getByTestId("replay-button").click();
+  await expect.poll(async () => (await countdownDebug(page)).countdown).toBeNull();
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await countdownDebug(page)).countdown).toBe("00:00");
+  await page.evaluate(() => {
+    const all = JSON.parse(localStorage.getItem("sandchart.mock.settings") ?? "{}") as Record<string, unknown>;
+    localStorage.setItem("sandchart.mock.settings", JSON.stringify({ ...all, "chart.countdown": false }));
+  });
+  await page.reload();
+  await expect(legend(page)).toHaveAttribute("data-time", /^\d+$/);
+  await page.waitForTimeout(300);
+  expect((await countdownDebug(page)).countdown).toBeNull();
+});

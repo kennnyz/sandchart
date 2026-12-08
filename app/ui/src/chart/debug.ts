@@ -102,6 +102,8 @@ export interface ChartDebug {
   noteRowRenders: number;
   /** The chart type of the last base frame. */
   chartType: string;
+  /** The countdown text of the last overlay frame, null when none is shown. */
+  countdown: string | null;
   /** Note markers at the last base frame, in CSS px of the chart. */
   noteMarkers: { x: number; y: number; focused: boolean }[];
 }
@@ -131,6 +133,7 @@ export function enableChartDebug(): void {
     priceHeight: 0,
     noteMarkers: [],
     chartType: "candles",
+    countdown: null,
     drawingsPainted: 0,
     selectedDrawing: null,
     hoveredDrawing: null,
