@@ -198,6 +198,7 @@ function Chart({ drawings, replay }: Pick<SettingsProps, "drawings" | "replay">)
   const volumeMode = useSetting(settings, "chart.volumeMode");
   const restoreLast = useSetting(settings, "chart.restoreLast");
   const countdown = useSetting(settings, "chart.countdown");
+  const typeToSearch = useSetting(settings, "chart.typeToSearch");
   const snapshotMark = useSetting(settings, "chart.snapshotMark");
   const snapshotAlerts = useSetting(settings, "chart.snapshotAlerts");
   return (
@@ -230,6 +231,13 @@ function Chart({ drawings, replay }: Pick<SettingsProps, "drawings" | "replay">)
         testid="settings-countdown"
         on={countdown}
         onChange={(on) => void settings.set("chart.countdown", on)}
+      />
+      <SwitchRow
+        label={t("settings.chart.typeToSearch")}
+        hint={t("settings.chart.typeToSearch.hint")}
+        testid="settings-type-to-search"
+        on={typeToSearch}
+        onChange={(on) => void settings.set("chart.typeToSearch", on)}
       />
       <SwitchRow
         label={t("settings.chart.restoreLast")}
@@ -353,9 +361,10 @@ function Data({ modules, backend }: Pick<SettingsProps, "modules" | "backend">) 
 }
 
 function Shortcuts() {
+  const typeToSearch = useSetting(settings, "chart.typeToSearch");
   return (
     <div className="shortcuts-body" data-testid="shortcuts">
-      {shortcutSections().map((s) => (
+      {shortcutSections(typeToSearch).map((s) => (
         <section key={s.id} className="shortcuts-section" data-testid={`shortcuts-${s.id}`}>
           <div className="ind-section">{s.title}</div>
           {s.rows.map((r) => (

@@ -2442,3 +2442,47 @@ button.settings-row:hover {
 .statusbar .status-notice {
   color: var(--fg);
 }
+/* The timeframe window: small, over the chart, without darkening it. */
+.scrim.interval-scrim {
+  background: transparent;
+}
+.interval {
+  position: absolute;
+  top: 96px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 220px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+.interval-title {
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.interval input {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 15px;
+  outline: none;
+}
+.interval input:focus {
+  border-color: var(--muted);
+}
+.interval-meaning {
+  min-height: 16px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--fg);
+}
+.interval-meaning[data-ok="false"] {
+  color: var(--muted);
+}

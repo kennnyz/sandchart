@@ -534,3 +534,109 @@ for (const lang of ["en", "ru"] as const) {
     await shot(page, info, `topbar-1180-${lang}`);
   });
 }
+
+/** A key press of a non-Latin layout: Playwright types only what the US layout gives. */
+async function pressLayout(page: Page, key: string, code: string, target: "window" | "focus" = "window"): Promise<void> {
+  await page.evaluate(
+    ([key, code, target]) => {
+      const at = target === "focus" ? (document.activeElement ?? document.body) : window;
+      at.dispatchEvent(new KeyboardEvent("keydown", { key, code, bubbles: true, cancelable: true }));
+    },
+    [key, code, target] as const,
+  );
+}
+
+for (const lang of ["en", "ru"] as const) {
+  test(`typing_at_the_chart_searches_pairs_and_picks_a_timeframe_in_${lang}`, async ({ page }, info) => {
+    await page.addInitScript((l) => {
+      if (localStorage.getItem("sandchart.mock.settings") === null) localStorage.setItem("sandchart.mock.settings", JSON.stringify({ "appearance.language": l }));
+    }, lang);
+    await openApp(page);
+    // Quick typing: every letter lands in the field, in order.
+    await page.keyboard.type("eth", { delay: 0 });
+    await expect(page.getByTestId("search-input")).toHaveValue("eth");
+    await expect(page.getByTestId("search-row").first()).toContainText("ETHUSDT");
+    await shot(page, info, `type-search-${lang}`);
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("search")).toHaveCount(0);
+    await expect(page.getByTestId("symbol-button")).toContainText("ETHUSDT");
+
+    // A Russian layout: the keys at S, O, L type "ы", "щ", "д" and still search SOL.
+    await pressLayout(page, "ы", "KeyS");
+    await expect(page.getByTestId("search-input")).toHaveValue("s");
+    await pressLayout(page, "щ", "KeyO", "focus");
+    await pressLayout(page, "д", "KeyL", "focus");
+    await expect(page.getByTestId("search-input")).toHaveValue("sol");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("search")).toHaveCount(0);
+
+    // A digit opens the timeframe window; a bare number is minutes.
+    await page.keyboard.type("15");
+    await expect(page.getByTestId("interval-input")).toHaveValue("15");
+    await expect(page.getByTestId("interval-meaning")).toHaveText(lang === "en" ? "15 minutes" : "15 минут");
+    await shot(page, info, `type-timeframe-${lang}`);
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("interval")).toHaveCount(0);
+    await expect.poll(() => storedSettings(page)).toMatchObject({ "chart.lastTimeframe": "15m" });
+
+    // Caps Lock leaves m a minute; Shift+M is a month; an unknown one says so and Enter does nothing.
+    await page.keyboard.type("4");
+    await pressLayout(page, "Р", "KeyH", "focus");
+    await expect(page.getByTestId("interval-input")).toHaveValue("4h");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.press("Shift+KeyM");
+    await expect(page.getByTestId("interval-meaning")).toHaveAttribute("data-ok", "false");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.type("5");
+    await expect(page.getByTestId("interval-meaning")).toHaveText(lang === "en" ? "Not available" : "Нет такого");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("interval")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("interval")).toHaveCount(0);
+    await page.keyboard.type("1");
+    await page.keyboard.press("Shift+KeyM");
+    await expect(page.getByTestId("interval-meaning")).toHaveText(lang === "en" ? "1 month" : "1 месяц");
+    // A click outside closes it without a change.
+    await page.mouse.click(10, 400);
+    await expect(page.getByTestId("interval")).toHaveCount(0);
+    expect(await storedSettings(page)).toMatchObject({ "chart.lastTimeframe": "15m" });
+  });
+}
+
+test("typing_stays_out_of_dialogs_menus_the_replay_and_when_off", async ({ page }) => {
+  await openApp(page);
+  // The indicators dialog is open with the focus on the body, as WebKit leaves it after a click.
+  await page.getByTestId("indicators-button").click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.keyboard.press("KeyB");
+  await expect(page.getByTestId("search")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  // In a replay ⇧B still opens the ticket, and a letter with the ticket open does not search.
+  await page.getByTestId("replay-button").click();
+  const box = await chartBox(page);
+  await page.mouse.click(box.x + box.plotW / 2, box.y + box.height / 2);
+  await expect(page.getByTestId("chart")).toHaveAttribute("data-replay", "on");
+  await page.keyboard.press("Shift+KeyB");
+  await expect(page.getByTestId("order-ticket")).toBeVisible();
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.keyboard.press("KeyE");
+  await expect(page.getByTestId("search")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("order-ticket")).toHaveCount(0);
+
+  // Off in the settings: letters and digits do nothing, and the keys list leaves them out.
+  await page.getByTestId("settings-button").click();
+  await page.getByRole("tab", { name: "Chart" }).click();
+  await page.getByTestId("settings-type-to-search").click();
+  await expect.poll(() => storedSettings(page)).toMatchObject({ "chart.typeToSearch": false });
+  await page.getByRole("tab", { name: "Shortcuts" }).click();
+  await expect(page.getByTestId("shortcuts")).not.toContainText("A–Z");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("KeyE");
+  await page.keyboard.press("Digit1");
+  await expect(page.getByTestId("search")).toHaveCount(0);
+  await expect(page.getByTestId("interval")).toHaveCount(0);
+});

@@ -12,6 +12,8 @@ import { markPointerFocus } from "./focus";
 import { StatusBar } from "./components/StatusBar";
 import { tfLabel } from "./components/TimeframePicker";
 import { SymbolSearch, type SearchMode } from "./components/SymbolSearch";
+import { IntervalInput } from "./components/IntervalInput";
+import { typeKey } from "./chart/drawings/keys";
 import { TopBar } from "./components/TopBar";
 import { Watchlist } from "./components/Watchlist";
 import { AlertsPanel, AlertToast } from "./components/AlertsPanel";
@@ -65,6 +67,9 @@ export function App() {
   const [savedVersion, setSavedVersion] = useState(0);
   /** The open search dialog and what ↵ does in it; null when closed. */
   const [searchMode, setSearchMode] = useState<SearchMode | null>(null);
+  // The letter typed at the chart that opened the search, and the digit that opened the timeframe window.
+  const [searchText, setSearchText] = useState("");
+  const [intervalText, setIntervalText] = useState<string | null>(null);
   const watchlistVisible = useSetting(settings, "layout.watchlistVisible");
   /** Waiting for the instrument list to open the default pair (first run). */
   const [waitingDefault, setWaitingDefault] = useState(true);
@@ -275,12 +280,31 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
+        setSearchText("");
         setSearchMode("open");
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  // A letter typed at the chart opens the search with it, a digit the timeframe window. Not while
+  // a dialog or a menu is open (after a click WebKit leaves the focus on the body) or a replay start is picked.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!settings.get("chart.typeToSearch") || replay.state.phase === "picking") return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return;
+      const k = typeKey(e);
+      if (!k) return;
+      e.preventDefault();
+      if ("search" in k) {
+        setSearchText(k.search);
+        setSearchMode("open");
+      } else setIntervalText(k.interval);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [settings, replay]);
 
   // Another pair ends the replay: with trades it waits for the replay bar's question first.
   const openPair = useCallback(
@@ -415,8 +439,10 @@ export function App() {
           onOpen={(i) => openPair(i.id)}
           onAdd={addToWatchlist}
           onClose={() => setSearchMode(null)}
+          initialQuery={searchText}
         />
       )}
+      {intervalText !== null && <IntervalInput initial={intervalText} onPick={setTf} onClose={() => setIntervalText(null)} />}
     </div>
   );
 }

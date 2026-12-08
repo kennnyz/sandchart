@@ -74,6 +74,23 @@ export function typeKey(e: TypedKey): { search: string } | { interval: string } 
   return /[0-9]/.test(c) ? { interval: c } : { search: c };
 }
 
+/**
+ * In a field that takes pair symbols or timeframes: a non-Latin letter or digit, or a letter
+ * whose case came from Caps Lock, goes in as `latinKey` says (by `insertText`, so ⌘Z still
+ * undoes it). Not while an IME composes. Returns whether it replaced the key.
+ */
+export function typeLatin(e: KeyboardEvent, input: HTMLInputElement): boolean {
+  if (e.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey) return false;
+  const c = latinKey(e);
+  if (c === null || c === e.key) return false;
+  e.preventDefault();
+  if (!document.execCommand("insertText", false, c)) {
+    input.setRangeText(c, input.selectionStart ?? input.value.length, input.selectionEnd ?? input.value.length, "end");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  return true;
+}
+
 /** Input types that take no typed text: a checkbox in a popover leaves ⌘Z to the chart. */
 const NOT_TEXT = new Set(["checkbox", "radio", "button"]);
 

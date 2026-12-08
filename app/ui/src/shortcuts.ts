@@ -24,13 +24,19 @@ const cmd = isMac ? "⌘" : "Ctrl";
  * Every keyboard shortcut of the app, in the UI language, built from the places that define
  * them (the tool registry, the drawing, alert and replay keys), so the list cannot fall behind.
  */
-export function shortcutSections(): ShortcutSection[] {
+export function shortcutSections(typeToSearch = true): ShortcutSection[] {
   return [
     {
       id: "general",
       title: t("shortcuts.general"),
       rows: [
         { keys: shortcutLabel("K"), label: t("shortcuts.search") },
+        ...(typeToSearch
+          ? [
+              { keys: "A–Z", label: t("shortcuts.typeSearch") },
+              { keys: "0–9", label: t("shortcuts.typeTimeframe") },
+            ]
+          : []),
         { keys: shortcutLabel(","), label: t("settings.title") },
         { keys: "?", label: t("shortcuts.help") },
       ],
