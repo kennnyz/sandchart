@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { backend, firstUpdateCheckMs } from "./backend";
 import type { ConnectionState, Instrument, InstrumentId, TimeframeCode } from "./backend/types";
+import { withCandles } from "./chart/candleColors";
 import { dark, light } from "./chart/theme";
 import { ChartView, Loading } from "./components/ChartView";
 import { DrawingToolbar } from "./components/DrawingToolbar";
@@ -35,6 +36,7 @@ const sameId = (a: InstrumentId, b: InstrumentId) => a.source === b.source && a.
 export function App() {
   const lang = useLanguage(); // re-render everything when the language changes
   const themeName = useSetting(settings, "appearance.theme");
+  const candles = useSetting(settings, "appearance.candles");
   const [current, setCurrent] = useState<InstrumentId | null>(null);
   // The last chart opens again, unless the user turned that off.
   const [tf, setTf] = useState<TimeframeCode>(() => (settings.get("chart.restoreLast") ? settings.get("chart.lastTimeframe") : "1h"));
@@ -268,7 +270,7 @@ export function App() {
     [current, replay],
   );
 
-  const theme = themeName === "dark" ? dark : light;
+  const theme = useMemo(() => withCandles(themeName === "dark" ? dark : light, candles), [themeName, candles]);
   // Nothing is live for the open pair, or for any pair when none is open.
   const moduleOff = current ? offSources.includes(current.source) : idleModule !== null;
   return (

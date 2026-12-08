@@ -58,17 +58,24 @@ export function drawVolume(
   const base = Math.round(bottom * dpr);
   const vh = height * dpr;
   ctx.globalAlpha = th.volumeOpacity;
-  ctx.fillStyle = th.volume;
-  if (cols) {
-    for (let k = 0; k < cols.count; k++) {
-      const h = Math.round((cols.vol[k]! / vMax) * vh);
-      if (h > 0) ctx.fillRect(Math.round(cols.x[k]! * dpr), base - h, px, h);
-    }
-  } else {
-    const { bodyW } = candleBody(view.barWidth, dpr, px);
-    for (let i = first; i <= last; i++) {
-      const h = Math.round((s.volume[i]! / vMax) * vh);
-      if (h > 0) ctx.fillRect(Math.round(indexToX(view, i, plotW) * dpr - bodyW / 2), base - h, bodyW, h);
+  // One colour: one pass over every bar. Two: rising bars, then falling ones (by the real open and close).
+  const split = th.volumeUp !== th.volumeDown;
+  for (let pass = 0; pass < (split ? 2 : 1); pass++) {
+    const up = pass === 0;
+    ctx.fillStyle = up ? th.volumeUp : th.volumeDown;
+    if (cols) {
+      for (let k = 0; k < cols.count; k++) {
+        if (split && cols.close[k]! >= cols.open[k]! !== up) continue;
+        const h = Math.round((cols.vol[k]! / vMax) * vh);
+        if (h > 0) ctx.fillRect(Math.round(cols.x[k]! * dpr), base - h, px, h);
+      }
+    } else {
+      const { bodyW } = candleBody(view.barWidth, dpr, px);
+      for (let i = first; i <= last; i++) {
+        if (split && s.close[i]! >= s.open[i]! !== up) continue;
+        const h = Math.round((s.volume[i]! / vMax) * vh);
+        if (h > 0) ctx.fillRect(Math.round(indexToX(view, i, plotW) * dpr - bodyW / 2), base - h, bodyW, h);
+      }
     }
   }
   ctx.globalAlpha = 1;

@@ -276,7 +276,7 @@ describe("default candles", () => {
 });
 
 describe("volume modes", () => {
-  const volumeFills = (text: string) => text.split("\n").filter((op) => op === `fillStyle=${dark.volume}`).length;
+  const volumeFills = (text: string) => text.split("\n").filter((op) => op === `fillStyle=${dark.volumeUp}`).length;
 
   // The volume colour is also the muted one, so counts are compared with the frame over the price.
   const overlayFills = (() => {

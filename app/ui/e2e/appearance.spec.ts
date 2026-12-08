@@ -242,3 +242,41 @@ for (const lang of ["en", "ru"] as const) {
     await expect(page.getByRole("dialog")).toBeVisible();
   });
 }
+
+/** How many pixels of the base canvas have exactly the colour `hex`. */
+async function pixelsOf(page: Page, hex: string): Promise<number> {
+  return page.evaluate((h) => {
+    const canvas = document.querySelector<HTMLCanvasElement>('[data-testid="chart"] canvas')!;
+    const data = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height).data;
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+    let n = 0;
+    for (let i = 0; i < data.length; i += 4) if (data[i] === r && data[i + 1] === g && data[i + 2] === b) n++;
+    return n;
+  }, hex);
+}
+
+for (const [theme, lang] of [["dark", "en"], ["light", "ru"]] as const) {
+  test(`candle_presets_in_the_${theme}_theme`, async ({ page }, info) => {
+    await page.addInitScript(
+      ([th, l]) => {
+        if (localStorage.getItem("sandchart.mock.settings") === null)
+          localStorage.setItem("sandchart.mock.settings", JSON.stringify({ "appearance.theme": th, "appearance.language": l }));
+      },
+      [theme, lang],
+    );
+    await openApp(page);
+    // The up outline of each coloured preset is on the chart; in monochrome it is not.
+    const outline = { classic: theme === "dark" ? "#56B683" : "#1E8E5A", safe: theme === "dark" ? "#6E9FD8" : "#173F7A" };
+    expect(await pixelsOf(page, outline.classic)).toBe(0);
+    for (const preset of ["classic", "safe"] as const) {
+      await page.evaluate((p) => {
+        const all = JSON.parse(localStorage.getItem("sandchart.mock.settings") ?? "{}") as Record<string, unknown>;
+        localStorage.setItem("sandchart.mock.settings", JSON.stringify({ ...all, "appearance.candles": p }));
+      }, preset);
+      await page.reload();
+      await expect(legend(page)).toHaveAttribute("data-time", /^\d+$/);
+      await expect.poll(() => pixelsOf(page, outline[preset])).toBeGreaterThan(100);
+      await shot(page, info, `candles-${preset}-${theme}`);
+    }
+  });
+}

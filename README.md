@@ -31,7 +31,7 @@
 - **Replay.** Step or play through history bar by bar with no future bar on screen. Place market and limit orders into one position with one stop and a draggable take, and see the results in R and in money with a fee. A saved `.replay` file carries its own candles, so anyone opens it offline and gets the same trades and numbers. See [Replay](docs/replay.md).
 - **Alerts.** A price alert at the crosshair price (Alt+A) or an alert on a horizontal or trend line, crossing above, below or either way. Each fires once with an OS notification. They run while the app is open, on your machine only. See [Alerts](docs/alerts.md).
 - **An MCP server for AI agents.** `sandchart-mcp` gives Claude Code, Claude Desktop, Cursor and other MCP clients your candles, indicators, drawings, position outcomes, replay results and alerts, from the same local database as the app. No tool can trade. See [MCP server](docs/mcp.md).
-- **Look.** Monochrome candles (color appears only in numbers and indicator series), dark and light themes, English and Russian interface.
+- **Look.** Candles, bars, line, area and Heikin Ashi; monochrome by default, with green and red or blue and orange presets (color otherwise only in numbers and indicator series), dark and light themes, English and Russian interface.
 - **Platforms.** macOS (Apple silicon and Intel), Windows and Linux.
 
 ### An agent can trade a replay
