@@ -20,20 +20,23 @@ export interface LegendInput {
   priceScale: number;
   qtyScale: number;
   theme: ChartTheme;
+  /** The line of prices is shown (the "Candle prices" setting). */
+  prices: boolean;
 }
 
 /**
  * The main legend as lines of coloured text: the symbol with the timeframe and source, then
- * O H L C, the change and V of `candle`. The legend over the chart and the chart image both draw these.
+ * O H L C, the change and V of `candle` unless `prices` is off. The legend over the chart and the chart
+ * image both draw these.
  */
-export function legendLines({ symbol, subtitle, candle, prevClose, priceScale, qtyScale, theme }: LegendInput): LegendLine[] {
+export function legendLines({ symbol, subtitle, candle, prevClose, priceScale, qtyScale, theme, prices }: LegendInput): LegendLine[] {
   const lines: LegendLine[] = [
     [
       { text: symbol, color: theme.fg, gap: 8, strong: true },
       { text: subtitle, color: theme.muted },
     ],
   ];
-  if (!candle) return lines;
+  if (!candle || !prices) return lines;
   const pair = (label: string, value: string): LegendPart[] => [
     { text: `${label} `, color: theme.muted },
     { text: value, color: theme.fg, gap: 10 },

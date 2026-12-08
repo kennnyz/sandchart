@@ -195,7 +195,7 @@ for (const lang of ["en", "ru"] as const) {
     // The price group first (what the "+" offers), then the volume, the scale and the settings.
     await expect(page.getByTestId("chart-menu-alert")).toBeVisible();
     await expect(page.getByTestId("chart-menu-hline")).toBeVisible();
-    await expect(menu.getByRole("separator")).toHaveCount(4);
+    await expect(menu.getByRole("separator")).toHaveCount(5);
     await expect(menu.getByRole("menuitemradio")).toHaveCount(3);
     await expect(page.getByTestId("chart-menu-volume-overlay")).toHaveAttribute("aria-checked", "true");
     await expect(page.getByTestId("chart-menu-log")).toHaveAttribute("role", "menuitemcheckbox");
@@ -562,6 +562,103 @@ for (const lang of ["en", "ru"] as const) {
     expect(fit.labels).toBe(true);
     expect(fit.scroll).toBe(fit.client);
     await shot(page, info, `topbar-1180-${lang}`);
+  });
+}
+
+/** The texts the last chart image drew, in order. */
+async function snapshotTexts(page: Page): Promise<string[]> {
+  return (await snapshotDebug(page)).text.split("\n");
+}
+
+for (const lang of ["en", "ru"] as const) {
+  test(`the_legend_hides_candle_prices_and_indicator_values_in_${lang}`, async ({ page }, info) => {
+    await page.addInitScript((l) => {
+      if (localStorage.getItem("sandchart.mock.settings") === null) localStorage.setItem("sandchart.mock.settings", JSON.stringify({ "appearance.language": l }));
+    }, lang);
+    // The mock keeps no indicators over a reload: the SMA starts on the chart each time.
+    await openApp(page, "?mockLatency=10&mockIndicators=sma");
+    const row = page.getByTestId("indicator-legend-row").first();
+    await expect(row.getByTestId("indicator-value").first()).toHaveText(/\d/);
+    const prices = legend(page).locator(":scope > div").nth(1);
+    const open = lang === "en" ? "O " : "Откр ";
+    const close = lang === "en" ? "C " : "Закр ";
+    await expect(prices).toContainText(open);
+    await expect(prices).toContainText(close);
+    const rowTop = (await row.boundingBox())!.y;
+    await page.keyboard.press("Alt+KeyC");
+    await expect.poll(async () => (await snapshotTexts(page)).includes(open)).toBe(true);
+    let texts = await snapshotTexts(page);
+    expect(texts[texts.indexOf("SMA 20 close") + 1]).toMatch(/\d/);
+
+    // Settings → Chart: candle prices off. The pair's title stays and the rows move up a line.
+    const box = await chartBox(page);
+    const x = box.x + box.plotW / 2;
+    const y = box.y + box.height * 0.4;
+    await page.mouse.click(x, y, { button: "right" });
+    await expect(page.getByTestId("chart-menu-legendPrices")).toHaveAttribute("aria-checked", "true");
+    await expect(page.getByTestId("chart-menu-legendValues")).toHaveAttribute("aria-checked", "true");
+    await page.getByTestId("chart-menu-settings").click();
+    await expect(page.getByTestId("settings-legend-prices")).toHaveAttribute("aria-checked", "true");
+    await shot(page, info, `settings-legend-${lang}`);
+    await page.getByTestId("settings-legend-prices").click();
+    await expect.poll(() => storedSettings(page)).toMatchObject({ "chart.legendPrices": false });
+    await page.keyboard.press("Escape");
+    await expect(legend(page)).toContainText("BTCUSDT");
+    await expect(legend(page).locator(":scope > div")).toHaveCount(1);
+    await expect(legend(page)).not.toContainText(open);
+    await expect.poll(async () => Math.round((await row.boundingBox())!.y - rowTop)).toBe(-18);
+
+    // The chart menu: indicator values off. The names and the row's buttons stay.
+    await page.mouse.click(x, y, { button: "right" });
+    await expect(page.getByTestId("chart-menu-legendPrices")).toHaveAttribute("aria-checked", "false");
+    await page.getByTestId("chart-menu-legendValues").click();
+    await expect.poll(() => storedSettings(page)).toMatchObject({ "chart.legendIndicatorValues": false });
+    await expect(page.getByTestId("indicator-value")).toHaveCount(0);
+    await expect(row.getByTestId("indicator-title")).toHaveText("SMA 20 close");
+    await expect(row.locator(".ind-action")).toHaveCount(3);
+    await shot(page, info, `legend-hidden-${lang}`);
+
+    // The image follows both switches.
+    await page.keyboard.press("Alt+KeyC");
+    await expect.poll(async () => (await snapshotTexts(page)).includes(open)).toBe(false);
+    texts = await snapshotTexts(page);
+    expect(texts).toContain("BTCUSDT");
+    expect(texts).toContain("SMA 20 close");
+    expect(texts).not.toContain(close);
+    expect(texts[texts.indexOf("SMA 20 close") + 1] ?? "").not.toMatch(/^[-−]?[\d\u2009.,]+$/);
+
+    // Both are kept after a reload.
+    await page.reload();
+    await expect(legend(page)).toHaveAttribute("data-time", /^\d+$/);
+    await expect(row.getByTestId("indicator-title")).toHaveText("SMA 20 close");
+    await expect(legend(page).locator(":scope > div")).toHaveCount(1);
+    await expect(page.getByTestId("indicator-value")).toHaveCount(0);
+    await page.mouse.click(x, y, { button: "right" });
+    await expect(page.getByTestId("chart-menu-legendPrices")).toHaveAttribute("aria-checked", "false");
+    await expect(page.getByTestId("chart-menu-legendValues")).toHaveAttribute("aria-checked", "false");
+    await page.getByTestId("chart-menu-legendPrices").click();
+    await expect(prices).toContainText(open);
+    await expect.poll(async () => Math.round((await row.boundingBox())!.y - rowTop)).toBe(0);
+  });
+
+  test(`the_legend_fits_the_chart_from_1024_px_in_${lang}`, async ({ page }, info) => {
+    await page.addInitScript((l) => {
+      if (localStorage.getItem("sandchart.mock.settings") === null) localStorage.setItem("sandchart.mock.settings", JSON.stringify({ "appearance.language": l }));
+    }, lang);
+    await page.setViewportSize({ width: 1024, height: 700 });
+    await openApp(page, "?mockLatency=10&mockIndicators=bollinger");
+    await expect(page.getByTestId("indicator-value").first()).toHaveText(/\d/);
+    // The line of prices and the indicator row end left of the price axis.
+    const box = await chartBox(page);
+    const right = box.x + box.plotW;
+    const line = (await legend(page).locator(":scope > div").nth(1).boundingBox())!;
+    expect(line.height).toBeLessThanOrEqual(18);
+    const spans = legend(page).locator(":scope > div").nth(1).locator("span");
+    const last = (await spans.last().boundingBox())!;
+    expect(last.x + last.width).toBeLessThan(right);
+    const ind = await page.getByTestId("indicator-legend-row").first().boundingBox();
+    expect(ind!.x + ind!.width).toBeLessThan(right);
+    await shot(page, info, `legend-1024-${lang}`);
   });
 }
 

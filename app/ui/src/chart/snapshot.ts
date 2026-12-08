@@ -14,7 +14,7 @@ export interface LegendPart {
 export type LegendLine = LegendPart[];
 
 export interface SnapshotOptions {
-  /** The main legend: the symbol line, then the values of the last bar. */
+  /** The main legend: the symbol line, then the values of the last bar unless they are hidden. */
   legend: LegendLine[];
   /** A row per indicator instance, by instance id: drawn on the price plot or at the top of its pane. */
   indicators: Map<string, LegendLine>;
@@ -38,9 +38,13 @@ const LEGEND_LEFT = 12;
 const LEGEND_TOP = 14;
 const LINE_HEIGHT = 18;
 /** Indicator rows: under the main legend on the price plot, and inset at the top of a pane. */
-const PRICE_ROWS_TOP = 54;
 const ROW_HEIGHT = 20;
 const PANE_ROWS_INSET = 4;
+
+/** Top of the indicator rows on the price plot, under `lines` lines of the main legend. */
+export function priceRowsTop(lines: number): number {
+  return LEGEND_TOP + LINE_HEIGHT * lines + 4;
+}
 
 /** Pixels per CSS px of an image `w` × `h` CSS px: at least 2, less when it would pass the cap. */
 export function snapshotScale(w: number, h: number, dpr: number): number {
@@ -77,7 +81,7 @@ export function paintLegend(
   for (const { instance, paneTop } of rows) {
     const line = o.indicators.get(instance);
     if (!line) continue;
-    const top = paneTop === null ? PRICE_ROWS_TOP + ROW_HEIGHT * priceRow++ : paneTop + PANE_ROWS_INSET;
+    const top = paneTop === null ? priceRowsTop(o.legend.length) + ROW_HEIGHT * priceRow++ : paneTop + PANE_ROWS_INSET;
     paintLine(ctx, k, line, LEGEND_LEFT, top + ROW_HEIGHT / 2);
   }
   if (o.volume && volumeTop !== null) paintLine(ctx, k, o.volume, LEGEND_LEFT, volumeTop + PANE_ROWS_INSET + ROW_HEIGHT / 2);

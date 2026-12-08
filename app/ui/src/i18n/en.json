@@ -40,6 +40,8 @@
   "settings.chart.restoreLast": "Open the last chart on start",
   "countdown.days": "{d}d {h}h",
   "settings.chart.countdown": "Countdown to candle close",
+  "settings.chart.legendPrices": "Candle prices",
+  "settings.chart.legendValues": "Indicator values",
   "interval.label": "Timeframe",
   "interval.none": "No such timeframe",
   "interval.hint": "↵ apply · Esc cancel",
