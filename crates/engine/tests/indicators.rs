@@ -793,15 +793,16 @@ async fn a_higher_timeframe_in_a_replay_computes_over_bars_built_from_the_reveal
             .compute_indicators(&id("BTCUSDT"), Timeframe::H4, i64::MIN)
             .await
     };
-    // The forming 4h bar closes at the cut, never at a later hour.
+    // The forming 4h bar closes at the cut, never at a later hour; bars 0..3 end a bucket
+    // whose start is not loaded, so they build no bar.
     assert!(same(
         &values(result(&four().await.unwrap(), "echo")),
-        &[102.0, 104.0]
+        &[104.0]
     ));
     f.engine.replay_step(3).await.unwrap();
     assert!(same(
         &values(result(&four().await.unwrap(), "echo")),
-        &[102.0, 106.0, 107.0]
+        &[106.0, 107.0]
     ));
     // A lower timeframe needs a re-base first; the cache is never read instead.
     let err = f

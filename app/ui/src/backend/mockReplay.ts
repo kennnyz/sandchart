@@ -43,7 +43,7 @@ export interface MockCandle {
 /** The bucket rules live in `src/timeframes.ts`; the mock reads them under its own names. */
 export { bucketStart as mockBucketStart, buildsFrom as mockBuildsFrom, closeTime as mockCloseTime } from "../timeframes";
 
-/** `aggregate` from Rust: `tf` candles from ascending `base` candles, the last bucket maybe partial. */
+/** `aggregate` from Rust: `tf` candles from ascending `base` candles, the last bucket maybe partial, a first bucket the candles start inside left out. */
 export function mockAggregate(candles: MockCandle[], base: TimeframeCode, tf: TimeframeCode): MockCandle[] {
   if (!mockBuildsFrom(tf, base)) throw new Error(`${tf} candles cannot be built from ${base} candles`);
   if (tf === base) return candles.map((c) => ({ ...c }));
@@ -61,6 +61,7 @@ export function mockAggregate(candles: MockCandle[], base: TimeframeCode, tf: Ti
       out.push({ ...c, time: start });
     }
   }
+  if (candles[0] && out[0] && candles[0].time > out[0].time) out.shift();
   return out;
 }
 
@@ -91,12 +92,10 @@ export function mockSplit(c: MockCandle, base: TimeframeCode, lower: TimeframeCo
   }));
 }
 
-/** `higher_candles` from the engine: `tf` candles built from `candles`, without a bucket they cover only in part at either end. */
+/** `higher_candles` from the engine: `tf` candles built from `candles`, without a bucket they cover only in part at either end (`mockAggregate` drops the first). */
 export function mockHigher(candles: MockCandle[], base: TimeframeCode, tf: TimeframeCode): MockCandle[] {
   const out = mockAggregate(candles, base, tf);
-  const first = candles[0];
   const last = candles.at(-1);
-  if (first && out[0] && first.time > out[0].time) out.shift();
   const end = out.at(-1);
   if (last && end && mockCloseTime(tf, end.time) > mockCloseTime(base, last.time)) out.pop();
   return out;

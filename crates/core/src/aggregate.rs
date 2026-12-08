@@ -8,7 +8,8 @@ use crate::timeframe::Timeframe;
 /// per bucket of `tf` ([`Timeframe::bucket_start`]) the open of the first, the highest
 /// high, the lowest low, the close of the last and the summed volume, stamped with the
 /// bucket's start. The last bucket may be partial (the forming bar); a bucket without base
-/// candles gives none. `tf == base` returns the candles unchanged. Fails when `tf` does
+/// candles gives none. A first bucket the candles start inside is left out: the candles
+/// before them are unknown, so its open, range and volume would be wrong. `tf == base` returns the candles unchanged. Fails when `tf` does
 /// not build from `base` ([`Timeframe::builds_from`]), and when a summed volume passes
 /// 2^53 - 1, the most the UI can hold.
 pub fn aggregate(
@@ -50,6 +51,11 @@ pub fn aggregate(
                 ..*c
             }),
         }
+    }
+    if let (Some(b), Some(c)) = (out.first(), candles.first())
+        && c.open_time > b.open_time
+    {
+        out.remove(0);
     }
     Ok(out)
 }
