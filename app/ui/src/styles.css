@@ -1185,8 +1185,6 @@ button:disabled {
   font-size: 11px;
   color: var(--muted);
 }
-.ind-confirm,
-/* The keyboard shortcut list: two columns of sections. */
 /* ---- Settings ---- */
 
 .settings {
@@ -1456,6 +1454,7 @@ button.settings-row:hover {
   color: var(--fg);
   font-size: 11px;
 }
+.ind-confirm,
 .ind-dialog-error {
   display: flex;
   align-items: center;

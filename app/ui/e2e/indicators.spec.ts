@@ -159,6 +159,10 @@ test("install_from_file_confirms_a_replace_and_shows_repaints", async ({ page })
   await opened.getByRole("button", { name: "Remove Echo" }).click();
   const ask = opened.getByTestId("indicator-remove");
   await expect(ask).toContainText("Remove Echo? Its indicators on the chart go too.");
+  // The question is one row under the list, as wide as the dialog, not a window of its own.
+  const [box, frame] = [await ask.boundingBox(), await opened.boundingBox()];
+  expect(box!.width).toBeLessThanOrEqual(frame!.width);
+  expect(box!.height).toBeLessThan(60);
   await ask.getByRole("button", { name: "Cancel" }).click();
   await expect(ask).toHaveCount(0);
   await expect(opened.locator('[data-id="test.echo"]')).toHaveCount(1);
