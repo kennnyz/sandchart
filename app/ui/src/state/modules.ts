@@ -1,6 +1,13 @@
 import type { Backend, ModuleInfo } from "../backend/types";
 import { toProblem } from "../backend/types";
 
+/** A switch or a clearing the engine refused: of which module, what was tried, and its own words. */
+export interface ModuleFailure {
+  id: string;
+  action: "on" | "off" | "clear";
+  message: string;
+}
+
 type ModuleBackend = Pick<Backend, "getModules" | "setModuleEnabled" | "clearModuleData" | "onModulesChanged">;
 
 /**
@@ -12,8 +19,8 @@ export class ModuleController {
   list: ModuleInfo[] = [];
   /** The list was read at least once. */
   loaded = false;
-  /** Why the last switch or clearing was refused; null once one succeeds. */
-  error: string | null = null;
+  /** The last switch or clearing, when it was refused; null from the next one on. */
+  failed: ModuleFailure | null = null;
   /** Why the list could not be read; null once it was. */
   loadError: string | null = null;
   /** The ids of the modules a switch or a clearing is running for. */
@@ -73,24 +80,31 @@ export class ModuleController {
   }
 
   setEnabled(id: string, enabled: boolean): Promise<void> {
-    return this.change(id, () => this.backend.setModuleEnabled(id, enabled));
+    return this.change(id, enabled ? "on" : "off", () => this.backend.setModuleEnabled(id, enabled));
   }
 
   /** Deletes the cached candles of a module that is off. */
   clear(id: string): Promise<void> {
-    return this.change(id, () => this.backend.clearModuleData(id));
+    return this.change(id, "clear", () => this.backend.clearModuleData(id));
   }
 
-  private async change(id: string, run: () => Promise<unknown>): Promise<void> {
+  /** Forgets the refusal: the user has moved on. */
+  dismiss(): void {
+    if (this.failed === null) return;
+    this.failed = null;
+    this.onChange();
+  }
+
+  private async change(id: string, action: ModuleFailure["action"], run: () => Promise<unknown>): Promise<void> {
     if (this.busy.has(id)) return;
     this.busy.add(id);
+    this.failed = null;
     this.onChange();
     try {
       await run();
-      this.error = null;
     } catch (e) {
       console.error("changing a module failed", e);
-      this.error = toProblem(e).message;
+      this.failed = { id, action, message: toProblem(e).message };
     }
     this.busy.delete(id);
     // One notice for the change and the list read back after it.

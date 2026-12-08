@@ -64,7 +64,7 @@ export function ModuleRow({ module: m, modules, autoCheck }: ModuleRowProps) {
     setAsking(false);
     void modules.clear(m.id).then(() => {
       // Refused: the button is still there.
-      if (modules.error !== null) return setFocusOn({ el: "clear" });
+      if (modules.failed !== null) return setFocusOn({ el: "clear" });
       setCleared(t("modules.clear.done", { n }));
       setFocusOn({ el: "switch" });
     });
@@ -74,6 +74,7 @@ export function ModuleRow({ module: m, modules, autoCheck }: ModuleRowProps) {
   /** What the user is without while the module is off. */
   const offHint = m.switch === "fixed" ? undefined : optional(`module.${m.id}.off`);
   const busy = modules.busy.has(m.id);
+  const failed = modules.failed?.id === m.id ? modules.failed : null;
   const data =
     m.sources.length === 0
       ? t(autoCheck ? "modules.autoCheck.on" : "modules.autoCheck.off")
@@ -123,6 +124,12 @@ export function ModuleRow({ module: m, modules, autoCheck }: ModuleRowProps) {
           </button>
         )}
       </div>
+      {failed && (
+        <div className="module-error" role="alert" data-testid={`module-error-${m.id}`}>
+          <div className="pop-error">{t(`modules.failed.${failed.action}`, { name: title })}</div>
+          <div className="settings-hint selectable">{t("modules.failed.detail", { error: failed.message })}</div>
+        </div>
+      )}
       {open && (
         <div className="module-detail" id={detail}>
           <table className="module-hosts">

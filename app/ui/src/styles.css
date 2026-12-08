@@ -1294,8 +1294,12 @@ button.settings-row:hover {
   flex-direction: column;
   gap: 2px;
 }
+/* Under the head of the module whose switch or clearing failed, in line with its texts. */
 .module-error {
-  margin: 8px;
+  margin: 6px 0 0 32px;
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
 }
 .settings-value {
   align-items: flex-start;

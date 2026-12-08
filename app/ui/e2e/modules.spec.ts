@@ -221,9 +221,23 @@ test("a_switch_that_fails_says_why_and_keeps_the_state", async ({ page }) => {
   await openApp(page, "?mockModuleError=1");
   await openModules(page);
   await toggle(page, "binance").click();
-  await expect(page.getByTestId("modules-error")).toHaveText("Could not change the module: mock: cannot save the module state");
+  // In the row of the switch that failed, in the UI's words, as an error; the engine's own after it.
+  const error = page.getByTestId("module-error-binance");
+  await expect(row(page, "binance").locator(error)).toHaveText("Could not turn Binance spot off. Nothing changed.Details: mock: cannot save the module state");
+  await expect(error).toHaveAttribute("role", "alert");
+  const colors = await page.evaluate(() => {
+    const color = (sel: string) => getComputedStyle(document.querySelector(sel)!).color;
+    return { error: color('[data-testid="module-error-binance"] .pop-error'), hint: color('[data-testid="module-meta-binance"]') };
+  });
+  expect(colors.error).not.toBe(colors.hint);
   await expect(toggle(page, "binance")).toHaveAttribute("aria-checked", "true");
   await expect(toggle(page, "binance")).toBeEnabled();
+  // It does not follow the user to another section and back.
+  await page.getByTestId("settings-tab-data").click();
+  await expect(error).toHaveCount(0);
+  await page.getByTestId("settings-tab-modules").click();
+  await expect(row(page, "binance")).toBeVisible();
+  await expect(error).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("module-off")).toHaveCount(0);
 });
@@ -239,6 +253,16 @@ test("the_data_section_shows_the_folder_the_size_and_the_allowed_hosts", async (
   await page.getByTestId("module-switch-binance").click();
   await page.getByTestId("settings-tab-data").click();
   await expect(page.getByTestId("settings-allowed-hosts")).toHaveText("2");
+});
+
+test("a_switch_that_fails_says_so_in_russian", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("sandchart.mock.settings", JSON.stringify({ "appearance.language": "ru" })));
+  await openApp(page, "?mockModuleError=1");
+  await openModules(page);
+  await toggle(page, "binance").click();
+  await expect(page.getByTestId("module-error-binance")).toHaveText(
+    "Не удалось выключить модуль «Binance спот». Ничего не изменилось.Подробности: mock: cannot save the module state",
+  );
 });
 
 test("the_modules_read_in_russian", async ({ page }) => {

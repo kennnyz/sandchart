@@ -181,6 +181,8 @@ function Modules({ modules, updates }: Pick<SettingsProps, "modules" | "updates"
   const s = modules.state;
   // The candle counts move while the app runs: read them when the section opens.
   useEffect(() => void s.load(), [s]);
+  // A refused switch is said in its row; it does not wait there for the next visit.
+  useEffect(() => () => s.dismiss(), [s]);
   return (
     <>
       <p className="settings-note module-intro">{t("modules.intro")}</p>
@@ -192,11 +194,6 @@ function Modules({ modules, updates }: Pick<SettingsProps, "modules" | "updates"
       {s.list.map((m) => (
         <ModuleRow key={m.id} module={m} modules={s} autoCheck={updates.state.auto} />
       ))}
-      {s.error !== null && (
-        <div className="settings-hint pop-error module-error" data-testid="modules-error">
-          {t("modules.failed", { error: s.error })}
-        </div>
-      )}
     </>
   );
 }

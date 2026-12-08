@@ -30,7 +30,7 @@ describe("ModuleController", () => {
     await c.load();
     await c.setEnabled("binance", false);
     expect(c.offModule("mock")?.id).toBe("binance");
-    expect(c.error).toBeNull();
+    expect(c.failed).toBeNull();
     expect(c.busy.size).toBe(0);
     expect(c.allowedHosts()).toBe(2);
     await c.setEnabled("example", true);
@@ -41,19 +41,22 @@ describe("ModuleController", () => {
     const { c } = setup({ candles: 500, error: true });
     await c.load();
     await c.setEnabled("binance", false);
-    expect(c.error).toBe("mock: cannot save the module state");
+    expect(c.failed).toEqual({ id: "binance", action: "off", message: "mock: cannot save the module state" });
     expect(c.list[0]!.enabled).toBe(true);
     await c.clear("binance");
-    expect(c.error).toBe('turn the module "binance" off before its data is cleared');
+    expect(c.failed).toEqual({ id: "binance", action: "clear", message: 'turn the module "binance" off before its data is cleared' });
   });
 
   it("clears a module that is off and forgets the error after a success", async () => {
     const { c } = setup();
     await c.load();
     await c.clear("binance");
-    expect(c.error).not.toBeNull();
-    await c.setEnabled("binance", false);
-    expect(c.error).toBeNull();
+    expect(c.failed).not.toBeNull();
+    // The next action takes the refusal away as it starts, not only when it succeeds.
+    const switching = c.setEnabled("binance", false);
+    expect(c.failed).toBeNull();
+    await switching;
+    expect(c.failed).toBeNull();
     await c.clear("binance");
     expect(c.list[0]!.candles).toBe(0);
   });
@@ -68,6 +71,18 @@ describe("ModuleController", () => {
     expect(c.idleModule()?.id).toBe("binance");
     await c.setEnabled("example", true);
     expect(c.idleModule()).toBeNull();
+  });
+
+  it("forgets a refusal when it is dismissed", async () => {
+    const { c, onChange } = setup({ candles: 500, error: true });
+    await c.load();
+    await c.setEnabled("binance", false);
+    onChange.mockClear();
+    c.dismiss();
+    expect(c.failed).toBeNull();
+    expect(onChange).toHaveBeenCalledTimes(1);
+    c.dismiss();
+    expect(onChange).toHaveBeenCalledTimes(1);
   });
 
   it("follows a change made elsewhere while it listens", async () => {
