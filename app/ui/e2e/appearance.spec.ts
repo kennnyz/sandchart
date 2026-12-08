@@ -443,7 +443,9 @@ for (const lang of ["en", "ru"] as const) {
     const k = snap.width / box.width;
     expect(k).toBeGreaterThanOrEqual(2);
     expect(snap.height).toBe(Math.round((box.height + 28) * k));
-    await expect(page.getByTestId("status-notice")).toHaveText(lang === "en" ? `Saved ${snap.name}` : `Сохранено: ${snap.name}`);
+    await expect(page.getByTestId("status-notice")).toHaveText(
+      lang === "en" ? `Saved ${snap.name} in Downloads` : `Сохранено: ${snap.name} в папке Downloads`,
+    );
     await shot(page, info, `snapshot-saved-${lang}`);
     await expect(page.getByTestId("status-notice")).toHaveCount(0, { timeout: 4000 });
 
@@ -501,6 +503,9 @@ for (const lang of ["en", "ru"] as const) {
     await expect(camera).toHaveAttribute("aria-label", lang === "en" ? "Copy chart image" : "Копировать снимок графика");
     await camera.click();
     await expect(page.getByTestId("status-notice")).toHaveText(copied);
+    // The camera itself answers with a check for a moment.
+    await expect(camera).toHaveAttribute("data-copied", "true");
+    await expect(camera).toHaveAttribute("data-copied", "false", { timeout: 4000 });
     const snap = (await lastSnapshot(page))!;
     expect(snap.to).toBe("clipboard");
     const box = await chartBox(page);
@@ -681,3 +686,16 @@ test("typing_stays_out_of_dialogs_menus_the_replay_and_when_off", async ({ page 
   await expect(page.getByTestId("search")).toHaveCount(0);
   await expect(page.getByTestId("interval")).toHaveCount(0);
 });
+
+for (const lang of ["en", "ru"] as const) {
+  test(`copying_with_no_chart_yet_says_why_in_${lang}`, async ({ page }, info) => {
+    await page.addInitScript((l) => localStorage.setItem("sandchart.mock.settings", JSON.stringify({ "appearance.language": l })), lang);
+    // The candles take a while: the chart is still empty.
+    await page.goto("/?mockLatency=3000");
+    await expect(page.getByTestId("symbol-button")).toContainText("BTCUSDT");
+    await page.getByTestId("camera-button").click();
+    await expect(page.getByTestId("status-notice")).toHaveText(lang === "en" ? "No chart to copy yet" : "Графика для снимка ещё нет");
+    await expect(page.getByTestId("camera-button")).toHaveAttribute("data-copied", "false");
+    await shot(page, info, `snapshot-no-chart-${lang}`);
+  });
+}

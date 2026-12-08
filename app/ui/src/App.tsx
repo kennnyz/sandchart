@@ -37,6 +37,8 @@ const sameId = (a: InstrumentId, b: InstrumentId) => a.source === b.source && a.
 
 /** How long a status bar message stays. */
 const NOTICE_MS = 2000;
+/** How long the camera button shows its check. */
+const COPIED_MS = 1500;
 
 export function App() {
   const lang = useLanguage(); // re-render everything when the language changes
@@ -61,8 +63,21 @@ export function App() {
   // A message of the last action in the status bar, gone after two seconds.
   const [notice, setNotice] = useState<{ text: string; n: number } | null>(null);
   // What copies an image of the chart; the chart view sets it.
-  const copyImageRef = useRef<(() => void) | null>(null);
+  const copyImageRef = useRef<(() => Promise<boolean>) | null>(null);
   const showNotice = useCallback((text: string) => setNotice((p) => ({ text, n: (p?.n ?? 0) + 1 })), []);
+  // The camera button shows a check for a moment after a copy.
+  const [copied, setCopied] = useState(0);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(0), COPIED_MS);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  // Copies an image of the chart; with no chart on screen says so.
+  const copyImage = useCallback(() => {
+    const copy = copyImageRef.current;
+    if (!copy) return showNotice(t("snapshot.noChart"));
+    void copy().then((ok) => ok && setCopied((n) => n + 1));
+  }, [showNotice]);
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(null), NOTICE_MS);
@@ -270,7 +285,7 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       if (copyImageKey(e)) {
         e.preventDefault();
-        copyImageRef.current?.();
+        copyImage();
         return;
       }
       if (volumeKey(e)) {
@@ -352,7 +367,8 @@ export function App() {
         theme={themeName}
         onTheme={changeTheme}
         onSettings={() => setSettingsSection("appearance")}
-        onCopyImage={() => copyImageRef.current?.()}
+        onCopyImage={copyImage}
+        copied={copied > 0}
         onSearch={() => setSearchMode("open")}
         onIndicators={() => setIndicatorsOpen(true)}
         replayPhase={replayPhase}

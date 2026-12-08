@@ -74,6 +74,8 @@
   "timeframe.month.many": "{n} months",
   "timeframe.month.other": "{n} months",
   "snapshot.saved": "Saved {name}",
+  "snapshot.savedIn": "Saved {name} in {folder}",
+  "snapshot.noChart": "No chart to copy yet",
   "snapshot.failed": "Could not save the image",
   "settings.group.image": "Image",
   "settings.snapshot.mark": "Sandchart name on images",

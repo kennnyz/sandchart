@@ -74,6 +74,8 @@
   "timeframe.month.many": "{n} месяцев",
   "timeframe.month.other": "{n} месяца",
   "snapshot.saved": "Сохранено: {name}",
+  "snapshot.savedIn": "Сохранено: {name} в папке {folder}",
+  "snapshot.noChart": "Графика для снимка ещё нет",
   "snapshot.failed": "Не удалось сохранить снимок",
   "settings.group.image": "Снимок",
   "settings.snapshot.mark": "Название Sandchart на снимках",

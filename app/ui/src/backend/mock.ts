@@ -1507,7 +1507,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     async snapshotSave(png, name) {
       await delay();
       savedSnapshot = { to: "file", name, png };
-      return name;
+      return `/Users/mock/Downloads/${name}`;
     },
 
     async snapshotCopy(png) {

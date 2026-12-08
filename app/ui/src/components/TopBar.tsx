@@ -1,4 +1,4 @@
-import { Camera, ChevronDown, Rewind, Moon, PanelRightOpen, Settings, SquareFunction, Sun } from "lucide-react";
+import { Camera, Check, ChevronDown, Rewind, Moon, PanelRightOpen, Settings, SquareFunction, Sun } from "lucide-react";
 import type { ConnectionState, InstrumentId, TimeframeCode } from "../backend/types";
 import { t } from "../i18n";
 import type { ReplayPhase } from "../state/replay";
@@ -23,6 +23,8 @@ export interface TopBarProps {
   onSettings: () => void;
   /** Copies an image of the chart. */
   onCopyImage: () => void;
+  /** An image was just copied: the camera shows a check. */
+  copied: boolean;
   onSearch: () => void;
   onIndicators: () => void;
   /** Off: the button starts picking a replay start; otherwise it ends the replay. */
@@ -108,10 +110,10 @@ export function TopBar(p: TopBarProps) {
         data-testid="camera-button"
         title={`${t("snapshot.button")} (${altShortcutLabel("C")})`}
         aria-label={t("snapshot.button")}
-        disabled={!p.current}
+        data-copied={p.copied}
         onClick={p.onCopyImage}
       >
-        <Camera size={16} />
+        {p.copied ? <Check size={16} /> : <Camera size={16} />}
       </button>
       <button
         className="icon-button"

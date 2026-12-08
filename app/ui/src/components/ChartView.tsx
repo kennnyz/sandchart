@@ -55,7 +55,7 @@ export interface ChartViewProps {
   /** Shows a short message in the status bar. */
   onNotice: (text: string) => void;
   /** Set to what copies an image of the chart, for the camera button and Alt+C. */
-  copyImageRef: MutableRefObject<(() => void) | null>;
+  copyImageRef: MutableRefObject<(() => Promise<boolean>) | null>;
   /** The Heikin Ashi notice was dismissed once; `onHeikinNoticeSeen` dismisses it. */
   heikinNoticeSeen: boolean;
   onHeikinNoticeSeen: () => void;
@@ -783,27 +783,37 @@ export function ChartView({
   const saveImage = async () => {
     try {
       const image = await chartImage();
-      if (!image) return;
+      if (!image) return onNotice(t("snapshot.noChart"));
       const where = await backend.snapshotSave(image.png, image.name);
-      if (where !== null) onNotice(t("snapshot.saved", { name: where.split(/[\\/]/).pop() ?? where }));
+      if (where === null) return;
+      const parts = where.split(/[\\/]/);
+      const name = parts.pop() ?? where;
+      const folder = parts.pop();
+      onNotice(folder ? t("snapshot.savedIn", { name, folder }) : t("snapshot.saved", { name }));
     } catch (e) {
       console.error("snapshot save failed", e);
       onNotice(t("snapshot.failed"));
     }
   };
-  const copyImage = async () => {
+  // Resolves to whether the image is on the clipboard; the camera button shows a check then.
+  const copyImage = async (): Promise<boolean> => {
     try {
       const image = await chartImage();
-      if (!image) return;
+      if (!image) {
+        onNotice(t("snapshot.noChart"));
+        return false;
+      }
       await backend.snapshotCopy(image.png);
       onNotice(t("snapshot.copied"));
+      return true;
     } catch (e) {
       console.error("snapshot copy failed", e);
       onNotice(t("snapshot.copyFailed"));
+      return false;
     }
   };
   useEffect(() => {
-    copyImageRef.current = () => void copyImage();
+    copyImageRef.current = copyImage;
   });
 
   const logItem: MenuItem = {
