@@ -1,6 +1,6 @@
 # ADR 0015: Lines, labels and the alerts they carry
 
-Date: 2026-12-08. Status: proposed. Builds on [ADR 0004](0004-drawing-tools.md), [ADR 0007](0007-alerts.md) and [ADR 0012](0012-settings-and-modules.md).
+Date: 2026-12-08. Status: accepted (owner decision, 2026-12-08). Builds on [ADR 0004](0004-drawing-tools.md), [ADR 0007](0007-alerts.md) and [ADR 0012](0012-settings-and-modules.md).
 
 ## Context
 
