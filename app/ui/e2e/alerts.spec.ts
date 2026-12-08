@@ -606,6 +606,7 @@ test("a_fired_alert_plays_the_sound_once_in_two_seconds_unless_it_is_off", async
   await page.getByTestId("settings-tab-chart").click();
   const slider = page.getByTestId("settings-alerts-volume");
   await expect(slider).toHaveValue("70");
+  await expect(slider.locator("xpath=following-sibling::span[1]")).toHaveText("70%");
   await slider.fill("40");
   await page.waitForTimeout(2100);
   await page.getByTestId("settings-test-sound").click();
@@ -618,6 +619,7 @@ test("a_fired_alert_plays_the_sound_once_in_two_seconds_unless_it_is_off", async
   await sw.click();
   await expect(sw).toHaveAttribute("aria-checked", "false");
   await expect(slider).toBeDisabled();
+  await expect(page.getByTestId("settings-test-sound")).toBeDisabled();
   await page.keyboard.press("Escape");
   await page.waitForTimeout(2100);
   await page.getByTestId("alert-rearm").first().click();

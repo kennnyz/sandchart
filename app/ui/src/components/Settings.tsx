@@ -195,8 +195,8 @@ function Chart({ drawings, replay }: Pick<SettingsProps, "drawings" | "replay">)
             data-testid="settings-alerts-volume"
             onChange={(e) => void settings.set("alerts.volume", Number(e.target.value))}
           />
-          <span className="mono">{volume}</span>
-          <button type="button" className="text-button" data-testid="settings-test-sound" onClick={() => playAlertSound(volume / 100)}>
+          <span className="mono">{volume}%</span>
+          <button type="button" className="text-button" data-testid="settings-test-sound" disabled={!sound} onClick={() => playAlertSound(volume / 100)}>
             {t("settings.testSound")}
           </button>
         </span>
