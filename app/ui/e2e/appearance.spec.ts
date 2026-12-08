@@ -251,6 +251,12 @@ for (const lang of ["en", "ru"] as const) {
 }
 
 /** How many pixels of the base canvas have exactly the colour `hex`. */
+/** "#56B683" as the computed CSS colour "rgb(86, 182, 131)". */
+function rgb(hex: string): string {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgb(${n >> 16}, ${(n >> 8) & 255}, ${n & 255})`;
+}
+
 async function pixelsOf(page: Page, hex: string): Promise<number> {
   return page.evaluate((h) => {
     const canvas = document.querySelector<HTMLCanvasElement>('[data-testid="chart"] canvas')!;
@@ -274,6 +280,7 @@ for (const [theme, lang] of [["dark", "en"], ["light", "ru"]] as const) {
     await openApp(page);
     // The up outline of each coloured preset is on the chart; in monochrome it is not.
     const outline = { classic: theme === "dark" ? "#56B683" : "#1E8E5A", safe: theme === "dark" ? "#6E9FD8" : "#173F7A" };
+    const fallLine = { classic: theme === "dark" ? "#F18169" : "#D1493B", safe: theme === "dark" ? "#E39A3C" : "#B8650F" };
     expect(await pixelsOf(page, outline.classic)).toBe(0);
     for (const preset of ["classic", "safe"] as const) {
       await page.evaluate((p) => {
@@ -283,6 +290,10 @@ for (const [theme, lang] of [["dark", "en"], ["light", "ru"]] as const) {
       await page.reload();
       await expect(legend(page)).toHaveAttribute("data-time", /^\d+$/);
       await expect.poll(() => pixelsOf(page, outline[preset])).toBeGreaterThan(100);
+      // A price's direction takes the preset's colours: the legend's change and the watchlist's.
+      await expect(legend(page).getByText(/^\+0\.64/)).toHaveCSS("color", rgb(outline[preset]));
+      await expect(page.locator(".wl-chg.rise").first()).toHaveCSS("color", rgb(outline[preset]));
+      await expect(page.locator(".wl-chg.fall").first()).toHaveCSS("color", rgb(fallLine[preset]));
       await shot(page, info, `candles-${preset}-${theme}`);
     }
   });

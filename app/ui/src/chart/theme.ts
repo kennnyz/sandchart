@@ -20,9 +20,12 @@ export interface ChartTheme {
   fg: string;
   /** Axis text, secondary labels, crosshair lines. */
   muted: string;
-  /** Number colours: change, P&L. */
+  /** Number colours: P&L, errors. */
   up: string;
   down: string;
+  /** Colours of a price's direction (the legend's and the watchlist's change, the ruler): the number colours, or a coloured preset's candles. */
+  rise: string;
+  fall: string;
   upCandle: CandleStyle;
   downCandle: CandleStyle;
   /** Volume bars of rising and falling candles: one grey in monochrome, the candle outlines in a coloured preset. */
@@ -69,6 +72,8 @@ export const dark: ChartTheme = {
   muted: "#A1A1A6",
   up: "#56B683",
   down: "#F18169",
+  rise: "#56B683",
+  fall: "#F18169",
   upCandle: { body: "#9A9A9A", border: "#BBBBBB", wick: "#888888" },
   // Hollow: the body is the chart ground.
   downCandle: { body: "#1A1A1A", border: "#8A8A8E", wick: "#666666" },
@@ -100,6 +105,8 @@ export const light: ChartTheme = {
   muted: "#6B6B70",
   up: "#1E8E5A",
   down: "#D1493B",
+  rise: "#1E8E5A",
+  fall: "#D1493B",
   upCandle: { body: "#FFFFFF", border: "#111111", wick: "#111111" },
   downCandle: { body: "#111111", border: "#111111", wick: "#111111" },
   volumeUp: "#111111",

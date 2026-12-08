@@ -104,6 +104,13 @@ select:focus-visible {
 .down {
   color: var(--down);
 }
+/* A price's direction: the number colours, or a coloured candle preset's (App sets them). */
+.rise {
+  color: var(--rise, var(--up));
+}
+.fall {
+  color: var(--fall, var(--down));
+}
 
 /* ---- Window regions ---- */
 

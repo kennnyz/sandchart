@@ -45,7 +45,7 @@ export function legendLines({ symbol, subtitle, candle, prevClose, priceScale, q
     ...pair(t("legend.high"), formatPrice(candle.high, priceScale)),
     ...pair(t("legend.low"), formatPrice(candle.low, priceScale)),
     ...pair(t("legend.close"), formatPrice(candle.close, priceScale)),
-    { text: `${c.abs} (${c.pct})`, color: c.dir < 0 ? theme.down : theme.up, gap: 10 },
+    { text: `${c.abs} (${c.pct})`, color: c.dir < 0 ? theme.fall : theme.rise, gap: 10 },
     ...pair(t("legend.volume"), trimZeros(formatPrice(candle.volume, qtyScale))),
   ]);
   return lines;

@@ -326,6 +326,11 @@ export function App() {
   );
 
   const theme = useMemo(() => withCandles(themeName === "dark" ? dark : light, candles), [themeName, candles]);
+  useLayoutEffect(() => {
+    const root = document.documentElement.style;
+    root.setProperty("--rise", theme.rise);
+    root.setProperty("--fall", theme.fall);
+  }, [theme]);
   // Nothing is live for the open pair, or for any pair when none is open.
   const moduleOff = current ? offSources.includes(current.source) : idleModule !== null;
   return (

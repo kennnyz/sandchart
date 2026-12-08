@@ -170,7 +170,7 @@ export function Watchlist({ backend, ids, savedVersion, current, replaying, offS
             >
               <span className="wl-sym">{id.symbol}</span>
               <span className="wl-last">{q && scale !== undefined ? formatPrice(q.last, scale) : "—"}</span>
-              <span className={`wl-chg ${q && q.changeBp < 0 ? "down" : q && q.changeBp > 0 ? "up" : ""}`}>
+              <span className={`wl-chg ${q && q.changeBp < 0 ? "fall" : q && q.changeBp > 0 ? "rise" : ""}`}>
                 {hidden ? t("replay.marker") : q ? formatBp(q.changeBp) : ""}
               </span>
               <button

@@ -1,7 +1,8 @@
 import { dark, light, type CandleStyle, type ChartTheme } from "./theme";
 
 // Candle colour presets (ADR 0014). Monochrome stays the default; the two coloured ones meet
-// the rules of `colorCheck.ts` in both themes. Number colours, the indicator palette, orders and
+// the rules of `colorCheck.ts` in both themes. A coloured preset also colours a price's direction
+// (the change in the legend and the watchlist, the ruler); P&L, the indicator palette, orders and
 // alerts do not change with the preset.
 
 export type CandlePreset = "mono" | "classic" | "safe";
@@ -54,5 +55,7 @@ export function withCandles(theme: ChartTheme, preset: CandlePreset): ChartTheme
     volumeUp: c.up.border,
     volumeDown: c.down.border,
     volumeOpacity: COLOURED_VOLUME_OPACITY,
+    rise: c.up.border,
+    fall: c.down.border,
   };
 }
