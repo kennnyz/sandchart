@@ -497,3 +497,40 @@ for (const lang of ["en", "ru"] as const) {
     await expect.poll(async () => (await lastSnapshot(page))!.to).toBe("file");
   });
 }
+
+/** The top bar's content width against its box, and whether the labels show. */
+async function topbarFit(page: Page): Promise<{ scroll: number; client: number; labels: boolean }> {
+  return page.evaluate(() => {
+    const bar = document.querySelector<HTMLElement>(".topbar")!;
+    const label = bar.querySelector<HTMLElement>(".topbar-label")!;
+    return { scroll: bar.scrollWidth, client: bar.clientWidth, labels: getComputedStyle(label).display !== "none" };
+  });
+}
+
+for (const lang of ["en", "ru"] as const) {
+  test(`the_top_bar_fits_from_1024_px_in_${lang}`, async ({ page }, info) => {
+    await page.addInitScript((l) => {
+      if (localStorage.getItem("sandchart.mock.settings") === null) localStorage.setItem("sandchart.mock.settings", JSON.stringify({ "appearance.language": l }));
+    }, lang);
+    // The longest connection text, and the watchlist hidden as the narrow window has it.
+    await page.setViewportSize({ width: 1024, height: 700 });
+    await page.goto("/?mockLatency=10&mockConnection=reconnecting");
+    await expect(page.getByTestId("symbol-button")).toContainText("BTCUSDT");
+    let fit = await topbarFit(page);
+    expect(fit.labels).toBe(false);
+    expect(fit.scroll).toBe(fit.client);
+    await expect(page.getByTestId("indicators-button")).toHaveAttribute("title", lang === "en" ? "Indicators" : "Индикаторы");
+    await expect(page.getByTestId("connection")).toHaveAttribute("title", lang === "en" ? "Reconnecting" : "Переподключение");
+    await shot(page, info, `topbar-1024-${lang}`);
+    // The same at 1179 px; from 1180 px the labels come back and still fit.
+    await page.setViewportSize({ width: 1179, height: 700 });
+    fit = await topbarFit(page);
+    expect(fit.labels).toBe(false);
+    expect(fit.scroll).toBe(fit.client);
+    await page.setViewportSize({ width: 1180, height: 700 });
+    fit = await topbarFit(page);
+    expect(fit.labels).toBe(true);
+    expect(fit.scroll).toBe(fit.client);
+    await shot(page, info, `topbar-1180-${lang}`);
+  });
+}

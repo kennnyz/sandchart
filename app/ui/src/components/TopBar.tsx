@@ -45,6 +45,7 @@ function LogoMark() {
 }
 
 export function TopBar(p: TopBarProps) {
+  const connection = t(p.moduleOff ? "conn.moduleOff" : `conn.${p.connection}`);
   return (
     <header className="topbar">
       <div className="brand">
@@ -80,10 +81,11 @@ export function TopBar(p: TopBarProps) {
         className="text-button with-icon"
         data-testid="indicators-button"
         aria-haspopup="dialog"
+        title={t("indicators.button")}
         onClick={p.onIndicators}
       >
         <SquareFunction size={14} />
-        {t("indicators.button")}
+        <span className="topbar-label">{t("indicators.button")}</span>
       </button>
       <button
         className="text-button with-icon"
@@ -94,12 +96,12 @@ export function TopBar(p: TopBarProps) {
         onClick={p.onReplay}
       >
         <Rewind size={14} />
-        {t("replay.button")}
+        <span className="topbar-label">{t("replay.button")}</span>
       </button>
       <div className="spacer" />
-      <div className="connection" data-testid="connection">
+      <div className="connection" data-testid="connection" title={connection}>
         <span className="dot" data-state={p.moduleOff ? "off" : p.connection} />
-        {t(p.moduleOff ? "conn.moduleOff" : `conn.${p.connection}`)}
+        <span className="topbar-label">{connection}</span>
       </div>
       <button
         className="icon-button"

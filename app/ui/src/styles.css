@@ -333,6 +333,13 @@ select:focus-visible {
 .spacer {
   flex: 1;
 }
+/* Below 1180 px the top bar would not fit in 1024 px with full labels: Indicators and Replay keep
+   only their icons and the connection only its dot; each says its name in a tooltip. */
+@media (max-width: 1179px) {
+  .topbar .topbar-label {
+    display: none;
+  }
+}
 .connection {
   display: flex;
   align-items: center;
