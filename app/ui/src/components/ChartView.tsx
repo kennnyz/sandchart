@@ -9,6 +9,7 @@ import { HorizontalLevelIcon } from "../icons";
 import type { PriceScaleMode } from "../chart/scale";
 import type { ChartTheme } from "../chart/theme";
 import { chartType as chartTypeDef, type ChartTypeId } from "../chart/types/registry";
+import type { VolumeMode } from "../chart/volume";
 import { t, useLanguage } from "../i18n";
 import { clip, type MarksHover } from "../chart/marks";
 import { agentStatusText, altShortcutLabel, bannerText, deleteKeyLabel, enterKeyLabel, moduleTitle, sourceName } from "../labels";
@@ -24,7 +25,7 @@ import { Banner } from "./Banner";
 import { DrawingStyle, type LineAlert } from "./DrawingStyle";
 import { IndicatorLegend } from "./IndicatorLegend";
 import { IndicatorSettings } from "./IndicatorSettings";
-import { Legend } from "./Legend";
+import { Legend, trimZeros } from "./Legend";
 import { Menu, type MenuItem } from "./Menu";
 import { NoteEditor } from "./NoteEditor";
 import { ReplayBar } from "./ReplayBar";
@@ -39,6 +40,7 @@ export interface ChartViewProps {
   theme: ChartTheme;
   priceMode: PriceScaleMode;
   chartType: ChartTypeId;
+  volumeMode: VolumeMode;
   /** The Heikin Ashi notice was dismissed once; `onHeikinNoticeSeen` dismisses it. */
   heikinNoticeSeen: boolean;
   onHeikinNoticeSeen: () => void;
@@ -256,6 +258,7 @@ export function ChartView({
   theme,
   priceMode,
   chartType,
+  volumeMode,
   heikinNoticeSeen,
   onHeikinNoticeSeen,
   connection,
@@ -321,6 +324,7 @@ export function ChartView({
   useEffect(() => chart?.setTheme(theme), [chart, theme]);
   useEffect(() => chart?.setPriceMode(priceMode), [chart, priceMode]);
   useEffect(() => chart?.setChartType(chartType), [chart, chartType]);
+  useEffect(() => chart?.setVolume(volumeMode), [chart, volumeMode]);
   useEffect(() => {
     chart?.setHistoryLabel((first) => [t("history.start"), t("history.first", { date: formatDate(first) })]);
   }, [chart, lang]);
@@ -882,6 +886,16 @@ export function ChartView({
           priceScale={priceScale}
           hostHeight={hostHeight}
           below={showNotice ? NOTICE_HEIGHT : 0}
+          volume={
+            volumeMode === "pane" && (
+              <span>
+                <span style={{ color: theme.muted }}>{t("volume.legend")} </span>
+                <span style={{ color: theme.fg }}>
+                  {candle && !loading ? trimZeros(formatPrice(candle.volume, state?.instrument?.qtyScale ?? 0)) : ""}
+                </span>
+              </span>
+            )
+          }
           onSettings={openSettings}
         />
         {settingsFor && settingsInfo && settings && (

@@ -49,11 +49,11 @@ describe("alignOffset", () => {
 
 describe("layoutPanes", () => {
   it("no own panes keeps the whole plot for price", () => {
-    expect(layoutPanes(600, 0)).toEqual({ priceH: 600, panes: [] });
+    expect(layoutPanes(600, 0)).toEqual({ priceH: 600, volume: null, panes: [] });
   });
 
   it("one pane is 120 px under the price plot", () => {
-    expect(layoutPanes(600, 1)).toEqual({ priceH: 480, panes: [{ top: 480, height: 120 }] });
+    expect(layoutPanes(600, 1)).toEqual({ priceH: 480, volume: null, panes: [{ top: 480, height: 120 }] });
   });
 
   it("five panes on 600 px share 60 % and price keeps 40 %", () => {
@@ -62,6 +62,29 @@ describe("layoutPanes", () => {
     expect(panes.map((p) => p.height)).toEqual([72, 72, 72, 72, 72]);
     expect(panes.map((p) => p.top)).toEqual([240, 312, 384, 456, 528]);
     expect(priceH).toBeGreaterThanOrEqual(0.4 * 600);
+  });
+
+  it("puts the volume pane between the price and the indicator panes, inside the same 60 %", () => {
+    expect(layoutPanes(700, 2, 90)).toEqual({
+      priceH: 370,
+      volume: { top: 370, height: 90 },
+      panes: [
+        { top: 460, height: 120 },
+        { top: 580, height: 120 },
+      ],
+    });
+    // 330 px of panes over 288 px (60 % of 480): each one shrinks by 288 / 330.
+    expect(layoutPanes(480, 2, 90)).toEqual({
+      priceH: 194,
+      volume: { top: 194, height: 78 },
+      panes: [
+        { top: 272, height: 104 },
+        { top: 376, height: 104 },
+      ],
+    });
+    // Volume over the price takes no pane.
+    expect(layoutPanes(480, 2, 0).priceH).toBe(240);
+    expect(layoutPanes(400, 0, 90)).toEqual({ priceH: 310, volume: { top: 310, height: 90 }, panes: [] });
   });
 
   it("never gives a negative height", () => {

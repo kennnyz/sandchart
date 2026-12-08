@@ -20,7 +20,7 @@ export interface LegendProps {
   notice?: ReactNode;
 }
 
-function trimZeros(s: string): string {
+export function trimZeros(s: string): string {
   return s.includes(".") ? s.replace(/\.?0+$/, "") : s;
 }
 

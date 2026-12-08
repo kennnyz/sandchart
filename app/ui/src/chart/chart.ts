@@ -23,8 +23,9 @@ import { recordPills } from "./drawings/label";
 import { AGENT_SLOT, MarksLayer, type ChartMarks, type MarksHover } from "./marks";
 import { drawingCut, ReplayLayer, snapStart, type ReplayAction, type ReplayMarks } from "./replay";
 import { autoscale, PriceScale, type PriceScaleMode } from "./scale";
-import { AXIS_FONT, PRICE_AXIS_WIDTH, type ChartTheme } from "./theme";
+import { AXIS_FONT, PRICE_AXIS_WIDTH, VOLUME_HEIGHT, type ChartTheme } from "./theme";
 import { chartType, type ChartTypeDef, type ChartTypeId } from "./types/registry";
+import type { VolumeMode } from "./volume";
 import { gestureZoomFactor, indexToX, panBy, visibleRange, xToIndex, zoomAt, type Viewport } from "./viewport";
 
 const DEFAULT_BAR_WIDTH = 8;
@@ -148,6 +149,7 @@ export class Chart {
   /** What the chart type draws: `series` itself, or a series derived from it. */
   private shown = this.series;
   private type: ChartTypeDef = chartType("candles");
+  private volumeMode: VolumeMode = "overlay";
   private instrument: Instrument | null = null;
   private tf: TimeframeCode = "1h";
   private atHistoryStart = false;
@@ -377,6 +379,14 @@ export class Chart {
     this.type = next;
     this.rebuildShown(0);
     this.invalidate();
+  }
+
+  /** Volume over the price, in a pane of its own under it, or not drawn; the legend keeps it. */
+  setVolume(mode: VolumeMode): void {
+    if (mode === this.volumeMode) return;
+    this.volumeMode = mode;
+    this.layoutH = -1;
+    this.afterViewChange();
   }
 
   setPriceMode(m: PriceScaleMode): void {
@@ -848,8 +858,9 @@ export class Chart {
     const ind = this.ind;
     if (plotH !== this.layoutH) {
       this.layoutH = plotH;
-      const layout = layoutPanes(plotH, ind.panes.length);
+      const layout = layoutPanes(plotH, ind.panes.length, this.volumeMode === "pane" ? VOLUME_HEIGHT : 0);
       ind.priceH = layout.priceH;
+      ind.volume = layout.volume;
       ind.panes.forEach((p, i) => {
         p.top = layout.panes[i]!.top;
         p.height = layout.panes[i]!.height;
@@ -977,6 +988,8 @@ export class Chart {
       historyStart,
       theme: this.theme,
       indicators: this.ind,
+      volume: this.volumeMode,
+      qtyScale: this.instrument?.qtyScale ?? 0,
     };
     draw(f, this.buffers);
     // Months differ in length: 1M extrapolates by calendar months, not by 30 days.
@@ -1024,6 +1037,8 @@ export class Chart {
       debug.plotWidth = plotW;
       debug.historyLabel = historyStart ? historyStart.join("|") : null;
       debug.panes = this.ind.panes.length;
+      debug.volumePane = this.ind.volume ? { top: this.ind.volume.top, height: this.ind.volume.height } : null;
+      debug.volumeMax = this.buffers.volumeMax;
       debug.lastBarTime = s.count > 0 ? s.time[s.count - 1]! : null;
       debug.indicatorLastTimes = this.ind.layers.flatMap((l) => (l.computed ? [l.computed.lastTime] : []));
       debug.autoScale = this.autoScale;

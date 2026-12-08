@@ -130,3 +130,52 @@ for (const lang of ["en", "ru"] as const) {
     }
   });
 }
+
+interface VolumeDebug {
+  volumePane: { top: number; height: number } | null;
+  volumeMax: number;
+  panes: number;
+}
+
+async function volumeDebug(page: Page): Promise<VolumeDebug> {
+  return page.evaluate(() => {
+    const d = (window as unknown as { __sandchartDebug: VolumeDebug }).__sandchartDebug;
+    return { volumePane: d.volumePane, volumeMax: d.volumeMax, panes: d.panes };
+  });
+}
+
+for (const lang of ["en", "ru"] as const) {
+  test(`volume_over_in_a_pane_and_hidden_in_${lang}`, async ({ page }, info) => {
+    await page.addInitScript(
+      ([l]) => {
+        if (localStorage.getItem("sandchart.mock.settings") === null)
+          localStorage.setItem("sandchart.mock.settings", JSON.stringify({ "appearance.language": l, "chart.volumeMode": "pane" }));
+      },
+      [lang],
+    );
+    await openApp(page, "?mockLatency=10&mockIndicators=rsi");
+    // The volume pane sits between the price and the RSI pane, with its own row in the legend.
+    await expect.poll(async () => { const d = await volumeDebug(page); return d.panes === 1 && d.volumeMax > 0; }).toBe(true);
+    const pane = await volumeDebug(page);
+    expect(pane.volumePane?.height).toBe(90);
+    const row = page.getByTestId("volume-legend");
+    await expect(row).toContainText(lang === "en" ? "Vol" : "Об");
+    const chartBox = (await page.getByTestId("chart").boundingBox())!;
+    const rowBox = (await row.boundingBox())!;
+    expect(Math.round(rowBox.y - chartBox.y)).toBe(pane.volumePane!.top + 4);
+    await shot(page, info, `volume-pane-${lang}`);
+
+    await page.evaluate(() => {
+      const all = JSON.parse(localStorage.getItem("sandchart.mock.settings") ?? "{}") as Record<string, unknown>;
+      localStorage.setItem("sandchart.mock.settings", JSON.stringify({ ...all, "chart.volumeMode": "hidden" }));
+    });
+    await page.reload();
+    await expect(legend(page)).toHaveAttribute("data-time", /^\d+$/);
+    await expect.poll(async () => (await volumeDebug(page)).panes).toBe(1);
+    expect((await volumeDebug(page)).volumePane).toBeNull();
+    await expect(page.getByTestId("volume-legend")).toHaveCount(0);
+    // The legend keeps the volume number.
+    await expect(legend(page)).toContainText(lang === "en" ? "V " : "Об ");
+    await shot(page, info, `volume-hidden-${lang}`);
+  });
+}

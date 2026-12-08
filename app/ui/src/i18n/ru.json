@@ -16,6 +16,7 @@
   "chartType.heikin.notice": "Свечи Хейкин Аши усреднены. Цены, алерты и сделки считаются по настоящим ценам.",
   "chartType.heikin.dismiss": "Понятно",
   "shortcuts.chart": "График",
+  "volume.legend": "Об",
   "conn.connected": "Онлайн",
   "conn.connecting": "Подключение",
   "conn.reconnecting": "Переподключение",

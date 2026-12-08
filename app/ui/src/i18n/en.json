@@ -16,6 +16,7 @@
   "chartType.heikin.notice": "Heikin Ashi candles are averaged. Prices, alerts and fills use real prices.",
   "chartType.heikin.dismiss": "Got it",
   "shortcuts.chart": "Chart",
+  "volume.legend": "Vol",
   "conn.connected": "Live",
   "conn.connecting": "Connecting",
   "conn.reconnecting": "Reconnecting",

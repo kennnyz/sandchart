@@ -5,7 +5,7 @@ import type { PriceScale } from "./scale";
 import { MONO_FAMILY, PRICE_AXIS_WIDTH, SANS_FAMILY, TIME_AXIS_HEIGHT, type ChartTheme } from "./theme";
 import { collectColumns, emptyColumns } from "./types/columns";
 import type { ChartTypeDef } from "./types/registry";
-import { drawVolume, overlayVolumeHeight } from "./volume";
+import { drawVolume, formatVolume, overlayVolumeHeight, VOLUME_PANE_GAP, volumeAt, type VolumeMode } from "./volume";
 import { indexToX, visibleRange, type Viewport } from "./viewport";
 
 /** Columnar candles in typed arrays; only the first `count` entries are valid. */
@@ -49,6 +49,10 @@ export interface FrameInput {
   theme: ChartTheme;
   /** Indicator layers and own panes; null draws none and the price plot fills the plot. */
   indicators: IndicatorFrame | null;
+  /** Where the volume goes; over the price when left out. The pane itself is `indicators.volume`. */
+  volume?: VolumeMode;
+  /** The instrument's quantity scale, for the volume pane's labels. */
+  qtyScale?: number;
 }
 
 const LABEL_HEIGHT = 18;
@@ -74,6 +78,8 @@ export class RenderBuffers {
   timeLabelX = new Float64Array(512);
   timeLabelHalf = new Float64Array(512);
   timeLabelCount = 0;
+  /** Largest volume on screen in the last base frame's volume pane, 0 without one: its scale. */
+  volumeMax = 0;
   private fontDpr = 0;
   font = "";
   private markerFontDpr = 0;
@@ -162,6 +168,7 @@ export function draw(f: FrameInput, buf: RenderBuffers): void {
   ctx.fillRect(0, 0, W, H);
   buf.priceLabelCount = 0;
   buf.timeLabelCount = 0;
+  buf.volumeMax = 0;
   if (plotW <= 0 || plotH <= 0) return;
 
   const [first, last] = visibleRange(view, plotW, s.count);
@@ -188,9 +195,11 @@ export function draw(f: FrameInput, buf: RenderBuffers): void {
   const layers = hasBars && ind !== null && ind.layers.length > 0;
   // Order: bands under the candles; lines, histograms and markers over them.
   if (layers) drawPriceBands(f, ind, first, last, plotW);
+  const cols = hasBars && view.barWidth < 2 ? collectColumns(s, first, last, view, plotW, buf.cols) : null;
+  const mode = f.volume ?? "overlay";
+  const volumePane = mode === "pane" ? (ind?.volume ?? null) : null;
   if (hasBars) {
-    const cols = view.barWidth >= 2 ? null : collectColumns(s, first, last, view, plotW, buf.cols);
-    drawVolume(f, s, cols, priceH, overlayVolumeHeight(priceH), plotW, first, last, px);
+    if (mode === "overlay") drawVolume(f, s, cols, priceH, overlayVolumeHeight(priceH), plotW, first, last, px);
     if (!cols) f.type.paint(f, plotW, priceH, first, last, px);
     else f.type.paintDense(f, f.shown === s ? cols : collectColumns(f.shown, first, last, view, plotW, buf.shownCols), priceH, px);
   }
@@ -213,6 +222,20 @@ export function draw(f: FrameInput, buf: RenderBuffers): void {
   }
   ctx.setLineDash([]);
   ctx.restore();
+
+  if (volumePane) {
+    ctx.fillStyle = th.line;
+    ctx.fillRect(0, Math.round(volumePane.top * dpr), W, px);
+    if (hasBars && volumePane.height > VOLUME_PANE_GAP) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, Math.round(volumePane.top * dpr) + px, pw, Math.round(volumePane.height * dpr) - px);
+      ctx.clip();
+      const bottom = volumePane.top + volumePane.height;
+      buf.volumeMax = drawVolume(f, s, cols, bottom, volumePane.height - VOLUME_PANE_GAP, plotW, first, last, px);
+      ctx.restore();
+    }
+  }
 
   if (ind && ind.panes.length > 0) {
     if (layers) drawPanes(f, ind, first, last, plotW, pw, W, px);
@@ -258,6 +281,17 @@ export function draw(f: FrameInput, buf: RenderBuffers): void {
         ctx.fillText(formatPaneValue(t), pw + LABEL_PAD * dpr, row);
         recordPriceLabel(buf, row / dpr);
       }
+    }
+  }
+
+  // Volume pane scale: the largest volume on screen and its half.
+  if (volumePane && buf.volumeMax > 0) {
+    for (const k of [1, 0.5]) {
+      const y = volumePane.top + VOLUME_PANE_GAP + (1 - k) * (volumePane.height - VOLUME_PANE_GAP);
+      if (y < volumePane.top + LABEL_HEIGHT / 2 || y > volumePane.top + volumePane.height - LABEL_HEIGHT / 2) continue;
+      const row = Math.round(y * dpr);
+      ctx.fillText(formatVolume(buf.volumeMax * k, f.qtyScale ?? 0), pw + LABEL_PAD * dpr, row);
+      recordPriceLabel(buf, row / dpr);
     }
   }
 
@@ -346,9 +380,15 @@ export function drawOverlay(
   }
   ctx.font = buf.axisFont(dpr);
   ctx.textBaseline = "middle";
+  const vp = f.volume === "pane" ? (ind?.volume ?? null) : null;
   if (ch.y < priceH) {
     const price = Math.round(f.scale.fromY(ch.y));
     priceLabel(ctx, formatPrice(price, f.priceDecimals), ch.y, pw, W, dpr, th.crosshairLabelBg, th.fg);
+  } else if (vp && ch.y < vp.top + vp.height) {
+    if (buf.volumeMax > 0) {
+      const v = volumeAt(vp, buf.volumeMax, ch.y);
+      priceLabel(ctx, formatVolume(v, f.qtyScale ?? 0), ch.y, pw, W, dpr, th.crosshairLabelBg, th.fg);
+    }
   } else if (ind) {
     for (const p of ind.panes) {
       if (ch.y < p.top || ch.y >= p.top + p.height) continue;

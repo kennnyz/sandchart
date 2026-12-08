@@ -25,8 +25,10 @@ export interface IndicatorFrame {
   offsets: (number | null)[];
   /** `10 ** priceScale`: a `pane: price` value times this is price ticks. */
   tickMul: number;
-  /** Height of the price plot in CSS px; the own panes follow below it. */
+  /** Height of the price plot in CSS px; the volume pane and the own panes follow below it. */
   priceH: number;
+  /** The volume pane when the volume has one, right under the price plot. */
+  volume?: { top: number; height: number } | null;
   panes: PaneFrame[];
 }
 

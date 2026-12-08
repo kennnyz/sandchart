@@ -41,6 +41,7 @@ export function App() {
   const logScale = useSetting(settings, "chart.logScale");
   const chartType = useSetting(settings, "chart.type");
   const heikinNoticeSeen = useSetting(settings, "chart.heikinNoticeSeen");
+  const volumeMode = useSetting(settings, "chart.volumeMode");
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const [watchlist, setWatchlistState] = useState<InstrumentId[]>([]);
   const [savedVersion, setSavedVersion] = useState(0);
@@ -311,6 +312,7 @@ export function App() {
               theme={theme}
               priceMode={logScale ? "log" : "linear"}
               chartType={chartType}
+              volumeMode={volumeMode}
               heikinNoticeSeen={heikinNoticeSeen}
               onHeikinNoticeSeen={() => void settings.set("chart.heikinNoticeSeen", true)}
               connection={connection}

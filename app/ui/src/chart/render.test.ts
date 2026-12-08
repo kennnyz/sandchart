@@ -274,3 +274,45 @@ describe("default candles", () => {
     expect(fingerprint(text())).toBe("69ccc5e8");
   });
 });
+
+describe("volume modes", () => {
+  const volumeFills = (text: string) => text.split("\n").filter((op) => op === `fillStyle=${dark.volume}`).length;
+
+  // The volume colour is also the muted one, so counts are compared with the frame over the price.
+  const overlayFills = (() => {
+    const { ctx, text } = fullRecorder();
+    draw(defaultFrame(ctx, 4), new RenderBuffers());
+    return volumeFills(text());
+  })();
+
+  it("hidden draws no volume", () => {
+    const { ctx, text } = fullRecorder();
+    draw({ ...defaultFrame(ctx, 4), volume: "hidden" }, new RenderBuffers());
+    expect(volumeFills(text())).toBe(overlayFills - 1);
+  });
+
+  it("a pane scales to the largest volume on screen and labels it", () => {
+    const { ctx, text } = fullRecorder();
+    const indicators: IndicatorFrame = {
+      layers: [],
+      offsets: [],
+      tickMul: 1,
+      priceH: 510,
+      volume: { top: 510, height: 90 },
+      panes: [],
+    };
+    const buf = new RenderBuffers();
+    const f: FrameInput = { ...defaultFrame(ctx, 4), indicators, volume: "pane", qtyScale: 0 };
+    draw(f, buf);
+    expect(volumeFills(text())).toBe(overlayFills);
+    expect(buf.volumeMax).toBe(499);
+    const ops = text().split("\n");
+    expect(ops.some((op) => op.startsWith("fillText(499,"))).toBe(true);
+    expect(ops.some((op) => op.startsWith("fillText(250,"))).toBe(true);
+
+    // The crosshair in the pane reads the volume at its row: a quarter of the way up the bars is a quarter of the largest.
+    const over = fullRecorder();
+    drawOverlay(f, over.ctx, { x: 100, y: 510 + 10 + 60, index: 10 }, buf);
+    expect(over.text().split("\n").some((op) => op.startsWith("fillText(125,"))).toBe(true);
+  });
+});

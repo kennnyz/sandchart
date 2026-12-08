@@ -23,6 +23,10 @@ export interface ChartDebug {
   historyLabel: string | null;
   /** Own indicator panes of the last frame. */
   panes: number;
+  /** The volume pane of the last frame in CSS px of the plot, null when the volume has none. */
+  volumePane: { top: number; height: number } | null;
+  /** Largest volume on screen in the volume pane of the last frame (its scale), 0 without one. */
+  volumeMax: number;
   /** Drawings painted on the last base frame (after culling). */
   drawingsPainted: number;
   /** Selected and hovered drawing ids at the last overlay frame. */
@@ -118,6 +122,8 @@ export function enableChartDebug(): void {
     plotWidth: 0,
     historyLabel: null,
     panes: 0,
+    volumePane: null,
+    volumeMax: 0,
     marks: { drawings: [], notes: 0, levels: [], labels: [] },
     noteRowRenders: 0,
     agentAxisPrices: [],

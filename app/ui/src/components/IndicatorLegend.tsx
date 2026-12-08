@@ -1,9 +1,9 @@
 import { Eye, EyeOff, Settings2, X } from "lucide-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { IndicatorInfo, IndicatorInstance, ParamValue } from "../backend/types";
 import { formatValue } from "../chart/format";
 import { hasOwnPane, layoutPanes } from "../chart/indicators";
-import { TIME_AXIS_HEIGHT, type ChartTheme } from "../chart/theme";
+import { TIME_AXIS_HEIGHT, VOLUME_HEIGHT, type ChartTheme } from "../chart/theme";
 import { t } from "../i18n";
 import { resolvedParams, type IndicatorState } from "../state/indicators";
 
@@ -20,6 +20,8 @@ export interface IndicatorLegendProps {
   hostHeight: number;
   /** Extra room above the price rows, for a line the main legend shows under its values. */
   below?: number;
+  /** The row of the volume pane; given only when the volume has a pane of its own. */
+  volume?: ReactNode;
   onSettings: (instance: string, row: HTMLElement) => void;
 }
 
@@ -133,7 +135,8 @@ function Row({ state, values, theme, priceScale, onSettings, inst, action }: Row
 export function IndicatorLegend(props: IndicatorLegendProps) {
   const { state, hostHeight } = props;
   const own = state.layers().filter(hasOwnPane);
-  const { panes } = layoutPanes(hostHeight - TIME_AXIS_HEIGHT, own.length);
+  const layout = layoutPanes(hostHeight - TIME_AXIS_HEIGHT, own.length, props.volume ? VOLUME_HEIGHT : 0);
+  const { panes } = layout;
   const paneOf = new Map(own.map((l, i) => [l.instance, i]));
   const all = state.allInstances();
   const priceRows = all.filter((i) => !paneOf.has(i.instance));
@@ -154,6 +157,11 @@ export function IndicatorLegend(props: IndicatorLegendProps) {
               {error}
             </span>
           )}
+        </div>
+      )}
+      {layout.volume && (
+        <div className="ind-legend" data-pane="volume" data-testid="volume-legend" style={{ top: layout.volume.top + PANE_ROWS_INSET }}>
+          {props.volume}
         </div>
       )}
       {all.map((inst) => {
