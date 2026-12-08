@@ -51,6 +51,9 @@ async fn a_new_database_gives_every_default_and_no_meta_key() {
                 ("chart.magnet", json!(false)),
                 ("replay.qtyMode", json!("qty")),
                 ("replay.resultsCollapsed", json!(false)),
+                ("toolbar.linesTool", json!("trend")),
+                ("toolbar.positionsTool", json!("long")),
+                ("toolbar.notesTool", json!("text")),
                 ("updates.auto", json!(true)),
             ],
             legacy_imported: false,
@@ -131,7 +134,7 @@ async fn a_stored_value_that_does_not_fit_reads_as_the_default() {
     assert_eq!(value(&settings, "appearance.theme"), json!("dark"));
     assert_eq!(value(&settings, "chart.magnet"), json!(false));
     assert_eq!(value(&settings, "replay.qtyMode"), json!("quote"));
-    assert_eq!(settings.values.len(), 7);
+    assert_eq!(settings.values.len(), 10);
 }
 
 #[tokio::test]
