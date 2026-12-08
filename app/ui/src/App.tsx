@@ -6,7 +6,7 @@ import { ChartView, Loading } from "./components/ChartView";
 import { DrawingToolbar } from "./components/DrawingToolbar";
 import { IndicatorsDialog } from "./components/IndicatorsDialog";
 import { Settings, type SettingsSection } from "./components/Settings";
-import { chartTypeKey, helpKey, settingsKey } from "./shortcuts";
+import { chartTypeKey, helpKey, settingsKey, volumeKey } from "./shortcuts";
 import { markPointerFocus } from "./focus";
 import { StatusBar } from "./components/StatusBar";
 import { tfLabel } from "./components/TimeframePicker";
@@ -227,9 +227,17 @@ export function App() {
   }, []);
   const closeSettings = useCallback(() => setSettingsSection(null), []);
 
-  // Alt+1..5 picks a chart type (by the physical key: on macOS Alt changes the typed character).
+  // Alt+1..5 picks a chart type and Alt+V moves the volume on (by the physical key: on macOS Alt changes the typed character).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (volumeKey(e)) {
+        // Alt+V: over the price, in a pane, hidden, and round again.
+        e.preventDefault();
+        const modes = ["overlay", "pane", "hidden"] as const;
+        const now = modes.indexOf(settings.get("chart.volumeMode"));
+        void settings.set("chart.volumeMode", modes[(now + 1) % modes.length]!);
+        return;
+      }
       const id = chartTypeKey(e);
       if (!id) return;
       e.preventDefault();
@@ -313,6 +321,9 @@ export function App() {
               priceMode={logScale ? "log" : "linear"}
               chartType={chartType}
               volumeMode={volumeMode}
+              onVolumeMode={(mode) => void settings.set("chart.volumeMode", mode)}
+              onLogScale={(on) => void settings.set("chart.logScale", on)}
+              onChartSettings={() => setSettingsSection("chart")}
               heikinNoticeSeen={heikinNoticeSeen}
               onHeikinNoticeSeen={() => void settings.set("chart.heikinNoticeSeen", true)}
               connection={connection}

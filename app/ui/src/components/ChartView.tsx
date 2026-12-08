@@ -1,7 +1,7 @@
-import { Bell, BellOff, ChevronsDown, ChevronsUp, EyeOff, Lock, LockOpen, Settings2, Trash2 } from "lucide-react";
+import { Bell, BellOff, ChevronsDown, ChevronsUp, EyeOff, Lock, LockOpen, Settings, Settings2, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Backend, ConnectionState, Drawing, InstrumentId, MarkNote, TimeframeCode } from "../backend/types";
-import { Chart, type AlertMenuAt, type PriceMenuAt } from "../chart/chart";
+import { Chart, type AlertMenuAt, type ChartMenuAt, type PriceMenuAt } from "../chart/chart";
 import type { LineText, ReplayAction } from "../chart/replay";
 import { formatDate, formatPrice, formatUtcClock } from "../chart/format";
 import { priceMenuEntries } from "../chart/plus";
@@ -26,7 +26,7 @@ import { DrawingStyle, type LineAlert } from "./DrawingStyle";
 import { IndicatorLegend } from "./IndicatorLegend";
 import { IndicatorSettings } from "./IndicatorSettings";
 import { Legend, trimZeros } from "./Legend";
-import { Menu, type MenuItem } from "./Menu";
+import { Menu, type MenuEntry, type MenuItem } from "./Menu";
 import { NoteEditor } from "./NoteEditor";
 import { ReplayBar } from "./ReplayBar";
 import { fillTime, ReplayStats } from "./ReplayStats";
@@ -41,6 +41,10 @@ export interface ChartViewProps {
   priceMode: PriceScaleMode;
   chartType: ChartTypeId;
   volumeMode: VolumeMode;
+  onVolumeMode: (mode: VolumeMode) => void;
+  onLogScale: (on: boolean) => void;
+  /** Opens Settings at the chart's section. */
+  onChartSettings: () => void;
   /** The Heikin Ashi notice was dismissed once; `onHeikinNoticeSeen` dismisses it. */
   heikinNoticeSeen: boolean;
   onHeikinNoticeSeen: () => void;
@@ -59,7 +63,16 @@ const NO_VALUES = new Map<string, Map<string, number>>();
 const NOTICE_HEIGHT = 30;
 
 /** A menu of the chart itself: the "+" at the crosshair price, or a right click on an alert level; `n` counts the openings. */
-type ChartMenu = ({ kind: "price" } & PriceMenuAt) | ({ kind: "alert" } & AlertMenuAt);
+type ChartMenu = ({ kind: "price" } & PriceMenuAt) | ({ kind: "alert" } & AlertMenuAt) | ({ kind: "chart" } & ChartMenuAt);
+
+const VOLUME_MODES: readonly VolumeMode[] = ["overlay", "pane", "hidden"];
+
+/** The menu's test id and accessible name for each kind of chart menu. */
+function menuName(m: ChartMenu): { testId: string; label: string } {
+  if (m.kind === "alert") return { testId: "alert-menu", label: t("alertMenu.label") };
+  if (m.kind === "price") return { testId: "price-menu", label: t("priceMenu.label") };
+  return m.area === "axis" ? { testId: "axis-menu", label: t("chartMenu.axisLabel") } : { testId: "chart-menu", label: t("chartMenu.label") };
+}
 
 /** Five small bars, one lit, and what is being loaded (Design Reference, States). */
 export function Loading({ symbol, tf, source }: { symbol: string; tf: string; source: string }) {
@@ -259,6 +272,9 @@ export function ChartView({
   priceMode,
   chartType,
   volumeMode,
+  onVolumeMode,
+  onLogScale,
+  onChartSettings,
   heikinNoticeSeen,
   onHeikinNoticeSeen,
   connection,
@@ -563,9 +579,11 @@ export function ChartView({
     let n = 0;
     chart.onPriceMenu((at) => setChartMenu({ kind: "price", ...at, n: ++n }));
     chart.onAlertMenu((at) => setChartMenu({ kind: "alert", ...at, n: ++n }));
+    chart.onChartMenu((at) => setChartMenu({ kind: "chart", ...at, n: ++n }));
     return () => {
       chart.onPriceMenu(null);
       chart.onAlertMenu(null);
+      chart.onChartMenu(null);
     };
   }, [chart]);
   // Another pair: its menu would act on the old one.
@@ -665,32 +683,16 @@ export function ChartView({
       ]
     : [];
 
-  let chartItems: MenuItem[] = [];
-  if (chartMenu?.kind === "alert") {
-    const alertId = chartMenu.id;
-    chartItems = [
-      {
-        id: "remove",
-        label: t("alertMenu.remove"),
-        icon: Trash2,
-        shortcut: deleteKeyLabel(),
-        keys: ["Delete", "Backspace"],
-        onSelect: () => {
-          setChartMenu(null);
-          void alerts.state.remove(alertId);
-        },
-      },
-    ];
-  } else if (chartMenu?.kind === "price") {
-    const { instrument, price: at } = chartMenu;
+  const pick = (run: () => void) => () => {
+    setChartMenu(null);
+    run();
+  };
+  // What the "+" offers at a price; the chart's menu starts with the same items.
+  const priceItems = (instrument: NonNullable<ChartMenuAt["instrument"]>, at: number): MenuItem[] => {
     const price = formatPrice(at, instrument.priceScale);
-    const pick = (run: () => void) => () => {
-      setChartMenu(null);
-      run();
-    };
     // A replay's prices are from the past: no alert there, a buy or sell limit at the price instead.
     const entries = priceMenuEntries(rp.phase !== "off" ? { finished: rp.finished, readOnly: rp.readOnly } : null);
-    chartItems = entries.map((e): MenuItem => {
+    return entries.map((e): MenuItem => {
       const off = { disabled: e.disabled, title: e.realTime ? t("replay.realTime.title") : undefined };
       switch (e.id) {
         case "alert":
@@ -715,6 +717,56 @@ export function ChartView({
           return { id: "sell", label: t("priceMenu.sellLimit", { price }), icon: ChevronsDown, ...off, onSelect: pick(() => rp.openTicket("sell", at)) };
       }
     });
+  };
+  const logItem: MenuItem = {
+    id: "log",
+    label: t("chartMenu.log"),
+    checked: priceMode === "log",
+    checkbox: true,
+    onSelect: pick(() => onLogScale(priceMode !== "log")),
+  };
+
+  let chartItems: MenuEntry[] = [];
+  if (chartMenu?.kind === "alert") {
+    const alertId = chartMenu.id;
+    chartItems = [
+      {
+        id: "remove",
+        label: t("alertMenu.remove"),
+        icon: Trash2,
+        shortcut: deleteKeyLabel(),
+        keys: ["Delete", "Backspace"],
+        onSelect: () => {
+          setChartMenu(null);
+          void alerts.state.remove(alertId);
+        },
+      },
+    ];
+  } else if (chartMenu?.kind === "price") {
+    chartItems = priceItems(chartMenu.instrument, chartMenu.price);
+  } else if (chartMenu?.kind === "chart" && chartMenu.area === "axis") {
+    const auto = chart?.isAutoScale ?? true;
+    chartItems = [
+      { id: "autoScale", label: t("chartMenu.autoScale"), checked: auto, checkbox: true, onSelect: pick(() => chart?.setAutoScale(!auto)) },
+      logItem,
+    ];
+  } else if (chartMenu?.kind === "chart") {
+    const { instrument, price } = chartMenu;
+    const atPrice = instrument && price !== null ? priceItems(instrument, price) : [];
+    chartItems = [
+      ...atPrice,
+      ...(atPrice.length > 0 ? [{ id: "sep-price", separator: true } as const] : []),
+      ...VOLUME_MODES.map((mode): MenuItem => ({
+        id: `volume-${mode}`,
+        label: t(`chartMenu.volume.${mode}`),
+        checked: volumeMode === mode,
+        onSelect: pick(() => onVolumeMode(mode)),
+      })),
+      { id: "sep-volume", separator: true },
+      logItem,
+      { id: "sep-scale", separator: true },
+      { id: "settings", label: t("chartMenu.settings"), icon: Settings, onSelect: pick(onChartSettings) },
+    ];
   }
 
   const openSettings = useCallback((instance: string, row: HTMLElement) => {
@@ -952,8 +1004,7 @@ export function ChartView({
           <Menu
             key={chartMenu.n}
             items={chartItems}
-            label={t(chartMenu.kind === "price" ? "priceMenu.label" : "alertMenu.label")}
-            testId={chartMenu.kind === "price" ? "price-menu" : "alert-menu"}
+            {...menuName(chartMenu)}
             x={chartMenu.x}
             y={chartMenu.y}
             width={hostWidth}

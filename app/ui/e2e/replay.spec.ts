@@ -890,9 +890,9 @@ test("ladder: market buy, limit fills, average entry changes", async ({ page }) 
   await expect(entry).toHaveText(/\d/);
   const first = ticksOf((await entry.textContent())!);
 
-  // A right click on the chart offers limits at that price; this one goes 0.1 % under the close.
+  // The chart's menu (a right click) offers limits at that price; this one goes 0.1 % under the close.
   await page.mouse.click(plot.left + plot.width / 2, plot.top + plot.height / 2, { button: "right" });
-  await page.getByTestId("price-menu-buy").click();
+  await page.getByTestId("chart-menu-buy").click();
   await expect(ticket).toHaveAttribute("data-type", "limit");
   // Into the open position: no stop or take of its own.
   await expect(page.getByTestId("ticket-into")).toHaveText("Adds to the open position: its stop and take stay");
@@ -1023,7 +1023,7 @@ async function buyWithLimit(page: Page, plot: Plot): Promise<number> {
   await expect(entry).toHaveText(/\d/);
   const first = ticksOf((await entry.textContent())!);
   await page.mouse.click(plot.left + plot.width / 2, plot.top + plot.height / 2, { button: "right" });
-  await page.getByTestId("price-menu-buy").click();
+  await page.getByTestId("chart-menu-buy").click();
   await page.getByTestId("ticket-price").fill(String(Math.round(first * 0.995) / 100));
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("order-ticket")).toHaveCount(0);

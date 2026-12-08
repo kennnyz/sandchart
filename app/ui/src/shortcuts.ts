@@ -38,7 +38,10 @@ export function shortcutSections(): ShortcutSection[] {
     {
       id: "chart",
       title: t("shortcuts.chart"),
-      rows: CHART_TYPES.map((ct) => ({ keys: altShortcutLabel(ct.code.replace(/^Digit/, "")), label: t(ct.labelKey) })),
+      rows: [
+        ...CHART_TYPES.map((ct) => ({ keys: altShortcutLabel(ct.code.replace(/^Digit/, "")), label: t(ct.labelKey) })),
+        { keys: altShortcutLabel("V"), label: t("shortcuts.volume") },
+      ],
     },
     {
       id: "tools",
@@ -85,6 +88,11 @@ export function shortcutSections(): ShortcutSection[] {
 export function chartTypeKey(e: KeyLike): ChartTypeId | null {
   if (!e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || typing(e.target)) return null;
   return CHART_TYPES.find((ct) => ct.code === e.code)?.id ?? null;
+}
+
+/** Alt+V outside a text field moves the volume to its next place (by the physical key). */
+export function volumeKey(e: KeyLike): boolean {
+  return e.code === "KeyV" && e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && !typing(e.target);
 }
 
 /** ⌘, on macOS and Ctrl+, elsewhere opens the settings, also from a text field. */

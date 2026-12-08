@@ -179,3 +179,66 @@ for (const lang of ["en", "ru"] as const) {
     await shot(page, info, `volume-hidden-${lang}`);
   });
 }
+
+async function chartBox(page: Page) {
+  const box = (await page.getByTestId("chart").boundingBox())!;
+  const axis = await page.evaluate(() => (window as unknown as { __sandchartDebug: { axisWidth: number } }).__sandchartDebug.axisWidth);
+  return { ...box, plotW: box.width - axis };
+}
+
+for (const lang of ["en", "ru"] as const) {
+  test(`the_chart_menu_sets_the_volume_and_the_scale_in_${lang}`, async ({ page }, info) => {
+    await page.addInitScript((l) => {
+      if (localStorage.getItem("sandchart.mock.settings") === null) localStorage.setItem("sandchart.mock.settings", JSON.stringify({ "appearance.language": l }));
+    }, lang);
+    await openApp(page);
+    const box = await chartBox(page);
+    const x = box.x + box.plotW / 2;
+    const y = box.y + box.height * 0.4;
+    await page.mouse.click(x, y, { button: "right" });
+    const menu = page.getByTestId("chart-menu");
+    await expect(menu).toBeVisible();
+    // The price group first (what the "+" offers), then the volume, the scale and the settings.
+    await expect(page.getByTestId("chart-menu-alert")).toBeVisible();
+    await expect(page.getByTestId("chart-menu-hline")).toBeVisible();
+    await expect(menu.getByRole("separator")).toHaveCount(3);
+    await expect(menu.getByRole("menuitemradio")).toHaveCount(3);
+    await expect(page.getByTestId("chart-menu-volume-overlay")).toHaveAttribute("aria-checked", "true");
+    await expect(page.getByTestId("chart-menu-log")).toHaveAttribute("role", "menuitemcheckbox");
+    await expect(page.getByTestId("chart-menu-log")).toHaveAttribute("aria-checked", "false");
+    await shot(page, info, `chart-menu-${lang}`);
+
+    await page.getByTestId("chart-menu-volume-pane").click();
+    await expect(menu).toHaveCount(0);
+    await expect.poll(() => storedSettings(page)).toMatchObject({ "chart.volumeMode": "pane" });
+    await expect(page.getByTestId("volume-legend")).toBeVisible();
+
+    await page.mouse.click(x, y, { button: "right" });
+    await expect(page.getByTestId("chart-menu-volume-pane")).toHaveAttribute("aria-checked", "true");
+    await page.getByTestId("chart-menu-log").click();
+    await expect(page.locator(".log-switch")).toHaveAttribute("aria-checked", "true");
+
+    // Alt+V goes round: pane, hidden, over.
+    await page.keyboard.press("Alt+KeyV");
+    await expect.poll(() => storedSettings(page)).toMatchObject({ "chart.volumeMode": "hidden" });
+    await page.keyboard.press("Alt+KeyV");
+    await expect.poll(() => storedSettings(page)).toMatchObject({ "chart.volumeMode": "overlay" });
+
+    // The price axis has its own menu: auto scale and log.
+    await page.mouse.click(box.x + box.plotW + 20, y, { button: "right" });
+    const axis = page.getByTestId("axis-menu");
+    await expect(axis).toBeVisible();
+    await expect(page.getByTestId("axis-menu-autoScale")).toHaveAttribute("aria-checked", "true");
+    await expect(page.getByTestId("axis-menu-log")).toHaveAttribute("aria-checked", "true");
+    await shot(page, info, `axis-menu-${lang}`);
+    await page.getByTestId("axis-menu-autoScale").click();
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as { __sandchartDebug: { autoScale: boolean } }).__sandchartDebug.autoScale))
+      .toBe(false);
+
+    // Chart settings… opens Settings at the chart's section.
+    await page.mouse.click(x, y, { button: "right" });
+    await page.getByTestId("chart-menu-settings").click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+  });
+}

@@ -103,6 +103,18 @@ export interface PriceMenuAt {
   y: number;
 }
 
+/**
+ * A right click on empty chart space (`plot`, with the price under it on the price plot, else
+ * null) or on the price axis (`axis`): where, in CSS px of the chart.
+ */
+export interface ChartMenuAt {
+  area: "plot" | "axis";
+  instrument: Instrument | null;
+  price: number | null;
+  x: number;
+  y: number;
+}
+
 /** A right click on a price alert's level: the alert, and where (CSS px of the chart). */
 export interface AlertMenuAt {
   id: string;
@@ -210,6 +222,7 @@ export class Chart {
   private alertMoveCb: ((id: string, price: number) => Promise<void>) | null = null;
   /** While set, a round "+" at the left edge of the crosshair price label opens a menu at that price. */
   private priceMenuCb: ((at: PriceMenuAt) => void) | null = null;
+  private chartMenuCb: ((at: ChartMenuAt) => void) | null = null;
   /** Drawings: painted on both layers, and first in line for pointer input on the price plot. */
   private readonly drawings = new DrawingLayer({
     invalidate: () => this.invalidate(),
@@ -595,6 +608,23 @@ export class Chart {
     this.invalidateOverlay();
   }
 
+  /** A right click on empty chart space or on the price axis: called with where, and the price there. */
+  onChartMenu(cb: ((at: ChartMenuAt) => void) | null): void {
+    this.chartMenuCb = cb;
+  }
+
+  /** The price range follows the visible bars (on), or stays where it is now (off). */
+  setAutoScale(on: boolean): void {
+    if (on === this.autoScale) return;
+    if (on) this.autoScale = true;
+    else this.freezeScale(this.priceH());
+    this.invalidate();
+  }
+
+  get isAutoScale(): boolean {
+    return this.autoScale;
+  }
+
   /** Stores a whole drawing of the chart's pair (from a menu), selected; the tool is put down. */
   addDrawing(body: DrawingBody): void {
     this.drawings.add(body);
@@ -751,6 +781,7 @@ export class Chart {
     this.alertMenuCb = null;
     this.alertMoveCb = null;
     this.priceMenuCb = null;
+    this.chartMenuCb = null;
   }
 
   // ---- Internals ----
@@ -1352,14 +1383,26 @@ export class Chart {
   };
 
   /**
-   * Our own menu on a drawing, else on a price alert's level; never the web view's over them
-   * (the window blocks it elsewhere, except in dev).
+   * Our own menu on a drawing, else on a price alert's level, else the chart's menu (on the
+   * price axis, its scale menu); never the web view's (the window blocks it elsewhere, except in dev).
    */
   private readonly onContextMenu = (e: MouseEvent): void => {
     if (!import.meta.env.DEV) e.preventDefault();
     if (this.drag || this.pickCb) return;
     const p = this.local(e);
-    if (!this.inPricePlot(p)) return;
+    const { plotW, plotH } = this.plot();
+    if (p.x >= plotW && p.y >= 0 && p.y < this.priceH()) {
+      e.preventDefault();
+      this.chartMenuCb?.({ area: "axis", instrument: this.instrument, price: null, x: p.x, y: p.y });
+      return;
+    }
+    if (!this.inPricePlot(p)) {
+      if (p.x >= 0 && p.x < plotW && p.y >= 0 && p.y < plotH) {
+        e.preventDefault();
+        this.chartMenuCb?.({ area: "plot", instrument: this.instrument, price: null, x: p.x, y: p.y });
+      }
+      return;
+    }
     if (this.drawings.contextMenu(p.x, p.y)) {
       e.preventDefault();
       return;
@@ -1370,13 +1413,10 @@ export class Chart {
       this.alertMenuCb?.({ id: alert, x: p.x, y: p.y });
       return;
     }
-    // In a replay a right click on a price opens the "+" menu there (a buy or sell limit at it).
-    if (this.replayOn && this.priceMenuCb && this.instrument) {
-      const price = this.priceAt(p.y);
-      if (price === null) return;
-      e.preventDefault();
-      this.priceMenuCb({ instrument: this.instrument, price, x: p.x, y: p.y });
-    }
+    // The chart's menu starts with what the "+" offers at the price there (in a replay a buy or sell limit).
+    e.preventDefault();
+    const price = this.series.count > 0 ? this.priceAt(p.y) : null;
+    this.chartMenuCb?.({ area: "plot", instrument: this.instrument, price, x: p.x, y: p.y });
   };
 
   private readonly onDoubleClick = (e: MouseEvent): void => {
