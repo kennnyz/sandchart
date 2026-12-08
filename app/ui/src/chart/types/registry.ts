@@ -1,10 +1,11 @@
 import { ChartCandlestick } from "lucide-react";
-import type { Icon } from "../../icons";
+import { BarsIcon, type Icon } from "../../icons";
 import type { FrameInput, Series } from "../render";
+import { paintBars } from "./bars";
 import { paintCandles, paintColumns } from "./candles";
 import type { Columns } from "./columns";
 
-export type ChartTypeId = "candles";
+export type ChartTypeId = "candles" | "bars";
 
 /**
  * Fills a display series from the real one. Values are floats in tick units and only ever
@@ -52,7 +53,21 @@ const candles: ChartTypeDef = {
   paintDense: paintColumns,
 };
 
-export const CHART_TYPES: readonly ChartTypeDef[] = [candles];
+const bars: ChartTypeDef = {
+  id: "bars",
+  labelKey: "chartType.bars",
+  icon: BarsIcon,
+  code: "Digit2",
+  derive: null,
+  extent: "bar",
+  snap: "ohlc",
+  synthetic: false,
+  paint: paintBars,
+  // On 1 px a bar and a candle look the same.
+  paintDense: paintColumns,
+};
+
+export const CHART_TYPES: readonly ChartTypeDef[] = [candles, bars];
 
 /** The type `id`; an unknown id gives candles. */
 export function chartType(id: string): ChartTypeDef {

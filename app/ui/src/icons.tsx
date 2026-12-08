@@ -71,3 +71,23 @@ export const BarNoteIcon = icon(
     <circle cx="12" cy="5" r="2.2" fill="currentColor" />
   </>,
 );
+
+/** Two price bars: a stem each, the open to the left and the close to the right. */
+export const BarsIcon = icon(
+  "BarsIcon",
+  <>
+    <path d="M8 4v13M5 14h3M8 7h3" />
+    <path d="M16 7v13M13 10h3M16 17h3" />
+  </>,
+);
+
+/** Three candles that step evenly upwards: averaged bars. */
+export const HeikinAshiIcon = icon(
+  "HeikinAshiIcon",
+  <>
+    <rect x="3.5" y="12" width="4" height="6" rx="0.6" />
+    <rect x="10" y="8.5" width="4" height="6" rx="0.6" />
+    <rect x="16.5" y="5" width="4" height="6" rx="0.6" />
+    <path d="M5.5 18v2.5M12 14.5V17M18.5 11v2.5M18.5 5V3" />
+  </>,
+);
