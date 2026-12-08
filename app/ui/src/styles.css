@@ -2292,8 +2292,8 @@ button.settings-row:hover {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 44px;
-  padding: 0 6px 0 14px;
+  min-height: 44px;
+  padding: 6px 6px 6px 14px;
   font-size: 12px;
   cursor: pointer;
 }
@@ -2333,12 +2333,10 @@ button.settings-row:hover {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* Its own line: "Parallel channel · Lower edge" does not fit beside the pair and the level. */
 .al-dir {
   color: var(--muted);
   font-size: 11px;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .al-level {
   margin-left: auto;

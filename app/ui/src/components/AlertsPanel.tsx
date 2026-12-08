@@ -109,13 +109,11 @@ function Row({ a, unseen, selected, store, drawings, paused, moduleOff, onOpen }
       <span className="al-main">
         <span className="al-line">
           <span className="al-sym mono">{a.instrument.symbol}</span>
-          <span className="al-dir" title={alertDirection(a, drawings)}>
-            {alertDirection(a, drawings)}
-          </span>
           <span className="al-level mono" data-testid="alert-level">
             {alertLevel(a, drawings)}
           </span>
         </span>
+        <span className="al-dir">{alertDirection(a, drawings)}</span>
         <span className="al-state mono">{state}</span>
       </span>
       <span className="al-actions">
