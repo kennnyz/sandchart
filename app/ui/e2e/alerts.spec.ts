@@ -656,6 +656,11 @@ test("a_line_drawn_on_the_log_scale_is_straight_there_and_its_alert_fires_at_it"
   await pop.getByTestId("drawing-alert-set").click();
   await alertCount(page, 1);
   await expect(pop.getByTestId("dstyle-level-now")).toBeVisible();
+  // Not extended, the line ends before now: no level to show.
+  await pop.locator("#dstyle-extend-right").uncheck();
+  await expect(pop.getByTestId("dstyle-level-now")).toHaveCount(0);
+  await pop.locator("#dstyle-extend-right").check();
+  await expect(pop.getByTestId("dstyle-level-now")).toBeVisible();
 
   // Extended to now, the log line is above the linear line through the same points.
   const { a, b } = line!.body;

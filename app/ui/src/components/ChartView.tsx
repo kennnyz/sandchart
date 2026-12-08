@@ -1,5 +1,5 @@
 import { Bell, BellOff, ChevronsDown, ChevronsUp, EyeOff, Lock, LockOpen, Settings2, Trash2 } from "lucide-react";
-import { watchOf } from "../alertLevel";
+import { levelAt, watchOf } from "../alertLevel";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Backend, ConnectionState, Drawing, InstrumentId, MarkNote, TimeframeCode } from "../backend/types";
 import { Chart, type AlertMenuAt, type PriceMenuAt } from "../chart/chart";
@@ -21,7 +21,6 @@ import type { IndicatorStore } from "../state/indicators";
 import type { ModuleStore } from "../state/modules";
 import { MAX_REPLAY_FILE_MIB, type ReplayController, type ReplayStore, type ReplayView } from "../state/replay";
 import { Banner } from "./Banner";
-import { alertLevel } from "./AlertsPanel";
 import { DrawingStyle, type LineAlert } from "./DrawingStyle";
 import { IndicatorLegend } from "./IndicatorLegend";
 import { IndicatorSettings } from "./IndicatorSettings";
@@ -590,10 +589,13 @@ export function ChartView({
       ? {
           current: alerts.state.forDrawing(styled.id),
           edges: styled.body.kind === "channel",
-          // A channel's alert on either edge has no one level.
+          // Only a level the alert has now: none off the line, none for either edge of a channel.
           levelNow: (() => {
             const a = alerts.state.forDrawing(styled.id);
-            return a && !(styled.body.kind === "channel" && a.direction === "cross") ? alertLevel(a, drawings) : null;
+            const w = watchOf(styled.body);
+            if (!a || !w || ("edges" in w && a.direction === "cross")) return null;
+            const p = levelAt("one" in w ? w.one : a.direction === "above" ? w.edges.upper : w.edges.lower, Date.now());
+            return p === null ? null : formatPrice(p, styled.priceScale);
           })(),
           // The drawing may still be on its way to the engine; the alert waits for it.
           onSet: (direction) => void alerts.state.setForDrawing(styled, direction, drawings.state.settled()),
