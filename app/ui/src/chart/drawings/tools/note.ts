@@ -131,5 +131,9 @@ export const noteTool: ToolDef<Note, NoteGeom> = {
     get: (body) => body.text,
     set: (body, text) => ({ ...body, text }),
     at: (g) => ({ x: g.x, y: g.y }),
+    maxBytes: NOTE_MAX_BYTES,
+    limit: (text) => clampNoteText(text),
+    titleKey: "note.title",
+    placeholderKey: "note.placeholder",
   },
 };

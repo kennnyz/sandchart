@@ -597,6 +597,10 @@ export function ChartView({
   const restyle = useCallback((patch: DrawingPatch) => drawings.state.restyle(patch), [drawings]);
   const closeStyle = useCallback(() => drawings.state.closeStyle(), [drawings]);
   const deleteStyled = useCallback(() => drawings.state.deleteStyled(), [drawings]);
+  const editStyledText = useCallback(() => {
+    drawings.state.closeStyle();
+    drawings.state.command("edit");
+  }, [drawings]);
   const closeMenu = useCallback(() => drawings.state.menuAction(null), [drawings]);
   /** A line's alert from its menu: a crossing alert at once (the popover changes the direction), or its removal. */
   const lineAlertItems = (line: Drawing | null): MenuItem[] => {
@@ -894,6 +898,7 @@ export function ChartView({
             onChange={restyle}
             onDelete={deleteStyled}
             onClose={closeStyle}
+            onEditText={editStyledText}
           />
         )}
         {menuEdit && (

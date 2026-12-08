@@ -24,7 +24,7 @@ export interface SettingTypes {
   "updates.auto": boolean;
   "toolbar.linesTool": "trend" | "ray" | "extended" | "hline" | "hray" | "vline" | "channel";
   "toolbar.positionsTool": "long" | "short";
-  "toolbar.notesTool": "note" | "brush";
+  "toolbar.notesTool": "text" | "note" | "brush";
 }
 
 export type SettingKey = keyof SettingTypes;
@@ -47,7 +47,7 @@ export const SETTINGS: readonly SettingDef[] = [
   { key: "replay.resultsCollapsed", kind: "bool", default: false },
   { key: "toolbar.linesTool", kind: { enum: ["trend", "ray", "extended", "hline", "hray", "vline", "channel"] }, default: "trend" },
   { key: "toolbar.positionsTool", kind: { enum: ["long", "short"] }, default: "long" },
-  { key: "toolbar.notesTool", kind: { enum: ["note", "brush"] }, default: "note" },
+  { key: "toolbar.notesTool", kind: { enum: ["text", "note", "brush"] }, default: "text" },
   { key: "updates.auto", kind: "bool", default: true },
   { key: LEGACY_IMPORTED, kind: "bool", default: false },
 ];
@@ -63,7 +63,7 @@ export const DEFAULTS: SettingTypes = {
   "updates.auto": true,
   "toolbar.linesTool": "trend",
   "toolbar.positionsTool": "long",
-  "toolbar.notesTool": "note",
+  "toolbar.notesTool": "text",
 };
 
 /** The `localStorage` keys of 0.7 that are imported once and then removed. */

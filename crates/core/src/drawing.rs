@@ -11,6 +11,10 @@ use crate::position::PositionBody;
 
 pub const MAX_ID_BYTES: usize = 64;
 pub const MAX_NOTE_BYTES: usize = 2000;
+pub const MAX_TEXT_BYTES: usize = 500;
+/// Sizes of a text label: small, medium, large.
+pub const TEXT_SIZES: u8 = 3;
+pub const MAX_TEXT_LINES: usize = 8;
 pub const MIN_BRUSH_POINTS: usize = 2;
 pub const MAX_BRUSH_POINTS: usize = 500;
 pub const MAX_FIB_LEVELS: usize = 16;
@@ -93,6 +97,12 @@ pub enum DrawingBody {
     Note {
         t: i64,
         text: String,
+    },
+    /// A label at `a`: 1 to 500 bytes, at most 8 lines, `size` 0 to 2.
+    Text {
+        a: Anchor,
+        text: String,
+        size: u8,
     },
 }
 
@@ -212,6 +222,25 @@ pub fn validate(d: &Drawing) -> Result<(), String> {
                 .iter()
                 .try_for_each(|a| check_anchor("brush point", *a))
         }
+        DrawingBody::Text { a, text, size } => {
+            check_anchor("point a", *a)?;
+            if text.is_empty() || text.len() > MAX_TEXT_BYTES {
+                return Err(format!(
+                    "a text needs 1 to {MAX_TEXT_BYTES} bytes, not {}",
+                    text.len()
+                ));
+            }
+            if *size >= TEXT_SIZES {
+                return Err(format!("text size {size} is not in 0..={}", TEXT_SIZES - 1));
+            }
+            if text.chars().any(|ch| ch.is_control() && ch != '\n') {
+                return Err("a text may hold line breaks but no other control characters".into());
+            }
+            if text.lines().count() > MAX_TEXT_LINES {
+                return Err(format!("a text has at most {MAX_TEXT_LINES} lines"));
+            }
+            Ok(())
+        }
         DrawingBody::Note { t, text } => {
             check_int("note time", *t)?;
             if text.is_empty() || text.len() > MAX_NOTE_BYTES {
@@ -300,6 +329,11 @@ impl Drawing {
                 extend_left: *extend_left,
                 extend_right: *extend_right,
                 mid: *mid,
+            },
+            DrawingBody::Text { a, text, size } => DrawingBody::Text {
+                a: anchor(*a)?,
+                text: text.clone(),
+                size: *size,
             },
             DrawingBody::Vline { .. } | DrawingBody::Note { .. } => self.body.clone(),
         };
@@ -434,6 +468,11 @@ mod tests {
             position(Side::Long, 90, 100, 120, 1_001),
             brush(3),
             note("hi".into()),
+            DrawingBody::Text {
+                a: at(1, 2),
+                text: "hi".into(),
+                size: 2,
+            },
         ] {
             let text = serde_json::to_string(&body).unwrap();
             assert_eq!(serde_json::from_str::<DrawingBody>(&text).unwrap(), body);

@@ -529,6 +529,19 @@ export function mockValidateDrawing(d: DrawingInput): string | null {
         if (bad) return bad;
       }
       return null;
+    case "text": {
+      const bytes = new TextEncoder().encode(b.text).length;
+      // Rust's `str::lines` does not count a last empty line after a final line break.
+      const lines = b.text.split("\n").length - (b.text.endsWith("\n") ? 1 : 0);
+      return (
+        checkInt("point a time", b.a.t) ??
+        checkInt("point a price", b.a.p) ??
+        (bytes < 1 || bytes > 500 ? `a text needs 1 to 500 bytes, not ${bytes}` : null) ??
+        (!Number.isInteger(b.size) || b.size < 0 || b.size > 2 ? `text size ${b.size} is not in 0..=2` : null) ??
+        (/[^\P{Cc}\n]/u.test(b.text) ? "a text may hold line breaks but no other control characters" : null) ??
+        (lines > 8 ? "a text has at most 8 lines" : null)
+      );
+    }
     case "note": {
       const bytes = new TextEncoder().encode(b.text).length;
       return (

@@ -213,7 +213,9 @@ export type DrawingBody =
   /** 2..=500 points. */
   | { kind: "brush"; points: Anchor[] }
   /** 1..=2000 bytes of UTF-8 text. */
-  | { kind: "note"; t: number; text: string };
+  | { kind: "note"; t: number; text: string }
+  /** A label at `a`: 1..=500 bytes, at most 8 lines, no control characters but line breaks; `size` 0..=2. */
+  | { kind: "text"; a: Anchor; text: string; size: number };
 export type DrawingKind = DrawingBody["kind"];
 /** A drawing to save. `id` is made by the UI: 1 to 64 characters from A-Z, a-z, 0-9, _ and -. */
 export interface DrawingInput {

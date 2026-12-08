@@ -597,7 +597,7 @@ describe("DrawingController", () => {
     const changed = vi.fn();
     const c = new DrawingController(fakeBackend([]).backend, changed);
     c.attach(s.surface);
-    const edit: TextEdit = { id: "n", text: "", isNew: true, x: 1, y: 2 };
+    const edit: TextEdit = { id: "n", text: "", isNew: true, x: 1, y: 2, maxBytes: 2000, limit: (s) => s, titleKey: "note.title", placeholderKey: "note.placeholder" };
     s.openText(edit);
     expect(c.textEdit).toEqual(edit);
     expect(changed).toHaveBeenCalled();

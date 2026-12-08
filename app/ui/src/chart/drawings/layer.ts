@@ -64,6 +64,11 @@ export interface TextEdit {
   isNew: boolean;
   x: number;
   y: number;
+  /** The tool's limits and strings (see `ToolDef.text`). */
+  maxBytes: number;
+  limit(text: string): string;
+  titleKey: string;
+  placeholderKey: string;
 }
 
 /** How the text editor was closed: saved with this text, deleted, or cancelled (null). */
@@ -374,7 +379,7 @@ export class DrawingLayer {
     if (action === "settings") {
       if (ids.length === 1) {
         s.select(ids[0]!);
-        if (!this.openText(ids[0]!)) this.openStyle(ids[0]!, me.at);
+        if (!this.openStyle(ids[0]!, me.at)) this.openText(ids[0]!);
       }
       return;
     }
@@ -975,7 +980,8 @@ export class DrawingLayer {
     if (!c || !d || !tool?.text || (!isNew && d.locked)) return false;
     const at = tool.text.at(tool.layout(d.body, c, this.outcomes.get(d.id)));
     this.textEdit = { id, isNew };
-    this.host.text({ id, text: tool.text.get(d.body), isNew, x: at.x, y: at.y });
+    const { maxBytes, limit, titleKey, placeholderKey } = tool.text;
+    this.host.text({ id, text: tool.text.get(d.body), isNew, x: at.x, y: at.y, maxBytes, limit, titleKey, placeholderKey });
     this.host.invalidateOverlay();
     return true;
   }
@@ -988,13 +994,14 @@ export class DrawingLayer {
 
   /**
    * Opens the style popover of drawing `id` at `at`, or (null) at its last handle, else at
-   * the mouse, else in the middle of the plot; false when it is not shown or has text.
+   * the mouse, else in the middle of the plot; false when it is not shown or holds text
+   * without a style (`ToolDef.text.styled`).
    */
   private openStyle(id: string, at: Point | null): boolean {
     const c = this.coords;
     const d = this.state.byId(id);
     const tool = d && this.visibleTool(d);
-    if (!c || !d || !tool || tool.text) return false;
+    if (!c || !d || !tool || (tool.text && !tool.text.styled)) return false;
     const where = at ?? this.handles(tool, d).at(-1) ?? this.mouse ?? { x: c.plotW / 2, y: c.priceH / 2 };
     this.styleEdit = { id, at: { x: where.x, y: where.y } };
     this.host.style({ drawing: d, x: where.x, y: where.y });

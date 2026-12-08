@@ -8,6 +8,7 @@ import { fibTool } from "./tools/fib";
 import { hlineTool } from "./tools/hline";
 import { hrayTool } from "./tools/hray";
 import { noteTool } from "./tools/note";
+import { textTool } from "./tools/text";
 import { longTool, shortTool } from "./tools/position";
 import { rectTool } from "./tools/rect";
 import { extendedTool, rayTool } from "./tools/ray";
@@ -124,6 +125,15 @@ export interface ToolDef<B extends DrawingBody = DrawingBody, G = unknown> {
     set(body: B, text: string): B;
     /** Where the editor opens, in CSS px of the price plot. */
     at(g: G): Point;
+    /** The engine's limit in UTF-8 bytes. */
+    maxBytes: number;
+    /** The text cut to what the engine takes, as it is typed. */
+    limit(text: string): string;
+    /** i18n keys of the editor's title and placeholder. */
+    titleKey: string;
+    placeholderKey: string;
+    /** The menu's Settings opens the style popover, which can open the editor, instead of the editor. */
+    styled?: true;
   };
 }
 
@@ -145,6 +155,7 @@ export const TOOLS: readonly ToolDef[] = [
   erase(rectTool),
   erase(longTool),
   erase(shortTool),
+  erase(textTool),
   erase(noteTool),
   erase(brushTool),
 ];

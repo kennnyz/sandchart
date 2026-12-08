@@ -35,6 +35,7 @@ interface Stored {
     endT?: number;
     t?: number;
     text?: string;
+    size?: number;
   };
 }
 
@@ -1335,6 +1336,54 @@ test("parallel_channel_takes_three_clicks_and_its_options_in_the_style", async (
   await page.locator("#dstyle-mid").uncheck();
   await expect.poll(async () => (await stored(page))[0]!.body).toMatchObject({ extendRight: true, mid: false });
   await page.keyboard.press("Escape");
+  await page.reload();
+  await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
+  expect((await settled(page)).drawingsPainted).toBe(1);
+});
+
+test("text_label_is_typed_resized_and_edited_from_the_style", async ({ page }) => {
+  const plot = await openChart(page);
+  const cx = Math.round(plot.left + plot.width / 2);
+  const y = Math.round(plot.top + plot.height * 0.3);
+  // The notes slot starts on the text tool.
+  await expect(page.getByTestId("tool-group-notes")).toHaveAttribute("data-tool", "text");
+  await page.keyboard.press("Alt+KeyX");
+  await page.mouse.click(cx, y);
+  const editor = page.getByTestId("note-editor");
+  const area = editor.getByRole("textbox");
+  await expect(area).toBeFocused();
+  await expect(area).toHaveAttribute("placeholder", "Write a label");
+  await page.keyboard.type("Range high\nretest");
+  await expect(editor).toContainText("17 / 500");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  const [label] = await storedCount(page, 1);
+  expect(label!.body).toMatchObject({ kind: "text", text: "Range high\nretest", size: 1 });
+  await nextFrame(page);
+  // The label is a pill to the right of and below its point, its text in the drawing's colour.
+  let blue = false;
+  for (let dx = 4; dx < 60 && !blue; dx++) for (let dy = 4; dy < 20 && !blue; dy++) blue = isBlue(await basePixel(page, cx + dx, y + dy));
+  expect(blue).toBe(true);
+
+  // A double-click opens the editor with the text.
+  await page.mouse.dblclick(cx + 10, y + 10);
+  await expect(area).toHaveValue("Range high\nretest");
+  await page.keyboard.press("Escape");
+  await expect(editor).toBeHidden();
+
+  // The style: no width or dash, a size, and Edit… opens the editor.
+  await page.mouse.click(cx + 10, y + 10, { button: "right" });
+  await page.getByTestId("drawing-menu-settings").click();
+  const style = page.getByTestId("drawing-style");
+  await expect(style).toContainText("Text");
+  await expect(page.getByTestId("drawing-width-1")).toHaveCount(0);
+  await expect(page.locator("#dstyle-dash")).toHaveCount(0);
+  await page.getByTestId("dstyle-size-l").click();
+  await expect.poll(async () => (await stored(page))[0]!.body.size).toBe(2);
+  await page.getByTestId("dstyle-edit-text").click();
+  await expect(style).toBeHidden();
+  await expect(area).toHaveValue("Range high\nretest");
+  await page.keyboard.press("Escape");
+
   await page.reload();
   await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
   expect((await settled(page)).drawingsPainted).toBe(1);

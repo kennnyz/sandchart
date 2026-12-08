@@ -74,7 +74,9 @@ pub const SETTINGS: &[SettingDef] = &[
     // The last tool picked in each group of the drawing toolbar; not shown in the settings.
     SettingDef {
         key: "toolbar.linesTool",
-        kind: Kind::Enum(&["trend", "ray", "extended", "hline", "hray", "vline", "channel"]),
+        kind: Kind::Enum(&[
+            "trend", "ray", "extended", "hline", "hray", "vline", "channel",
+        ]),
         default: "\"trend\"",
     },
     SettingDef {
@@ -84,8 +86,8 @@ pub const SETTINGS: &[SettingDef] = &[
     },
     SettingDef {
         key: "toolbar.notesTool",
-        kind: Kind::Enum(&["note", "brush"]),
-        default: "\"note\"",
+        kind: Kind::Enum(&["text", "note", "brush"]),
+        default: "\"text\"",
     },
     SettingDef {
         key: "updates.auto",

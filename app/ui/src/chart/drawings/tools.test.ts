@@ -5,6 +5,7 @@ import { Coords } from "./geometry";
 import { FIB_LEVELS, fibPrice } from "./tools/fib";
 import { MAX_BRUSH_POINTS } from "./tools/brush";
 import type { ChannelGeom } from "./tools/channel";
+import { clampLabelText, TEXT_MAX_BYTES } from "./tools/text";
 import { mover as screenMover } from "./layer";
 import { TOOL_GROUPS, TOOLS, drawingLabelKey, toolById, toolFor, toolsOf, type Mover } from "./registry";
 
@@ -22,13 +23,13 @@ const mover = (dx: number, dy: number): Mover => ({
 
 describe("registry", () => {
   it("lists the tools with distinct shortcuts and i18n keys", () => {
-    expect(TOOLS.map((t) => t.id)).toEqual(["trend", "ray", "extended", "hline", "hray", "vline", "channel", "fib", "rect", "long", "short", "note", "brush"]);
+    expect(TOOLS.map((t) => t.id)).toEqual(["trend", "ray", "extended", "hline", "hray", "vline", "channel", "fib", "rect", "long", "short", "text", "note", "brush"]);
     expect(new Set(TOOLS.map((t) => t.id)).size).toBe(TOOLS.length);
     expect(new Set(TOOLS.map((t) => t.labelKey)).size).toBe(TOOLS.length);
     expect(new Set(TOOLS.map((t) => t.code)).size).toBe(TOOLS.length);
     expect(toolFor("trend")?.code).toBe("KeyT");
     expect(toolFor("hline")?.code).toBe("KeyH");
-    expect(TOOLS.map((t) => t.code)).toEqual(["KeyT", "KeyY", "KeyE", "KeyH", "KeyJ", "KeyI", "KeyK", "KeyF", "KeyB", "KeyL", "KeyS", "KeyN", "KeyP"]);
+    expect(TOOLS.map((t) => t.code)).toEqual(["KeyT", "KeyY", "KeyE", "KeyH", "KeyJ", "KeyI", "KeyK", "KeyF", "KeyB", "KeyL", "KeyS", "KeyX", "KeyN", "KeyP"]);
     // Only the brush stays picked after a placement.
     expect(TOOLS.filter((t) => t.sticky).map((t) => t.kind)).toEqual(["brush"]);
   });
@@ -164,6 +165,47 @@ describe("channel", () => {
     const g = tool.layout(moved, c) as ChannelGeom;
     expect([g.par.ay, g.par.by]).toEqual([300, 0]);
     expect(tool.moveBy(body, mover(10, -10))).toEqual({ ...body, a: at(110, 390), b: at(310, 190), c: at(210, 190) });
+  });
+});
+
+describe("text", () => {
+  const text = toolById("text")!;
+  type T = Extract<DrawingBody, { kind: "text" }>;
+
+  it("places a label at the click, medium, waiting for its text, with no width or dash", () => {
+    const b = text.create([at(500, 400)], c) as T;
+    expect(b).toEqual({ kind: "text", a: at(500, 400), text: "", size: 1 });
+    expect(text.style).toEqual({ width: false, dash: false });
+    expect(text.text?.maxBytes).toBe(TEXT_MAX_BYTES);
+    expect(text.text?.titleKey).toBe("text.title");
+  });
+
+  it("is a box from its anchor down and right, hit inside it", () => {
+    const body: T = { kind: "text", a: at(500, 400), text: "ab\ncd", size: 1 };
+    const g = text.layout(body, c) as { x: number; y: number; w: number; h: number; lines: string[] };
+    expect(g.lines).toEqual(["ab", "cd"]);
+    expect([g.x, g.y]).toEqual([500, 400]);
+    expect(text.hitTest(g, 505, 405, 0)).toBe(true);
+    expect(text.hitTest(g, 495, 405, 0)).toBe(false);
+    expect(text.hitTest(g, 505, 395, 0)).toBe(false);
+    // Taller for a larger size.
+    const big = text.layout({ ...body, size: 2 }, c) as { h: number };
+    expect(big.h).toBeGreaterThan(g.h);
+    expect(text.handles(g)).toEqual([{ x: 500, y: 400 }]);
+    expect(text.text?.at(g)).toEqual({ x: 500, y: 400 + g.h });
+  });
+
+  it("moves its anchor and keeps its text and size", () => {
+    const body: T = { kind: "text", a: at(500, 400), text: "hi", size: 2 };
+    expect(text.moveBy(body, mover(100, -50))).toEqual({ ...body, a: at(600, 350) });
+    expect(text.moveHandle(body, 0, at(200, 300), false)).toEqual({ ...body, a: at(200, 300) });
+  });
+
+  it("cuts typed text to what the engine takes", () => {
+    expect(clampLabelText("a\r\nb\rc")).toBe("a\nb\nc");
+    expect(clampLabelText("a\tb\u0007")).toBe("a b ");
+    expect(clampLabelText("1\n2\n3\n4\n5\n6\n7\n8\n9")).toBe("1\n2\n3\n4\n5\n6\n7\n8");
+    expect(new TextEncoder().encode(clampLabelText("ж".repeat(300))).length).toBe(500);
   });
 });
 

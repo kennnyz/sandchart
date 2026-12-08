@@ -24,6 +24,8 @@ export interface DrawingStyleProps {
   onChange(patch: DrawingPatch): void;
   onDelete(): void;
   onClose(): void;
+  /** Opens the text editor of a drawing that holds text. */
+  onEditText(): void;
 }
 
 const WIDTH = 248;
@@ -46,7 +48,33 @@ function Toggle({ id, label, checked, disabled, onChange }: { id: string; label:
 }
 
 /** The options of the drawing's own kind: extend flags, Fibonacci levels. */
-function BodyOptions({ body, onBody }: { body: DrawingBody; onBody(b: DrawingBody): void }) {
+function BodyOptions({ body, onBody, onEditText }: { body: DrawingBody; onBody(b: DrawingBody): void; onEditText(): void }) {
+  if (body.kind === "text") {
+    return (
+      <>
+        <div className="ind-field">
+          <span id="dstyle-size">{t("drawingStyle.size")}</span>
+          <div className="dstyle-widths" role="radiogroup" aria-labelledby="dstyle-size" data-testid="drawing-style-size">
+            {(["s", "m", "l"] as const).map((k, size) => (
+              <button
+                key={k}
+                className="dstyle-width"
+                role="radio"
+                data-testid={`dstyle-size-${k}`}
+                aria-checked={body.size === size}
+                onClick={() => onBody({ ...body, size })}
+              >
+                {t(`drawingStyle.size.${k}`)}
+              </button>
+            ))}
+          </div>
+        </div>
+        <button className="text-button" data-testid="dstyle-edit-text" onClick={onEditText}>
+          {t("drawingStyle.editText")}
+        </button>
+      </>
+    );
+  }
   if (body.kind === "trend") {
     return (
       <>
@@ -146,7 +174,7 @@ function AlertSection({ alert }: { alert: LineAlert }) {
  * options of its kind, its alert (lines only), lock and delete. Every style change applies at once and is one undo step.
  * Esc closes, Tab stays inside.
  */
-export function DrawingStyle({ edit, alert, palette, hostWidth, hostHeight, onChange, onDelete, onClose }: DrawingStyleProps) {
+export function DrawingStyle({ edit, alert, palette, hostWidth, hostHeight, onChange, onDelete, onClose, onEditText }: DrawingStyleProps) {
   const ref = useRef<HTMLDivElement>(null);
   const d = edit.drawing;
   const key = drawingLabelKey(d.body);
@@ -256,7 +284,7 @@ export function DrawingStyle({ edit, alert, palette, hostWidth, hostHeight, onCh
       {controls?.dash !== false && (
         <Toggle id="dstyle-dash" label={t("drawingStyle.dash")} checked={d.style.dash} onChange={(on) => style({ dash: on })} />
       )}
-      <BodyOptions body={d.body} onBody={(body) => onChange({ body })} />
+      <BodyOptions body={d.body} onBody={(body) => onChange({ body })} onEditText={onEditText} />
       {alert && <AlertSection alert={alert} />}
       <Toggle id="dstyle-lock" label={t("drawingStyle.lock")} checked={d.locked} onChange={(on) => onChange({ locked: on })} />
       <div className="note-editor-footer dstyle-footer">

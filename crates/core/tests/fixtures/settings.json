@@ -9,7 +9,7 @@
     {"key": "replay.resultsCollapsed", "kind": "bool", "default": false},
     {"key": "toolbar.linesTool", "kind": {"enum": ["trend", "ray", "extended", "hline", "hray", "vline", "channel"]}, "default": "trend"},
     {"key": "toolbar.positionsTool", "kind": {"enum": ["long", "short"]}, "default": "long"},
-    {"key": "toolbar.notesTool", "kind": {"enum": ["note", "brush"]}, "default": "note"},
+    {"key": "toolbar.notesTool", "kind": {"enum": ["text", "note", "brush"]}, "default": "text"},
     {"key": "updates.auto", "kind": "bool", "default": true},
     {"key": "meta.legacyImported", "kind": "bool", "default": false}
   ],
