@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fixture from "../../../crates/core/tests/fixtures/settings.json";
-import { DEFAULTS, LEGACY_IMPORTED, LEGACY_KEYS, SETTINGS, type SettingKind, fitsKind, withFitting } from "./settings";
+import { DEFAULTS, LEGACY_IMPORTED, LEGACY_KEYS, SETTINGS, type SettingKind, fitsKind, parseLastInstrument, withFitting } from "./settings";
 
 describe("the UI's settings table", () => {
   it("is the table of the fixture the Rust test reads", () => {
@@ -25,5 +25,13 @@ describe("the UI's settings table", () => {
       ...DEFAULTS,
       "appearance.theme": "light",
     });
+  });
+});
+
+describe("the last pair", () => {
+  it("reads source/symbol and nothing else", () => {
+    expect(parseLastInstrument("binance/BTCUSDT")).toEqual({ source: "binance", symbol: "BTCUSDT" });
+    expect(parseLastInstrument("csv/EUR/USD")).toEqual({ source: "csv", symbol: "EUR/USD" });
+    for (const bad of ["", "BTCUSDT", "/BTCUSDT", "binance/"]) expect(parseLastInstrument(bad), bad).toBeNull();
   });
 });

@@ -20,6 +20,7 @@ import { alertStore } from "./state/alerts";
 import { moduleStore } from "./state/modules";
 import { settings } from "./state/appSettings";
 import { useSetting } from "./state/settings";
+import { parseLastInstrument } from "./settings";
 import { drawingStore } from "./state/drawings";
 import { indicatorStore } from "./state/indicators";
 import { replayStore } from "./state/replay";
@@ -35,8 +36,10 @@ export function App() {
   const lang = useLanguage(); // re-render everything when the language changes
   const themeName = useSetting(settings, "appearance.theme");
   const [current, setCurrent] = useState<InstrumentId | null>(null);
-  const [tf, setTf] = useState<TimeframeCode>("1h");
-  const [logScale, setLogScale] = useState(false);
+  // The last chart opens again, unless the user turned that off.
+  const [tf, setTf] = useState<TimeframeCode>(() => (settings.get("chart.restoreLast") ? settings.get("chart.lastTimeframe") : "1h"));
+  const logScale = useSetting(settings, "chart.logScale");
+  const chartType = useSetting(settings, "chart.type");
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const [watchlist, setWatchlistState] = useState<InstrumentId[]>([]);
   const [savedVersion, setSavedVersion] = useState(0);
@@ -77,6 +80,14 @@ export function App() {
     return v ? JSON.stringify(v.instrument.id) : null;
   });
   const replaying = useMemo(() => (replayingKey ? (JSON.parse(replayingKey) as InstrumentId) : null), [replayingKey]);
+
+  // The chart the user picked is the one to open on the next start; a replay or a watched agent
+  // shows a chart of its own, which is not stored.
+  useEffect(() => {
+    if (!current || replayPhase !== "off") return;
+    void settings.set("chart.lastInstrument", `${current.source}/${current.symbol}`);
+    void settings.set("chart.lastTimeframe", tf);
+  }, [current, tf, replayPhase]);
 
   // Follow events of a watched agent session go to the replay.
   useEffect(() => backend.onAgentSession((e) => replay.state.agentEvent(e)), [replay]);
@@ -138,9 +149,9 @@ export function App() {
     };
   }, []);
 
-  // Startup: the watchlist, and its first pair on the chart. With an empty watchlist the
-  // default pair opens; on a first run the instrument list is still empty, so the pick is
-  // retried when the background sync reports it is done.
+  // Startup: the watchlist, and the last pair on the chart when it is still known, else the
+  // watchlist's first pair. With an empty watchlist the default pair opens; on a first run the
+  // instrument list is still empty, so the pick is retried when the background sync reports it is done.
   useEffect(() => {
     let alive = true;
     let stop: (() => void) | null = null;
@@ -154,6 +165,12 @@ export function App() {
       const ids = await backend.getWatchlist();
       if (!alive) return;
       setWatchlistState(ids);
+      const last = settings.get("chart.restoreLast") ? parseLastInstrument(settings.get("chart.lastInstrument")) : null;
+      if (last && (await backend.searchInstruments(last.symbol)).some((i) => sameId(i.id, last))) {
+        if (alive) setCurrent((c) => c ?? last);
+        return;
+      }
+      if (!alive) return;
       if (ids[0]) {
         setCurrent((c) => c ?? ids[0]!);
         return;
@@ -239,7 +256,7 @@ export function App() {
         tf={tf}
         onTf={setTf}
         logScale={logScale}
-        onLogScale={setLogScale}
+        onLogScale={(on) => void settings.set("chart.logScale", on)}
         connection={connection}
         moduleOff={moduleOff}
         theme={themeName}
@@ -278,6 +295,7 @@ export function App() {
               tf={tf}
               theme={theme}
               priceMode={logScale ? "log" : "linear"}
+              chartType={chartType}
               connection={connection}
               indicators={indicators}
               drawings={drawings}

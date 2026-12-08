@@ -8,6 +8,7 @@ import { priceMenuEntries } from "../chart/plus";
 import { HorizontalLevelIcon } from "../icons";
 import type { PriceScaleMode } from "../chart/scale";
 import type { ChartTheme } from "../chart/theme";
+import type { ChartTypeId } from "../chart/types/registry";
 import { t, useLanguage } from "../i18n";
 import { clip, type MarksHover } from "../chart/marks";
 import { agentStatusText, altShortcutLabel, bannerText, deleteKeyLabel, enterKeyLabel, moduleTitle, sourceName } from "../labels";
@@ -37,6 +38,7 @@ export interface ChartViewProps {
   tf: TimeframeCode;
   theme: ChartTheme;
   priceMode: PriceScaleMode;
+  chartType: ChartTypeId;
   connection: ConnectionState;
   indicators: IndicatorStore;
   drawings: DrawingStore;
@@ -248,6 +250,7 @@ export function ChartView({
   tf,
   theme,
   priceMode,
+  chartType,
   connection,
   indicators,
   drawings,
@@ -310,6 +313,7 @@ export function ChartView({
   const chart = parts?.chart ?? null;
   useEffect(() => chart?.setTheme(theme), [chart, theme]);
   useEffect(() => chart?.setPriceMode(priceMode), [chart, priceMode]);
+  useEffect(() => chart?.setChartType(chartType), [chart, chartType]);
   useEffect(() => {
     chart?.setHistoryLabel((first) => [t("history.start"), t("history.first", { date: formatDate(first) })]);
   }, [chart, lang]);
