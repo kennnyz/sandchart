@@ -567,7 +567,8 @@ export class DrawingLayer {
   // ---- Painting ----
 
   /** Stored drawings, on the base layer after the indicators; `c` maps this frame. */
-  paintBase(ctx: CanvasRenderingContext2D, c: Coords, dpr: number, theme: ChartTheme, tag: TagFn, timeTag?: TimeTagFn): void {
+  /** `bells`: the bell tags of lines with an alert (an image of the chart leaves them out by default). */
+  paintBase(ctx: CanvasRenderingContext2D, c: Coords, dpr: number, theme: ChartTheme, tag: TagFn, timeTag?: TimeTagFn, bells = true): void {
     this.coords = c;
     let painted = 0;
     if (c.count > 0 && c.plotW > 0 && c.priceH > 0) {
@@ -592,7 +593,7 @@ export class DrawingLayer {
         for (const p of tool.axisPrices?.(d.body) ?? NONE) tag(p, color(theme, d.style));
         for (const t of tool.axisTimes?.(d.body) ?? NONE) timeTag?.(c.x(t), t, color(theme, d.style));
       }
-      this.paintBells(ctx, c, dpr, theme, isDragged);
+      if (bells) this.paintBells(ctx, c, dpr, theme, isDragged);
     }
     const debug = chartDebug();
     if (debug) debug.drawingsPainted = painted;

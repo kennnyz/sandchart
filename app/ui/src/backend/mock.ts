@@ -131,6 +131,8 @@ export interface MockOptions {
   indicators?: string[];
   /** Every indicator compute answers `{ err: "mock: out of fuel" }`. */
   indicatorError?: boolean;
+  /** Pair search fails (TEST-ONLY): the startup must still open a chart. */
+  searchError?: boolean;
   /** Every `setChartIndicators` rejects with "mock: cannot save". */
   indicatorSaveError?: boolean;
   /** Every `saveDrawing` and `deleteDrawing` rejects with "mock: cannot save the drawing". */
@@ -646,6 +648,8 @@ export interface MockBackend extends Backend {
   emitLive(e: LiveEvent): void;
   /** The text of the last `replaySave`, or null. */
   replayFile(): string | null;
+  /** The last saved or copied snapshot: where it went, its name, size in bytes and pixel size from the PNG header; or null. */
+  lastSnapshot(): { to: "file" | "clipboard"; name: string; bytes: number; width: number; height: number } | null;
   /** Drives mock agent sessions, as the MCP server writes them (TEST-ONLY). */
   agent: MockAgentControl;
 }
@@ -799,6 +803,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
   const modules = createMockModules({ candles: opts.candles, ...opts.modules });
   let session: MockSession | null = null;
   let savedReplay: string | null = null;
+  let savedSnapshot: { to: "file" | "clipboard"; name: string; png: Uint8Array } | null = null;
   // ---- Agent sessions: TEST-ONLY copy of the engine's follow loop (agent.rs, ADR 0009). ----
   const agents = new Map<string, MockAgent>();
   let lastAgent: MockAgent | null = null;
@@ -1465,6 +1470,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
   return {
     async searchInstruments(q) {
       await delay();
+      if (opts.searchError) throw new Error("mock: search failed");
       // The pairs of a module that is off are not offered.
       if (!ready || modules.off(SYMBOLS[0]!.id.source)) return [];
       const needle = q.trim().toUpperCase();
@@ -1522,6 +1528,25 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     },
 
     replayFile: () => savedReplay,
+
+    lastSnapshot() {
+      if (!savedSnapshot) return null;
+      const { to, name, png } = savedSnapshot;
+      const v = new DataView(png.buffer, png.byteOffset, png.byteLength);
+      // The IHDR chunk follows the 8-byte signature and its 8-byte header: width, then height.
+      return { to, name, bytes: png.byteLength, width: v.getUint32(16), height: v.getUint32(20) };
+    },
+
+    async snapshotSave(png, name) {
+      await delay();
+      savedSnapshot = { to: "file", name, png };
+      return `/Users/mock/Downloads/${name}`;
+    },
+
+    async snapshotCopy(png) {
+      await delay();
+      savedSnapshot = { to: "clipboard", name: "", png };
+    },
 
     agent: agentControl,
 

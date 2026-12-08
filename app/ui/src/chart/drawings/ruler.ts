@@ -77,7 +77,7 @@ export function paintRuler(ctx: CanvasRenderingContext2D, c: Coords, a: Anchor, 
   ctx.fillRect(x, y, w, h);
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
-  ctx.fillStyle = m.dir > 0 ? theme.up : m.dir < 0 ? theme.down : theme.fg;
+  ctx.fillStyle = m.dir > 0 ? theme.rise : m.dir < 0 ? theme.fall : theme.fg;
   ctx.fillText(line1, x + PAD, y + PAD / 2 + LINE_H / 2);
   ctx.fillStyle = theme.fg;
   ctx.fillText(line2, x + PAD, y + PAD / 2 + LINE_H * 1.5);

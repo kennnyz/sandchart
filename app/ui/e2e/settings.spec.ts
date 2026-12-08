@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { shot } from "./shot";
 
 // The settings window against the browser mock (src/backend/index.ts), which keeps the
 // settings in localStorage under `sandchart.mock.settings`.
@@ -185,3 +186,36 @@ test("a_refused_write_goes_back_and_says_why", async ({ page }) => {
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await expect(page.getByTestId("settings-theme").getByRole("radio", { name: "Dark" })).toHaveAttribute("aria-checked", "true");
 });
+
+const SECTIONS = ["appearance", "chart", "modules", "data", "shortcuts", "about"];
+const panelFits = (page: Page) =>
+  page.evaluate(() => {
+    const p = document.querySelector<HTMLElement>(".settings-panel")!;
+    return p.scrollHeight <= p.clientHeight;
+  });
+
+for (const lang of ["en", "ru"] as const) {
+  test(`every_section_fits_on_a_usual_screen_and_a_short_one_scrolls_with_a_cue_in_${lang}`, async ({ page }, info) => {
+    await page.addInitScript((l) => {
+      if (localStorage.getItem("sandchart.mock.settings") === null) localStorage.setItem("sandchart.mock.settings", JSON.stringify({ "appearance.language": l }));
+    }, lang);
+    await openApp(page);
+    await page.getByTestId("settings-button").click();
+    for (const s of SECTIONS) {
+      await tab(page, s).click();
+      expect(await panelFits(page), s).toBe(true);
+    }
+    await tab(page, "chart").click();
+    await shot(page, info, `settings-chart-900-${lang}`);
+
+    // A short window: the section scrolls, with a shade at the edge that has more.
+    await page.setViewportSize({ width: 1280, height: 560 });
+    await expect.poll(() => panelFits(page)).toBe(false);
+    const bg = await page.locator(".settings-panel").evaluate((p) => getComputedStyle(p).backgroundImage);
+    expect(bg.match(/linear-gradient/g)).toHaveLength(4);
+    await shot(page, info, `settings-chart-560-${lang}`);
+    const last = page.locator(".settings-panel .settings-row").last();
+    await last.scrollIntoViewIfNeeded();
+    await expect(last).toBeInViewport({ ratio: 1 });
+  });
+}

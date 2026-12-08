@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { Backend, Instrument } from "../backend/types";
 import { t } from "../i18n";
 import { moduleTitle, sourceName } from "../labels";
+import { typeLatin } from "../chart/drawings/keys";
 
 export type SearchMode = "open" | "add";
 
@@ -16,6 +17,8 @@ export interface SymbolSearchProps {
   onOpen: (i: Instrument) => void;
   onAdd: (i: Instrument) => void;
   onClose: () => void;
+  /** Text already in the field: the letter typed at the chart that opened the search. */
+  initialQuery?: string;
 }
 
 /** The symbol with the part matching `query` emphasised. */
@@ -36,9 +39,9 @@ function Highlight({ text, query }: { text: string; query: string }) {
  * Search dialog. From ⌘K or the symbol button ↵ opens the pair and ⇧↵ adds it to the
  * watchlist; from the watchlist's add button the two are swapped.
  */
-export function SymbolSearch({ backend, mode, offModule, onModuleSettings, onOpen, onAdd, onClose }: SymbolSearchProps) {
+export function SymbolSearch({ backend, mode, offModule, onModuleSettings, onOpen, onAdd, onClose, initialQuery = "" }: SymbolSearchProps) {
   const kindFor = (shift: boolean): SearchMode => (shift ? (mode === "add" ? "open" : "add") : mode);
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialQuery);
   const [results, setResults] = useState<{ query: string; items: Instrument[] } | null>(null);
   const [selected, setSelected] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -46,7 +49,13 @@ export function SymbolSearch({ backend, mode, offModule, onModuleSettings, onOpe
   // Enter pressed before the results for the typed text arrived: act when they do.
   const pending = useRef<SearchMode | null>(null);
 
-  useEffect(() => inputRef.current?.focus(), []);
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.focus();
+    // The caret after the typed letter: WebKit would select it, and the next key replace it.
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -85,6 +94,7 @@ export function SymbolSearch({ backend, mode, offModule, onModuleSettings, onOpe
   }, [selected]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (typeLatin(e.nativeEvent, e.currentTarget)) return;
     const n = current?.length ?? 0;
     if (e.key === "Escape") {
       e.preventDefault();

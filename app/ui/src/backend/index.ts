@@ -1,4 +1,5 @@
 import { enableChartDebug } from "../chart/debug";
+import { fixClock } from "../clock";
 import { createMockBackend } from "./mock";
 import { resetSubscriptions, tauriBackend } from "./tauri";
 import type { SettingValue } from "../settings";
@@ -40,7 +41,7 @@ if (inTauri) void resetSubscriptions();
 /**
  * The mock used in a plain browser (`pnpm dev`, e2e). Query parameters tune it for
  * tests: `mockHistoryStart` (ms), `mockLatency` (ms), `mockPrice` (ticks),
- * `mockPriceScale`, `mockSlow` + `mockSlowLatency` (one slow symbol), `mockWarning`
+ * `mockPriceScale`, `now` (ms: the clock of the countdown to a candle's close stands there), `mockSlow` + `mockSlowLatency` (one slow symbol), `mockWarning`
  * (every page carries a provider warning; the value is its code, `network` when not
  * one, with `mockRetryAfter` seconds), `mockConnection` (initial state), `mockSyncDelay`
  * (ms until the instrument list exists, as on a first run) and `mockWatchlist`
@@ -66,6 +67,8 @@ if (inTauri) void resetSubscriptions();
 function browserMock(): Backend {
   const q = new URLSearchParams(window.location.search);
   const num = (k: string) => (q.has(k) ? Number(q.get(k)) : undefined);
+  const fixedNow = num("now");
+  if (fixedNow !== undefined) fixClock(fixedNow);
   const slow = q.get("mockSlow");
   const connection = q.get("mockConnection");
   const list = q.get("mockWatchlist");
@@ -103,6 +106,7 @@ function browserMock(): Backend {
     instrumentsAfterMs: num("mockSyncDelay"),
     indicators: (q.get("mockIndicators") ?? "").split(",").filter(Boolean),
     indicatorError: q.get("mockIndicatorError") === "1",
+    searchError: q.get("mockSearchError") === "1",
     indicatorSaveError: q.get("mockIndicatorSaveError") === "1",
     drawingSaveError: q.get("mockDrawingSaveError") === "1",
     indicatorLoadFailures: num("mockIndicatorLoadFailures"),
@@ -126,6 +130,7 @@ function browserMock(): Backend {
     checkUpdate: 0,
     drawingWrites: 0,
     replayFile: () => mock.replayFile(),
+    lastSnapshot: () => mock.lastSnapshot(),
     emitLive: (e: LiveEvent) => mock.emitLive(e),
     agent: mock.agent,
     /** `agentSessions` calls answered so far. */

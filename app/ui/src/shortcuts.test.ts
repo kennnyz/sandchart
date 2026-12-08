@@ -15,7 +15,7 @@ const key = (code: string, extra: Partial<Parameters<typeof helpKey>[0]> = {}) =
 describe("the shortcut list", () => {
   it("lists every tool, the replay, alert and undo keys, each translated", () => {
     const sections = shortcutSections();
-    expect(sections.map((s) => s.id)).toEqual(["general", "tools", "drawings", "replay", "alerts"]);
+    expect(sections.map((s) => s.id)).toEqual(["general", "chart", "tools", "drawings", "replay", "alerts"]);
     const tools = sections.find((s) => s.id === "tools")!;
     expect(tools.rows.length).toBe(TOOLS.length + 2);
     const all = sections.flatMap((s) => s.rows);

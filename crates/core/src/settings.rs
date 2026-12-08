@@ -38,6 +38,11 @@ pub struct SettingDef {
 /// Set once the old `localStorage` preferences were imported. Not shown in the settings.
 pub const LEGACY_IMPORTED: &str = "meta.legacyImported";
 
+/// The timeframe codes, as `Timeframe::code` gives them (a test keeps them equal).
+pub const TIMEFRAMES: &[&str] = &[
+    "1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d", "3d", "1w", "1M",
+];
+
 /// Every setting of the app. Whether a module is on is not in this list: it is the key
 /// [`module_enabled_key`], a bool whose default comes from the module's switch.
 pub const SETTINGS: &[SettingDef] = &[
@@ -52,12 +57,72 @@ pub const SETTINGS: &[SettingDef] = &[
         default: "\"auto\"",
     },
     SettingDef {
+        key: "appearance.candles",
+        kind: Kind::Enum(&["mono", "classic", "safe"]),
+        default: "\"mono\"",
+    },
+    SettingDef {
         key: "layout.watchlistVisible",
         kind: Kind::Bool,
         default: "true",
     },
     SettingDef {
         key: "chart.magnet",
+        kind: Kind::Bool,
+        default: "false",
+    },
+    SettingDef {
+        key: "chart.type",
+        kind: Kind::Enum(&["candles", "bars", "line", "area", "heikin"]),
+        default: "\"candles\"",
+    },
+    SettingDef {
+        key: "chart.heikinNoticeSeen",
+        kind: Kind::Bool,
+        default: "false",
+    },
+    SettingDef {
+        key: "chart.volumeMode",
+        kind: Kind::Enum(&["overlay", "pane", "hidden"]),
+        default: "\"overlay\"",
+    },
+    SettingDef {
+        key: "chart.logScale",
+        kind: Kind::Bool,
+        default: "false",
+    },
+    SettingDef {
+        key: "chart.countdown",
+        kind: Kind::Bool,
+        default: "true",
+    },
+    SettingDef {
+        key: "chart.restoreLast",
+        kind: Kind::Bool,
+        default: "true",
+    },
+    SettingDef {
+        key: "chart.lastInstrument",
+        kind: Kind::Text { max_len: 80 },
+        default: "\"\"",
+    },
+    SettingDef {
+        key: "chart.lastTimeframe",
+        kind: Kind::Enum(TIMEFRAMES),
+        default: "\"1h\"",
+    },
+    SettingDef {
+        key: "chart.typeToSearch",
+        kind: Kind::Bool,
+        default: "true",
+    },
+    SettingDef {
+        key: "chart.snapshotMark",
+        kind: Kind::Bool,
+        default: "true",
+    },
+    SettingDef {
+        key: "chart.snapshotAlerts",
         kind: Kind::Bool,
         default: "false",
     },

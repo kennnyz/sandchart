@@ -23,6 +23,10 @@ export interface ChartDebug {
   historyLabel: string | null;
   /** Own indicator panes of the last frame. */
   panes: number;
+  /** The volume pane of the last frame in CSS px of the plot, null when the volume has none. */
+  volumePane: { top: number; height: number } | null;
+  /** Largest volume on screen in the volume pane of the last frame (its scale), 0 without one. */
+  volumeMax: number;
   /** Drawings painted on the last base frame (after culling). */
   drawingsPainted: number;
   /** Selected and hovered drawing ids at the last overlay frame. */
@@ -96,6 +100,13 @@ export interface ChartDebug {
   priceHeight: number;
   /** Note rows the results panel has rendered since the debug hook was enabled. */
   noteRowRenders: number;
+  /** The chart type of the last base frame. */
+  chartType: string;
+  /** The countdown text of the last overlay frame, null when none is shown. */
+  countdown: string | null;
+  /** Every text the last image of the chart drew, one per line, and its size in pixels. */
+  snapshotText: string;
+  snapshotSize: [number, number];
   /** Note markers at the last base frame, in CSS px of the chart. */
   noteMarkers: { x: number; y: number; focused: boolean }[];
 }
@@ -116,12 +127,18 @@ export function enableChartDebug(): void {
     plotWidth: 0,
     historyLabel: null,
     panes: 0,
+    volumePane: null,
+    volumeMax: 0,
     marks: { drawings: [], notes: 0, levels: [], labels: [] },
     noteRowRenders: 0,
     agentAxisPrices: [],
     marksLegend: null,
     priceHeight: 0,
     noteMarkers: [],
+    chartType: "candles",
+    countdown: null,
+    snapshotText: "",
+    snapshotSize: [0, 0],
     drawingsPainted: 0,
     selectedDrawing: null,
     hoveredDrawing: null,

@@ -1,16 +1,19 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { backend, firstUpdateCheckMs } from "./backend";
 import type { ConnectionState, Instrument, InstrumentId, TimeframeCode } from "./backend/types";
+import { withCandles } from "./chart/candleColors";
 import { dark, light } from "./chart/theme";
 import { ChartView, Loading } from "./components/ChartView";
 import { DrawingToolbar } from "./components/DrawingToolbar";
 import { IndicatorsDialog } from "./components/IndicatorsDialog";
 import { Settings, type SettingsSection } from "./components/Settings";
-import { helpKey, settingsKey } from "./shortcuts";
+import { chartTypeKey, copyImageKey, helpKey, settingsKey, volumeKey } from "./shortcuts";
 import { markPointerFocus } from "./focus";
 import { StatusBar } from "./components/StatusBar";
 import { tfLabel } from "./components/TimeframePicker";
 import { SymbolSearch, type SearchMode } from "./components/SymbolSearch";
+import { IntervalInput } from "./components/IntervalInput";
+import { typeKey } from "./chart/drawings/keys";
 import { TopBar } from "./components/TopBar";
 import { Watchlist } from "./components/Watchlist";
 import { AlertsPanel, AlertToast } from "./components/AlertsPanel";
@@ -21,6 +24,7 @@ import { moduleStore } from "./state/modules";
 import { playAlertSound } from "./sound";
 import { settings } from "./state/appSettings";
 import { useSetting } from "./state/settings";
+import { parseLastInstrument } from "./settings";
 import { drawingStore } from "./state/drawings";
 import { indicatorStore } from "./state/indicators";
 import { replayStore } from "./state/replay";
@@ -32,17 +36,61 @@ const DEFAULT_SYMBOL = "BTCUSDT";
 
 const sameId = (a: InstrumentId, b: InstrumentId) => a.source === b.source && a.symbol === b.symbol;
 
+/** How long a status bar message stays. */
+const NOTICE_MS = 2000;
+/** How long the camera button shows its check. */
+const COPIED_MS = 1500;
+
 export function App() {
   const lang = useLanguage(); // re-render everything when the language changes
   const themeName = useSetting(settings, "appearance.theme");
+  const candles = useSetting(settings, "appearance.candles");
   const [current, setCurrent] = useState<InstrumentId | null>(null);
-  const [tf, setTf] = useState<TimeframeCode>("1h");
-  const [logScale, setLogScale] = useState(false);
+  // The last chart opens again, unless the user turned that off.
+  const [tf, setTf] = useState<TimeframeCode>(() => (settings.get("chart.restoreLast") ? settings.get("chart.lastTimeframe") : "1h"));
+  const logScale = useSetting(settings, "chart.logScale");
+  const chartType = useSetting(settings, "chart.type");
+  const heikinNoticeSeen = useSetting(settings, "chart.heikinNoticeSeen");
+  const volumeMode = useSetting(settings, "chart.volumeMode");
+  const countdown = useSetting(settings, "chart.countdown");
+  // Where the volume was last shown, for Alt+V to bring it back there (over the price after a start with it hidden).
+  const shownVolume = useRef<"overlay" | "pane">(volumeMode === "pane" ? "pane" : "overlay");
+  useEffect(() => {
+    if (volumeMode !== "hidden") shownVolume.current = volumeMode;
+  }, [volumeMode]);
+  const snapshotMark = useSetting(settings, "chart.snapshotMark");
+  const snapshotAlerts = useSetting(settings, "chart.snapshotAlerts");
   const [connection, setConnection] = useState<ConnectionState>("connecting");
+  // A message of the last action in the status bar, gone after two seconds.
+  const [notice, setNotice] = useState<{ text: string; n: number } | null>(null);
+  // What copies an image of the chart; the chart view sets it.
+  const copyImageRef = useRef<(() => Promise<boolean>) | null>(null);
+  const showNotice = useCallback((text: string) => setNotice((p) => ({ text, n: (p?.n ?? 0) + 1 })), []);
+  // The camera button shows a check for a moment after a copy.
+  const [copied, setCopied] = useState(0);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(0), COPIED_MS);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  // Copies an image of the chart; with no chart on screen says so.
+  const copyImage = useCallback(() => {
+    const copy = copyImageRef.current;
+    if (!copy) return showNotice(t("snapshot.noChart"));
+    void copy().then((ok) => ok && setCopied((n) => n + 1));
+  }, [showNotice]);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [notice]);
   const [watchlist, setWatchlistState] = useState<InstrumentId[]>([]);
   const [savedVersion, setSavedVersion] = useState(0);
   /** The open search dialog and what ↵ does in it; null when closed. */
   const [searchMode, setSearchMode] = useState<SearchMode | null>(null);
+  // The letter typed at the chart that opened the search, and the digit that opened the timeframe window.
+  const [searchText, setSearchText] = useState("");
+  const [intervalText, setIntervalText] = useState<string | null>(null);
   const watchlistVisible = useSetting(settings, "layout.watchlistVisible");
   const logLineHint = useSetting(settings, "hints.logLine");
   /** Waiting for the instrument list to open the default pair (first run). */
@@ -79,6 +127,14 @@ export function App() {
     return v ? JSON.stringify(v.instrument.id) : null;
   });
   const replaying = useMemo(() => (replayingKey ? (JSON.parse(replayingKey) as InstrumentId) : null), [replayingKey]);
+
+  // The chart the user picked is the one to open on the next start; a replay or a watched agent
+  // shows a chart of its own, which is not stored.
+  useEffect(() => {
+    if (!current || replayPhase !== "off") return;
+    void settings.set("chart.lastInstrument", `${current.source}/${current.symbol}`);
+    void settings.set("chart.lastTimeframe", tf);
+  }, [current, tf, replayPhase]);
 
   // Follow events of a watched agent session go to the replay.
   useEffect(() => backend.onAgentSession((e) => replay.state.agentEvent(e)), [replay]);
@@ -140,9 +196,9 @@ export function App() {
     };
   }, []);
 
-  // Startup: the watchlist, and its first pair on the chart. With an empty watchlist the
-  // default pair opens; on a first run the instrument list is still empty, so the pick is
-  // retried when the background sync reports it is done.
+  // Startup: the watchlist, and the last pair on the chart when it is still known, else the
+  // watchlist's first pair. With an empty watchlist the default pair opens; on a first run the
+  // instrument list is still empty, so the pick is retried when the background sync reports it is done.
   useEffect(() => {
     let alive = true;
     let stop: (() => void) | null = null;
@@ -156,6 +212,22 @@ export function App() {
       const ids = await backend.getWatchlist();
       if (!alive) return;
       setWatchlistState(ids);
+      const last = settings.get("chart.restoreLast") ? parseLastInstrument(settings.get("chart.lastInstrument")) : null;
+      // A failed lookup is an unknown pair: the watchlist's first opens instead.
+      const known =
+        last !== null &&
+        (await backend.searchInstruments(last.symbol).then(
+          (found) => found.some((i) => sameId(i.id, last)),
+          (e: unknown) => {
+            console.error("looking up the last pair failed", e);
+            return false;
+          },
+        ));
+      if (last && known) {
+        if (alive) setCurrent((c) => c ?? last);
+        return;
+      }
+      if (!alive) return;
       if (ids[0]) {
         setCurrent((c) => c ?? ids[0]!);
         return;
@@ -210,17 +282,60 @@ export function App() {
   }, []);
   const closeSettings = useCallback(() => setSettingsSection(null), []);
 
+  // Alt+1..5 picks a chart type, Alt+V moves the volume on and Alt+C copies an image (by the physical key: on macOS Alt changes the typed character).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (copyImageKey(e)) {
+        e.preventDefault();
+        copyImage();
+        return;
+      }
+      if (volumeKey(e)) {
+        // Alt+V hides the volume, and shows it again where it was: over the price or in its pane.
+        e.preventDefault();
+        const now = settings.get("chart.volumeMode");
+        void settings.set("chart.volumeMode", now === "hidden" ? shownVolume.current : "hidden");
+        return;
+      }
+      const id = chartTypeKey(e);
+      if (!id) return;
+      e.preventDefault();
+      void settings.set("chart.type", id);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   // ⌘K / Ctrl+K opens the search from anywhere.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
+        setSearchText("");
         setSearchMode("open");
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  // A letter typed at the chart opens the search with it, a digit the timeframe window. Not while
+  // a dialog or a menu is open (after a click WebKit leaves the focus on the body) or a replay start is picked.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!settings.get("chart.typeToSearch") || replay.state.phase === "picking") return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return;
+      const k = typeKey(e);
+      if (!k) return;
+      e.preventDefault();
+      if ("search" in k) {
+        setSearchText(k.search);
+        setSearchMode("open");
+      } else setIntervalText(k.interval);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [settings, replay]);
 
   // Another pair ends the replay: with trades it waits for the replay bar's question first.
   const openPair = useCallback(
@@ -231,7 +346,12 @@ export function App() {
     [current, replay],
   );
 
-  const theme = themeName === "dark" ? dark : light;
+  const theme = useMemo(() => withCandles(themeName === "dark" ? dark : light, candles), [themeName, candles]);
+  useLayoutEffect(() => {
+    const root = document.documentElement.style;
+    root.setProperty("--rise", theme.rise);
+    root.setProperty("--fall", theme.fall);
+  }, [theme]);
   // Nothing is live for the open pair, or for any pair when none is open.
   const moduleOff = current ? offSources.includes(current.source) : idleModule !== null;
   return (
@@ -240,13 +360,17 @@ export function App() {
         current={current}
         tf={tf}
         onTf={setTf}
+        chartType={chartType}
+        onChartType={(id) => void settings.set("chart.type", id)}
         logScale={logScale}
-        onLogScale={setLogScale}
+        onLogScale={(on) => void settings.set("chart.logScale", on)}
         connection={connection}
         moduleOff={moduleOff}
         theme={themeName}
         onTheme={changeTheme}
         onSettings={() => setSettingsSection("appearance")}
+        onCopyImage={copyImage}
+        copied={copied > 0}
         onSearch={() => setSearchMode("open")}
         onIndicators={() => setIndicatorsOpen(true)}
         replayPhase={replayPhase}
@@ -280,6 +404,18 @@ export function App() {
               tf={tf}
               theme={theme}
               priceMode={logScale ? "log" : "linear"}
+              chartType={chartType}
+              volumeMode={volumeMode}
+              countdown={countdown}
+              onVolumeMode={(mode) => void settings.set("chart.volumeMode", mode)}
+              onLogScale={(on) => void settings.set("chart.logScale", on)}
+              onChartSettings={() => setSettingsSection("chart")}
+              snapshotMark={snapshotMark}
+              snapshotAlerts={snapshotAlerts}
+              onNotice={showNotice}
+              copyImageRef={copyImageRef}
+              heikinNoticeSeen={heikinNoticeSeen}
+              onHeikinNoticeSeen={() => void settings.set("chart.heikinNoticeSeen", true)}
               connection={connection}
               indicators={indicators}
               drawings={drawings}
@@ -315,6 +451,7 @@ export function App() {
         source={sourceName(current?.source ?? "binance")}
         connection={connection}
         moduleOff={moduleOff}
+        notice={notice?.text ?? null}
         updates={updates}
       />
       {indicatorsOpen && (
@@ -341,8 +478,10 @@ export function App() {
           onOpen={(i) => openPair(i.id)}
           onAdd={addToWatchlist}
           onClose={() => setSearchMode(null)}
+          initialQuery={searchText}
         />
       )}
+      {intervalText !== null && <IntervalInput initial={intervalText} onPick={setTf} onClose={() => setIntervalText(null)} />}
     </div>
   );
 }

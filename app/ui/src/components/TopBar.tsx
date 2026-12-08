@@ -1,14 +1,18 @@
-import { ChevronDown, Rewind, Moon, PanelRightOpen, Settings, SquareFunction, Sun } from "lucide-react";
+import { Camera, Check, ChevronDown, PowerOff, RefreshCw, Wifi, WifiOff, type LucideIcon, Rewind, Moon, PanelRightOpen, Settings, SquareFunction, Sun } from "lucide-react";
 import type { ConnectionState, InstrumentId, TimeframeCode } from "../backend/types";
 import { t } from "../i18n";
 import type { ReplayPhase } from "../state/replay";
-import { shortcutLabel, sourceName } from "../labels";
+import { altShortcutLabel, shortcutLabel, sourceName } from "../labels";
 import { TimeframePicker } from "./TimeframePicker";
+import { ChartTypeButton } from "./ChartTypeButton";
+import type { ChartTypeId } from "../chart/types/registry";
 
 export interface TopBarProps {
   current: InstrumentId | null;
   tf: TimeframeCode;
   onTf: (tf: TimeframeCode) => void;
+  chartType: ChartTypeId;
+  onChartType: (id: ChartTypeId) => void;
   logScale: boolean;
   onLogScale: (on: boolean) => void;
   connection: ConnectionState;
@@ -17,6 +21,10 @@ export interface TopBarProps {
   theme: "dark" | "light";
   onTheme: (t: "dark" | "light") => void;
   onSettings: () => void;
+  /** Copies an image of the chart. */
+  onCopyImage: () => void;
+  /** An image was just copied: the camera shows a check. */
+  copied: boolean;
   onSearch: () => void;
   onIndicators: () => void;
   /** Off: the button starts picking a replay start; otherwise it ends the replay. */
@@ -26,6 +34,14 @@ export interface TopBarProps {
   watchlistHidden: boolean;
   onShowWatchlist: () => void;
 }
+
+const CONN_ICONS: Record<ConnectionState | "off", LucideIcon> = {
+  connected: Wifi,
+  connecting: RefreshCw,
+  reconnecting: RefreshCw,
+  offline: WifiOff,
+  off: PowerOff,
+};
 
 /** The brand mark from assets/brand (viewBox 0 0 342 350), filled with `fg`. */
 function LogoMark() {
@@ -39,6 +55,10 @@ function LogoMark() {
 }
 
 export function TopBar(p: TopBarProps) {
+  const connection = t(p.moduleOff ? "conn.moduleOff" : `conn.${p.connection}`);
+  const connState = p.moduleOff ? "off" : p.connection;
+  // In the compact top bar the state is an icon of its own instead of a dot and a word.
+  const ConnIcon = CONN_ICONS[connState];
   return (
     <header className="topbar">
       <div className="brand">
@@ -57,6 +77,7 @@ export function TopBar(p: TopBarProps) {
         <ChevronDown size={14} />
       </button>
       <TimeframePicker value={p.tf} onChange={p.onTf} />
+      <ChartTypeButton value={p.chartType} onChange={p.onChartType} />
       <div className="divider" />
       <button
         className="log-switch"
@@ -73,10 +94,11 @@ export function TopBar(p: TopBarProps) {
         className="text-button with-icon"
         data-testid="indicators-button"
         aria-haspopup="dialog"
+        title={t("indicators.button")}
         onClick={p.onIndicators}
       >
         <SquareFunction size={14} />
-        {t("indicators.button")}
+        <span className="topbar-label">{t("indicators.button")}</span>
       </button>
       <button
         className="text-button with-icon"
@@ -87,13 +109,24 @@ export function TopBar(p: TopBarProps) {
         onClick={p.onReplay}
       >
         <Rewind size={14} />
-        {t("replay.button")}
+        <span className="topbar-label">{t("replay.button")}</span>
       </button>
       <div className="spacer" />
-      <div className="connection" data-testid="connection">
-        <span className="dot" data-state={p.moduleOff ? "off" : p.connection} />
-        {t(p.moduleOff ? "conn.moduleOff" : `conn.${p.connection}`)}
+      <div className="connection" data-testid="connection" data-state={connState} title={connection} role="status" aria-label={connection}>
+        <span className="dot" data-state={connState} />
+        <span className="topbar-label">{connection}</span>
+        <ConnIcon className="conn-icon" size={16} aria-hidden="true" />
       </div>
+      <button
+        className="icon-button"
+        data-testid="camera-button"
+        title={`${t("snapshot.button")} (${altShortcutLabel("C")})`}
+        aria-label={t("snapshot.button")}
+        data-copied={p.copied}
+        onClick={p.onCopyImage}
+      >
+        {p.copied ? <Check size={16} /> : <Camera size={16} />}
+      </button>
       <button
         className="icon-button"
         data-testid="theme-button"

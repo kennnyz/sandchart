@@ -1,7 +1,7 @@
 import type { Alert, CandleColumns, Candles, Drawing, DrawingBody, Instrument, LiveCandle, PositionOutcome, TimeframeCode } from "../backend/types";
 import { AlertLevelLayer } from "./alerts";
 import { chartDebug } from "./debug";
-import { Coords, MAX_TICKS, type Step } from "./drawings/geometry";
+import { Coords, MAX_TICKS, type Ohlc, type Step } from "./drawings/geometry";
 import {
   DrawingLayer,
   type DrawingCommand,
@@ -16,14 +16,19 @@ import { cmdHeld, macContextClick } from "./drawings/keys";
 import type { Box, ToolId } from "./drawings/registry";
 import type { DrawingChange } from "./drawings/state";
 import { alignOffset, hasOwnPane, layoutPanes, overlayRange, paneRange, seriesValues, type IndicatorLayer } from "./indicators";
-import { draw, drawingTag, drawingTimeTag, drawOverlay, plotSize, priceAxisWidth, RenderBuffers, type Crosshair, type FrameInput, type Series } from "./render";
+import { draw, drawCountdown, drawingTag, drawingTimeTag, drawOverlay, plotSize, priceAxisWidth, RenderBuffers, type Crosshair, type FrameInput, type Series } from "./render";
 import { onPlus, paintPlus, plusX } from "./plus";
 import type { IndicatorFrame } from "./renderIndicators";
 import { recordPills } from "./drawings/label";
 import { AGENT_SLOT, MarksLayer, type ChartMarks, type MarksHover } from "./marks";
 import { drawingCut, ReplayLayer, snapStart, type ReplayAction, type ReplayMarks } from "./replay";
 import { autoscale, PriceScale, type PriceScaleMode } from "./scale";
-import { AXIS_FONT, PRICE_AXIS_WIDTH, type ChartTheme } from "./theme";
+import { AXIS_FONT, PRICE_AXIS_WIDTH, VOLUME_HEIGHT, type ChartTheme } from "./theme";
+import { now } from "../clock";
+import { BRAND_HEIGHT, paintBrand, paintLegend, SNAPSHOT_FONTS, snapshotScale, type SnapshotOptions } from "./snapshot";
+import { closeTime } from "../timeframes";
+import { chartType, type ChartTypeDef, type ChartTypeId } from "./types/registry";
+import type { VolumeMode } from "./volume";
 import { gestureZoomFactor, indexToX, panBy, visibleRange, xToIndex, zoomAt, type Viewport } from "./viewport";
 
 const DEFAULT_BAR_WIDTH = 8;
@@ -76,6 +81,11 @@ function emptySeries(capacity: number): Series {
   };
 }
 
+/** Every price of a bar is its close: what a line or an area draws. */
+function closes(s: Series): Ohlc {
+  return { open: s.close, high: s.close, low: s.close, close: s.close };
+}
+
 const KEYS = ["time", "open", "high", "low", "close", "volume"] as const;
 const NO_BARS = new Float64Array(0);
 const NO_TICKS: number[] = [];
@@ -92,6 +102,18 @@ interface GestureEventLike extends UIEvent {
 export interface PriceMenuAt {
   instrument: Instrument;
   price: number;
+  x: number;
+  y: number;
+}
+
+/**
+ * A right click on empty chart space (`plot`, with the price under it on the price plot, else
+ * null) or on the price axis (`axis`): where, in CSS px of the chart.
+ */
+export interface ChartMenuAt {
+  area: "plot" | "axis";
+  instrument: Instrument | null;
+  price: number | null;
   x: number;
   y: number;
 }
@@ -139,6 +161,15 @@ export class Chart {
   private readonly buffers = new RenderBuffers();
   private readonly resizeObserver: ResizeObserver;
   private series = emptySeries(0);
+  /** What the chart type draws: `series` itself, or a series derived from it. */
+  private shown = this.series;
+  private type: ChartTypeDef = chartType("candles");
+  private volumeMode: VolumeMode = "overlay";
+  /** Formats the time left until the last candle closes; null shows no countdown. */
+  private countdown: ((ms: number) => string) | null = null;
+  private countdownTimer = 0;
+  /** The base frame left room for the countdown under the last price. */
+  private countdownShown = false;
   private instrument: Instrument | null = null;
   private tf: TimeframeCode = "1h";
   private atHistoryStart = false;
@@ -189,7 +220,7 @@ export class Chart {
   private marksHoverKey = "";
   private noteClickCb: ((time: number) => void) | null = null;
   private replayOn = false;
-  private replayActionCb: ((a: ReplayAction) => void) | null = null;
+  private replayActionCb: ((a: ReplayAction) => Promise<boolean>) | null = null;
   /** While a replay start is picked: called with the open time of the clicked bar. */
   private pickCb: ((time: number) => void) | null = null;
   /** Active price alerts of the pair, on the base layer; a press on one selects it. */
@@ -199,6 +230,7 @@ export class Chart {
   private alertMoveCb: ((id: string, price: number) => Promise<void>) | null = null;
   /** While set, a round "+" at the left edge of the crosshair price label opens a menu at that price. */
   private priceMenuCb: ((at: PriceMenuAt) => void) | null = null;
+  private chartMenuCb: ((at: ChartMenuAt) => void) | null = null;
   /** Drawings: painted on both layers, and first in line for pointer input on the price plot. */
   private readonly drawings = new DrawingLayer({
     invalidate: () => this.invalidate(),
@@ -271,6 +303,7 @@ export class Chart {
     for (const k of KEYS) s[k].set(c[k]);
     s.count = n;
     this.series = s;
+    this.rebuildShown(0);
     this.instrument = c.instrument;
     this.drawings.setOwner({ instrument: c.instrument.id, priceScale: c.instrument.priceScale });
     this.tf = inferTimeframe(s);
@@ -285,6 +318,7 @@ export class Chart {
   /** Drops every candle: an empty plot until the next `setData`. */
   clear(): void {
     this.series = emptySeries(0);
+    this.rebuildShown(0);
     this.instrument = null;
     this.drawings.setOwner(null);
     this.atHistoryStart = false;
@@ -329,6 +363,7 @@ export class Chart {
     }
     s.count = old.count + n;
     this.series = s;
+    this.rebuildShown(0);
     if (old.count < 2) this.tf = inferTimeframe(s);
     this.view = { barWidth: this.view.barWidth, rightIndex: this.view.rightIndex + n };
     this.afterViewChange();
@@ -354,6 +389,65 @@ export class Chart {
     t.low[i] = c.low;
     t.close[i] = c.close;
     t.volume[i] = c.volume;
+    this.rebuildShown(i);
+    this.afterViewChange();
+  }
+
+  /** How the bars are drawn; prices everywhere else stay the real ones. */
+  setChartType(id: ChartTypeId): void {
+    const next = chartType(id);
+    if (next === this.type) return;
+    this.type = next;
+    this.rebuildShown(0);
+    this.invalidate();
+  }
+
+  /**
+   * A countdown to the close of the last candle under the last price, by `now()`, or none.
+   * The overlay is drawn once a second on the whole second while the window is visible.
+   */
+  setCountdown(format: ((ms: number) => string) | null): void {
+    if (format === this.countdown) return;
+    const was = this.countdown !== null;
+    this.countdown = format;
+    if (was !== (format !== null)) {
+      if (format) document.addEventListener("visibilitychange", this.onVisibility);
+      else document.removeEventListener("visibilitychange", this.onVisibility);
+    }
+    this.scheduleCountdown();
+    this.invalidate();
+  }
+
+  private readonly onVisibility = (): void => {
+    this.scheduleCountdown();
+    if (!document.hidden) this.invalidateOverlay();
+  };
+
+  private scheduleCountdown(): void {
+    clearTimeout(this.countdownTimer);
+    this.countdownTimer = 0;
+    if (!this.countdown || this.destroyed || document.hidden) return;
+    this.countdownTimer = window.setTimeout(() => {
+      // Past the close the label loses its second line until the next candle comes.
+      if ((this.countdownLeft() !== null) !== this.countdownShown) this.invalidate();
+      else if (this.countdownShown) this.invalidateOverlay();
+      this.scheduleCountdown();
+    }, 1000 - (now() % 1000));
+  }
+
+  /** Milliseconds until the last candle closes, or null: no countdown, no candle, or past its close. */
+  private countdownLeft(): number | null {
+    const s = this.series;
+    if (!this.countdown || s.count === 0) return null;
+    const left = closeTime(this.tf, s.time[s.count - 1]!) - now();
+    return left > 0 ? left : null;
+  }
+
+  /** Volume over the price, in a pane of its own under it, or not drawn; the legend keeps it. */
+  setVolume(mode: VolumeMode): void {
+    if (mode === this.volumeMode) return;
+    this.volumeMode = mode;
+    this.layoutH = -1;
     this.afterViewChange();
   }
 
@@ -563,6 +657,23 @@ export class Chart {
     this.invalidateOverlay();
   }
 
+  /** A right click on empty chart space or on the price axis: called with where, and the price there. */
+  onChartMenu(cb: ((at: ChartMenuAt) => void) | null): void {
+    this.chartMenuCb = cb;
+  }
+
+  /** The price range follows the visible bars (on), or stays where it is now (off). */
+  setAutoScale(on: boolean): void {
+    if (on === this.autoScale) return;
+    if (on) this.autoScale = true;
+    else this.freezeScale(this.priceH());
+    this.invalidate();
+  }
+
+  get isAutoScale(): boolean {
+    return this.autoScale;
+  }
+
   /** Stores a whole drawing of the chart's pair (from a menu), selected; the tool is put down. */
   addDrawing(body: DrawingBody): void {
     this.drawings.add(body);
@@ -631,7 +742,7 @@ export class Chart {
   }
 
   /** A replay line's × was pressed, or a line was dragged and dropped: what the session is asked to do. */
-  onReplayAction(cb: ((a: ReplayAction) => void) | null): void {
+  onReplayAction(cb: ((a: ReplayAction) => Promise<boolean>) | null): void {
     this.replayActionCb = cb;
   }
 
@@ -648,6 +759,11 @@ export class Chart {
   /** Open time of the first loaded bar at or after `t`, for a replay start picked by date. */
   barAtOrAfter(t: number): number | null {
     return snapStart(this.series.time, this.series.count, t);
+  }
+
+  /** High and low of what is drawn at each bar, for marks placed above and below it. */
+  private extentOf(): Ohlc {
+    return this.type.extent === "bar" ? this.shown : closes(this.series);
   }
 
   /** Price axis width in CSS px. */
@@ -677,6 +793,8 @@ export class Chart {
   destroy(): void {
     this.destroyed = true;
     cancelAnimationFrame(this.frame);
+    clearTimeout(this.countdownTimer);
+    document.removeEventListener("visibilitychange", this.onVisibility);
     this.resizeObserver.disconnect();
     window.removeEventListener("keydown", this.onModifier);
     window.removeEventListener("keyup", this.onModifier);
@@ -714,6 +832,7 @@ export class Chart {
     this.alertMenuCb = null;
     this.alertMoveCb = null;
     this.priceMenuCb = null;
+    this.chartMenuCb = null;
   }
 
   // ---- Internals ----
@@ -724,6 +843,23 @@ export class Chart {
     for (const k of KEYS) s[k].set(old[k].subarray(0, old.count));
     s.count = old.count;
     this.series = s;
+    this.rebuildShown(0);
+  }
+
+  /** Fills the shown series from bar `from` on (0 after a load, the last bar for a live update). */
+  private rebuildShown(from: number): void {
+    const s = this.series;
+    const derive = this.type.derive;
+    if (!derive) {
+      this.shown = s;
+      return;
+    }
+    if (this.shown === s || this.shown.time.length !== s.time.length) {
+      this.shown = emptySeries(s.time.length);
+      from = 0;
+    }
+    this.shown.count = s.count;
+    derive.fill(s, this.shown, Math.max(0, Math.min(from, s.count - 1)));
   }
 
   /** Redraws both layers on the next frame. */
@@ -804,8 +940,9 @@ export class Chart {
     const ind = this.ind;
     if (plotH !== this.layoutH) {
       this.layoutH = plotH;
-      const layout = layoutPanes(plotH, ind.panes.length);
+      const layout = layoutPanes(plotH, ind.panes.length, this.volumeMode === "pane" ? VOLUME_HEIGHT : 0);
       ind.priceH = layout.priceH;
+      ind.volume = layout.volume;
       ind.panes.forEach((p, i) => {
         p.top = layout.panes[i]!.top;
         p.height = layout.panes[i]!.height;
@@ -839,7 +976,8 @@ export class Chart {
       const hi = Math.max(...levels);
       extra = extra ? [Math.min(extra[0], lo), Math.max(extra[1], hi)] : [lo, hi];
     }
-    const [min, max] = autoscale(s.low, s.high, range, 0.08, this.mode, extra);
+    const b = this.type.extent === "close" ? { low: s.close, high: s.close } : this.shown;
+    const [min, max] = autoscale(b.low, b.high, range, 0.08, this.mode, extra);
     return new PriceScale(min, max, priceH, this.mode);
   }
 
@@ -923,6 +1061,8 @@ export class Chart {
       height: this.height,
       axisWidth: this.axisWidth,
       series: s,
+      shown: this.shown,
+      type: this.type,
       view: this.view,
       scale,
       priceDecimals: decimals,
@@ -930,42 +1070,19 @@ export class Chart {
       historyStart,
       theme: this.theme,
       indicators: this.ind,
+      volume: this.volumeMode,
+      qtyScale: this.instrument?.qtyScale ?? 0,
+      countdown: this.countdownLeft() !== null,
     };
+    this.countdownShown = f.countdown === true;
     draw(f, this.buffers);
-    // Months differ in length: 1M extrapolates by calendar months, not by 30 days.
-    const step: Step = this.tf === "1M" ? "month" : (STEP_MS.get(this.tf) ?? 60 * MINUTE);
-    const coords = new Coords(s.time, s.count, this.view, scale, plotW, priceH, step, decimals, s);
-    // Under the drawings: a line the user drew at the same price stays on top.
-    this.alertLevels.paintBase(this.ctx, coords, this.dpr, this.theme, this.instrument);
-    for (const p of this.alertLevels.axisPrices()) drawingTag(this.ctx, f, this.buffers, p, this.theme.alert);
-    this.drawings.paintBase(
-      this.ctx,
-      coords,
-      this.dpr,
-      this.theme,
-      (p, color) => drawingTag(this.ctx, f, this.buffers, p, color),
-      (x, t, color) => drawingTimeTag(this.ctx, f, this.buffers, x, t, color),
-    );
-    this.marks.paintBase(this.ctx, coords, this.dpr, this.theme);
-    // The replay's labels (cut tag, trade labels) are recorded, so the marks' labels keep clear of them.
-    const taken: Box[] = [];
-    recordPills(taken);
-    try {
-      this.replay.paintBase(this.ctx, coords, this.dpr, this.theme, this.marks.legendBox());
-    } finally {
-      recordPills(null);
-    }
-    this.marks.paintLabels(this.ctx, coords, this.dpr, this.theme, taken);
-    const agentColor = this.theme.indicatorPalette[AGENT_SLOT] ?? this.theme.fg;
-    const agentPrices = this.marks.axisPrices();
-    for (const p of agentPrices) drawingTag(this.ctx, f, this.buffers, p, agentColor);
+    const coords = this.paintLayers(f, this.buffers, true);
     const dbgMarks = chartDebug();
     if (dbgMarks) {
-      dbgMarks.agentAxisPrices = agentPrices;
+      dbgMarks.agentAxisPrices = this.marks.axisPrices();
       dbgMarks.marksLegend = this.marks.legendBox();
       dbgMarks.priceHeight = coords.priceH;
     }
-    for (const { price, color } of this.replay.axisTags()) drawingTag(this.ctx, f, this.buffers, price, color);
     this.lastFrame = f;
     // The marks under a still pointer may have changed with this frame (a step, a seek).
     const mm = this.mouse;
@@ -980,11 +1097,93 @@ export class Chart {
       debug.plotWidth = plotW;
       debug.historyLabel = historyStart ? historyStart.join("|") : null;
       debug.panes = this.ind.panes.length;
+      debug.volumePane = this.ind.volume ? { top: this.ind.volume.top, height: this.ind.volume.height } : null;
+      debug.volumeMax = this.buffers.volumeMax;
       debug.lastBarTime = s.count > 0 ? s.time[s.count - 1]! : null;
       debug.indicatorLastTimes = this.ind.layers.flatMap((l) => (l.computed ? [l.computed.lastTime] : []));
       debug.autoScale = this.autoScale;
       debug.priceRange = [scale.min, scale.max];
+      debug.chartType = this.type.id;
     }
+  }
+
+  /**
+   * What the base layer draws over the bars after `draw`: alert levels (unless `alerts` is
+   * false), drawings, agent marks, the replay, and their tags on the price axis.
+   */
+  private paintLayers(f: FrameInput, buf: RenderBuffers, alerts: boolean): Coords {
+    const { ctx, dpr, theme, series: s } = f;
+    const { plotW, plotH } = plotSize(f.width, f.height, f.axisWidth);
+    const priceH = f.indicators ? f.indicators.priceH : plotH;
+    // Months differ in length: 1M extrapolates by calendar months, not by 30 days.
+    const step: Step = this.tf === "1M" ? "month" : (STEP_MS.get(this.tf) ?? 60 * MINUTE);
+    // The magnet offers the real prices: on a line only the close, which is all it draws.
+    const snap = this.type.snap === "close" ? closes(s) : s;
+    const coords = new Coords(s.time, s.count, f.view, f.scale, plotW, priceH, step, f.priceDecimals, snap, this.extentOf());
+    const tag = (p: number, color: string) => drawingTag(ctx, f, buf, p, color);
+    // Under the drawings: a line the user drew at the same price stays on top.
+    if (alerts) {
+      this.alertLevels.paintBase(ctx, coords, dpr, theme, this.instrument);
+      for (const p of this.alertLevels.axisPrices()) tag(p, theme.alert);
+    }
+    const timeTag = (x: number, t: number, color: string) => drawingTimeTag(ctx, f, buf, x, t, color);
+    this.drawings.paintBase(ctx, coords, dpr, theme, tag, timeTag, alerts);
+    this.marks.paintBase(ctx, coords, dpr, theme);
+    // The replay's labels (cut tag, trade labels) are recorded, so the marks' labels keep clear of them.
+    const taken: Box[] = [];
+    recordPills(taken);
+    try {
+      this.replay.paintBase(ctx, coords, dpr, theme, this.marks.legendBox());
+    } finally {
+      recordPills(null);
+    }
+    this.marks.paintLabels(ctx, coords, dpr, theme, taken);
+    const agentColor = theme.indicatorPalette[AGENT_SLOT] ?? theme.fg;
+    for (const p of this.marks.axisPrices()) tag(p, agentColor);
+    for (const { price, color } of this.replay.axisTags()) tag(price, color);
+    return coords;
+  }
+
+  /**
+   * A PNG of the chart as the base layer shows it, at max(2, devicePixelRatio) pixels per CSS px
+   * (at most 16 Mpx): no crosshair, handles or "+", the last-price label without the countdown,
+   * the legend drawn from `o`, and the brand strip under it when `o.brand` is given.
+   */
+  async snapshot(o: SnapshotOptions): Promise<Blob> {
+    await Promise.all(SNAPSHOT_FONTS.map((font) => document.fonts.load(font)));
+    const base = this.lastFrame;
+    if (!base) throw new Error("the chart is not drawn yet");
+    const strip = o.brand ? BRAND_HEIGHT : 0;
+    const k = snapshotScale(base.width, base.height + strip, this.dpr);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(base.width * k);
+    canvas.height = Math.round((base.height + strip) * k);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("no 2D canvas for the image");
+    const debug = chartDebug();
+    const texts: string[] = [];
+    if (debug) {
+      const fill = ctx.fillText.bind(ctx);
+      ctx.fillText = (text: string, x: number, y: number) => {
+        texts.push(text);
+        fill(text, x, y);
+      };
+    }
+    const f: FrameInput = { ...base, ctx, dpr: k, countdown: false };
+    draw(f, new RenderBuffers());
+    this.paintLayers(f, new RenderBuffers(), o.alerts);
+    const ind = this.ind;
+    const rows = ind.layers.map((l, i) => ({ instance: l.instance, paneTop: ind.panes.find((p) => p.layer === i)?.top ?? null }));
+    paintLegend(ctx, k, o, rows, this.volumeMode === "pane" ? (ind.volume?.top ?? null) : null);
+    if (o.brand) paintBrand(ctx, k, this.theme, base.width, base.height, o.brand.right);
+    // The layers above keep what they hit-test against; the next frame draws them on screen again.
+    this.invalidate();
+    const blob = pngOf(canvas);
+    if (debug) {
+      debug.snapshotText = texts.join("\n");
+      debug.snapshotSize = [canvas.width, canvas.height];
+    }
+    return blob;
   }
 
   private renderOverlay(): void {
@@ -1005,6 +1204,7 @@ export class Chart {
     if (dbg) dbg.crosshair = inPlot ? { x: ch.x, y: ch.y } : null;
     this.reportMarksHover(inPlot && m ? this.marks.hoverAt(m.x, m.y) : null);
     const octx = this.octx;
+    let countdown: string | null = null;
     drawOverlay(f, octx, inPlot ? ch : null, this.buffers, () => {
       this.drawings.paintOverlay(
         octx,
@@ -1017,7 +1217,14 @@ export class Chart {
         const x = indexToX(this.view, this.crosshairIndex, plotW);
         this.replay.paintPick(octx, x, plotW, plotH, this.dpr, this.theme);
       }
+      // Under the crosshair's price label, which covers it.
+      const left = this.countdownShown ? this.countdownLeft() : null;
+      if (this.countdown && left !== null && Number.isFinite(this.buffers.countdownY)) {
+        countdown = this.countdown(left);
+        drawCountdown(octx, f, this.buffers, countdown);
+      }
     });
+    if (dbg) dbg.countdown = countdown;
     // Over the crosshair line, at the left edge of its price label.
     const plus = m !== null && this.plusShown(m);
     if (plus) paintPlus(octx, plotW, m.y, this.dpr, this.onPlusAt(m), this.theme);
@@ -1217,7 +1424,8 @@ export class Chart {
     if (kind === "replay") {
       // A cancelled pointer leaves the lines as they were.
       const action = e.type === "pointercancel" ? (this.replay.endDrag(), null) : this.replay.endDrag();
-      if (action) this.replayActionCb?.(action);
+      // A dropped level stays drawn there until the engine answers; refused, it goes back.
+      if (action) void this.replayActionCb?.(action).then((taken) => this.replay.settle(taken) && this.invalidate());
       this.invalidate();
     }
     if (kind === "alert") {
@@ -1298,14 +1506,26 @@ export class Chart {
   };
 
   /**
-   * Our own menu on a drawing, else on a price alert's level; never the web view's over them
-   * (the window blocks it elsewhere, except in dev).
+   * Our own menu on a drawing, else on a price alert's level, else the chart's menu (on the
+   * price axis, its scale menu); never the web view's (the window blocks it elsewhere, except in dev).
    */
   private readonly onContextMenu = (e: MouseEvent): void => {
     if (!import.meta.env.DEV) e.preventDefault();
     if (this.drag || this.pickCb) return;
     const p = this.local(e);
-    if (!this.inPricePlot(p)) return;
+    const { plotW, plotH } = this.plot();
+    if (p.x >= plotW && p.y >= 0 && p.y < this.priceH()) {
+      e.preventDefault();
+      this.chartMenuCb?.({ area: "axis", instrument: this.instrument, price: null, x: p.x, y: p.y });
+      return;
+    }
+    if (!this.inPricePlot(p)) {
+      if (p.x >= 0 && p.x < plotW && p.y >= 0 && p.y < plotH) {
+        e.preventDefault();
+        this.chartMenuCb?.({ area: "plot", instrument: this.instrument, price: null, x: p.x, y: p.y });
+      }
+      return;
+    }
     if (this.drawings.contextMenu(p.x, p.y)) {
       e.preventDefault();
       return;
@@ -1316,13 +1536,10 @@ export class Chart {
       this.alertMenuCb?.({ id: alert, x: p.x, y: p.y });
       return;
     }
-    // In a replay a right click on a price opens the "+" menu there (a buy or sell limit at it).
-    if (this.replayOn && this.priceMenuCb && this.instrument) {
-      const price = this.priceAt(p.y);
-      if (price === null) return;
-      e.preventDefault();
-      this.priceMenuCb({ instrument: this.instrument, price, x: p.x, y: p.y });
-    }
+    // The chart's menu starts with what the "+" offers at the price there (in a replay a buy or sell limit).
+    e.preventDefault();
+    const price = this.series.count > 0 ? this.priceAt(p.y) : null;
+    this.chartMenuCb?.({ area: "plot", instrument: this.instrument, price, x: p.x, y: p.y });
   };
 
   private readonly onDoubleClick = (e: MouseEvent): void => {
@@ -1371,3 +1588,15 @@ export class Chart {
   }
 }
 
+/**
+ * The canvas as a PNG, encoded at once. Chromium's `toBlob` (WebView2) encodes in the page's idle
+ * time and, with a frame pending, waited about 7 s; this blocks for tens of milliseconds instead.
+ */
+function pngOf(canvas: HTMLCanvasElement): Blob {
+  const url = canvas.toDataURL("image/png");
+  if (!url.startsWith("data:image/png;base64,")) throw new Error("the image could not be encoded");
+  const text = atob(url.slice(url.indexOf(",") + 1));
+  const bytes = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+  return new Blob([bytes], { type: "image/png" });
+}

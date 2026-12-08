@@ -293,11 +293,30 @@ async function drawTimeUnderBudget(page: Page, info: TestInfo, query: string, re
   expect(mean).toBeLessThan(8);
 }
 
+/** Stored settings for the run: the countdown is off, its cheap overlay frames would lower the mean. */
+async function perfSettings(page: Page, extra: Record<string, unknown> = {}): Promise<void> {
+  await page.addInitScript((s) => localStorage.setItem("sandchart.mock.settings", JSON.stringify(s)), { "chart.countdown": false, ...extra });
+}
+
 test("draw_time_under_budget @perf", async ({ page }, info) => {
+  await perfSettings(page);
+  await drawTimeUnderBudget(page, info, "");
+});
+
+for (const type of ["bars", "line", "area", "heikin"] as const) {
+  test(`draw_time_of_${type}_under_budget @perf`, async ({ page }, info) => {
+    await perfSettings(page, { "chart.type": type });
+    await drawTimeUnderBudget(page, info, "");
+  });
+}
+
+test("draw_time_with_the_volume_pane_under_budget @perf", async ({ page }, info) => {
+  await perfSettings(page, { "chart.volumeMode": "pane" });
   await drawTimeUnderBudget(page, info, "");
 });
 
 test("draw_time_with_indicators_under_budget @perf", async ({ page }, info) => {
+  await perfSettings(page);
   // Measure once every indicator has a result to draw (each legend row shows a value).
   await drawTimeUnderBudget(page, info, "?mockIndicators=sma,bollinger,rsi,macd", async () => {
     const rows = page.getByTestId("indicator-legend-row");

@@ -162,3 +162,12 @@ fn module_and_meta_keys_are_reserved() {
     assert!(!is_reserved("appearance.theme"));
     assert!(!is_reserved("modules"));
 }
+
+#[test]
+fn timeframe_codes_are_the_timeframes() {
+    let codes: Vec<&str> = sandchart_core::Timeframe::ALL
+        .iter()
+        .map(|tf| tf.code())
+        .collect();
+    assert_eq!(codes, sandchart_core::settings::TIMEFRAMES);
+}

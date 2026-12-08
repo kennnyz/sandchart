@@ -890,9 +890,9 @@ test("ladder: market buy, limit fills, average entry changes", async ({ page }) 
   await expect(entry).toHaveText(/\d/);
   const first = ticksOf((await entry.textContent())!);
 
-  // A right click on the chart offers limits at that price; this one goes 0.1 % under the close.
+  // The chart's menu (a right click) offers limits at that price; this one goes 0.1 % under the close.
   await page.mouse.click(plot.left + plot.width / 2, plot.top + plot.height / 2, { button: "right" });
-  await page.getByTestId("price-menu-buy").click();
+  await page.getByTestId("chart-menu-buy").click();
   await expect(ticket).toHaveAttribute("data-type", "limit");
   // Into the open position: no stop or take of its own.
   await expect(page.getByTestId("ticket-into")).toHaveText("Adds to the open position: its stop and take stay");
@@ -1023,7 +1023,7 @@ async function buyWithLimit(page: Page, plot: Plot): Promise<number> {
   await expect(entry).toHaveText(/\d/);
   const first = ticksOf((await entry.textContent())!);
   await page.mouse.click(plot.left + plot.width / 2, plot.top + plot.height / 2, { button: "right" });
-  await page.getByTestId("price-menu-buy").click();
+  await page.getByTestId("chart-menu-buy").click();
   await page.getByTestId("ticket-price").fill(String(Math.round(first * 0.995) / 100));
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("order-ticket")).toHaveCount(0);
@@ -1075,6 +1075,22 @@ test("drag limit moves it", async ({ page }) => {
   // The closed trade keeps its entry and exit marks; both fills keep theirs.
   await expect.poll(async () => (await debug(page)).replayClosed).toBe(1);
   expect((await debug(page)).replayFills).toBe(2);
+});
+
+test("a dropped limit stays where it was dropped and its × works before the engine answers", async ({ page }) => {
+  // Slow answers: the drop and the × go out before the first one comes back.
+  const plot = await openChart(page, "?mockLatency=400");
+  await startAt(page, plot, plot.width * 0.4);
+  await buyWithLimit(page, plot);
+  await nextFrame(page);
+  const order = (await linesOf(page, "order"))[0]!;
+  await dragTo(page, order.grab!, order.y + 30);
+  await nextFrame(page);
+  const dropped = (await linesOf(page, "order"))[0]!;
+  expect(dropped.y).toBeCloseTo(order.y + 30, 0);
+  await page.mouse.click(plot.left + dropped.close!.x, plot.top + dropped.close!.y);
+  await expect.poll(async () => (await linesOf(page, "order")).length, { timeout: 5000 }).toBe(0);
+  await expect(page.getByTestId("replay-error")).toHaveCount(0);
 });
 
 test("raising the stop cancels a limit below it", async ({ page }) => {

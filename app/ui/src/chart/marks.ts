@@ -255,11 +255,11 @@ export class MarksLayer {
       else byBar.set(i, [n]);
     }
     for (const [i, notes] of byBar) {
-      const prices = c.prices(i);
+      const prices = c.extent(i);
       if (!prices) continue;
       const x = c.x(c.timeAt(i));
       if (x < -DIAMOND || x > c.plotW + DIAMOND) continue;
-      const y = Math.min(c.y(prices[2]) + BELOW_LOW, c.priceH - DIAMOND_FOCUS - 2);
+      const y = Math.min(c.y(prices[1]) + BELOW_LOW, c.priceH - DIAMOND_FOCUS - 2);
       const focused = m.focus !== null && notes.some((n) => n.time === m.focus);
       if (focused) {
         // The picked note's bar, marked as the crosshair marks a bar, and a ring round its marker.
