@@ -1,4 +1,4 @@
-import { Camera, Check, ChevronDown, Rewind, Moon, PanelRightOpen, Settings, SquareFunction, Sun } from "lucide-react";
+import { Camera, Check, ChevronDown, PowerOff, RefreshCw, Wifi, WifiOff, type LucideIcon, Rewind, Moon, PanelRightOpen, Settings, SquareFunction, Sun } from "lucide-react";
 import type { ConnectionState, InstrumentId, TimeframeCode } from "../backend/types";
 import { t } from "../i18n";
 import type { ReplayPhase } from "../state/replay";
@@ -35,6 +35,14 @@ export interface TopBarProps {
   onShowWatchlist: () => void;
 }
 
+const CONN_ICONS: Record<ConnectionState | "off", LucideIcon> = {
+  connected: Wifi,
+  connecting: RefreshCw,
+  reconnecting: RefreshCw,
+  offline: WifiOff,
+  off: PowerOff,
+};
+
 /** The brand mark from assets/brand (viewBox 0 0 342 350), filled with `fg`. */
 function LogoMark() {
   return (
@@ -48,6 +56,9 @@ function LogoMark() {
 
 export function TopBar(p: TopBarProps) {
   const connection = t(p.moduleOff ? "conn.moduleOff" : `conn.${p.connection}`);
+  const connState = p.moduleOff ? "off" : p.connection;
+  // In the compact top bar the state is an icon of its own instead of a dot and a word.
+  const ConnIcon = CONN_ICONS[connState];
   return (
     <header className="topbar">
       <div className="brand">
@@ -101,9 +112,10 @@ export function TopBar(p: TopBarProps) {
         <span className="topbar-label">{t("replay.button")}</span>
       </button>
       <div className="spacer" />
-      <div className="connection" data-testid="connection" title={connection}>
-        <span className="dot" data-state={p.moduleOff ? "off" : p.connection} />
+      <div className="connection" data-testid="connection" data-state={connState} title={connection} role="status" aria-label={connection}>
+        <span className="dot" data-state={connState} />
         <span className="topbar-label">{connection}</span>
+        <ConnIcon className="conn-icon" size={16} aria-hidden="true" />
       </div>
       <button
         className="icon-button"

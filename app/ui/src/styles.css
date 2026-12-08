@@ -342,9 +342,55 @@ select:focus-visible {
 }
 /* Below 1180 px the top bar would not fit in 1024 px with full labels: Indicators and Replay keep
    only their icons and the connection only its dot; each says its name in a tooltip. */
+.connection .conn-icon {
+  display: none;
+}
 @media (max-width: 1179px) {
   .topbar .topbar-label {
     display: none;
+  }
+  /* A 28 px target with an icon per state: Wifi live, turning arrows while connecting, struck Wifi offline, power off for a module that is off. */
+  .connection {
+    justify-content: center;
+    min-width: 28px;
+    height: 28px;
+    margin-right: 4px;
+    border-radius: 5px;
+  }
+  .connection .dot {
+    display: none;
+  }
+  .connection .conn-icon {
+    display: block;
+  }
+  .connection[data-state="connected"] {
+    color: var(--fg);
+  }
+  .connection[data-state="connecting"],
+  .connection[data-state="reconnecting"] {
+    color: var(--fg);
+    background: var(--fg-8);
+  }
+  .connection[data-state="connecting"] .conn-icon,
+  .connection[data-state="reconnecting"] .conn-icon {
+    animation: conn-spin 1.6s linear infinite;
+  }
+  .connection[data-state="offline"] {
+    color: var(--down);
+    background: var(--fg-8);
+  }
+  .connection[data-state="off"] {
+    color: var(--muted);
+  }
+}
+@keyframes conn-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .connection .conn-icon {
+    animation: none !important;
   }
 }
 .connection {

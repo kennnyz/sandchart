@@ -550,6 +550,10 @@ for (const lang of ["en", "ru"] as const) {
     expect(fit.scroll).toBe(fit.client);
     await expect(page.getByTestId("indicators-button")).toHaveAttribute("title", lang === "en" ? "Indicators" : "Индикаторы");
     await expect(page.getByTestId("connection")).toHaveAttribute("title", lang === "en" ? "Reconnecting" : "Переподключение");
+    // The state is an icon in a target big enough to point at.
+    const conn = (await page.getByTestId("connection").boundingBox())!;
+    expect(Math.min(conn.width, conn.height)).toBeGreaterThanOrEqual(24);
+    await expect(page.getByTestId("connection").locator(".conn-icon")).toBeVisible();
     await shot(page, info, `topbar-1024-${lang}`);
     // The same at 1179 px; from 1180 px the labels come back and still fit.
     await page.setViewportSize({ width: 1179, height: 700 });
@@ -699,3 +703,17 @@ for (const lang of ["en", "ru"] as const) {
     await shot(page, info, `snapshot-no-chart-${lang}`);
   });
 }
+
+test("the_compact_connection_states_look_different", async ({ page }, info) => {
+  await page.setViewportSize({ width: 1024, height: 700 });
+  const looks: string[] = [];
+  for (const state of ["connected", "reconnecting", "offline"] as const) {
+    await page.goto(`/?mockLatency=10${state === "connected" ? "" : `&mockConnection=${state}`}`);
+    const conn = page.getByTestId("connection");
+    await expect(conn).toHaveAttribute("data-state", state);
+    await expect(conn.locator(".conn-icon")).toBeVisible();
+    looks.push(await conn.evaluate((el) => `${el.querySelector("svg")!.getAttribute("class")} ${getComputedStyle(el).color} ${getComputedStyle(el).backgroundColor}`));
+    await shot(page, info, `connection-${state}-1024`);
+  }
+  expect(new Set(looks).size).toBe(3);
+});
