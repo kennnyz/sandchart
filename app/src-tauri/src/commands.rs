@@ -495,7 +495,7 @@ pub async fn replay_save(app: AppHandle, state: State<'_, AppState>) -> CmdResul
         else {
             return Ok(None);
         };
-        let path = path.into_path().map_err(ProblemDto::other)?;
+        let path = with_png_extension(path.into_path().map_err(ProblemDto::other)?);
         std::fs::write(&path, bytes)
             .map_err(|e| ProblemDto::other(format!("cannot write {}: {e}", path.display())))?;
         Ok(Some(path.display().to_string()))
@@ -574,6 +574,15 @@ fn snapshot_file_name(raw: &str) -> String {
     }
 }
 
+/// `path` with `.png` added when the name the user typed has no extension; another extension
+/// is the user's choice and stays.
+fn with_png_extension(mut path: std::path::PathBuf) -> std::path::PathBuf {
+    if path.extension().is_none() {
+        path.set_extension("png");
+    }
+    path
+}
+
 /// Saves an image of the chart: a PNG sent as the raw request body, its suggested file name in
 /// the `x-file-name` header. Asks where with the native save panel and writes the file there.
 /// Returns the path, or `None` when the user cancelled. The web view gets no file system access.
@@ -601,7 +610,7 @@ pub async fn snapshot_save(app: AppHandle, request: Request<'_>) -> CmdResult<Op
         else {
             return Ok(None);
         };
-        let path = path.into_path().map_err(ProblemDto::other)?;
+        let path = with_png_extension(path.into_path().map_err(ProblemDto::other)?);
         std::fs::write(&path, bytes)
             .map_err(|e| ProblemDto::other(format!("cannot write {}: {e}", path.display())))?;
         Ok(Some(path.display().to_string()))
@@ -862,6 +871,15 @@ mod tests {
         assert_eq!(snapshot_file_name(""), "chart.png");
         assert_eq!(snapshot_file_name("...png"), "chart.png");
         assert_eq!(snapshot_file_name(&"x".repeat(300)).len(), 100);
+    }
+
+    #[test]
+    fn a_saved_name_without_an_extension_gets_png() {
+        let png = |p: &str| with_png_extension(p.into()).display().to_string();
+        assert_eq!(png("/tmp/chart"), "/tmp/chart.png");
+        assert_eq!(png("/tmp/chart.png"), "/tmp/chart.png");
+        assert_eq!(png("/tmp/BTCUSDT-1h.v2"), "/tmp/BTCUSDT-1h.v2");
+        assert_eq!(png("/tmp/.hidden"), "/tmp/.hidden.png");
     }
 
     #[test]
