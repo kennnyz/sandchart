@@ -2,10 +2,10 @@ import type { TimeframeCode } from "../backend/types";
 import { formatCrosshairTime, formatPrice, formatTimeLabel } from "./format";
 import { drawMarkers, drawPanes, drawPriceBands, drawPriceSeries, formatPaneValue, type IndicatorFrame, type PaneFrame } from "./renderIndicators";
 import type { PriceScale } from "./scale";
-import { MONO_FAMILY, PRICE_AXIS_WIDTH, SANS_FAMILY, TIME_AXIS_HEIGHT, VOLUME_HEIGHT, type ChartTheme } from "./theme";
+import { MONO_FAMILY, PRICE_AXIS_WIDTH, SANS_FAMILY, TIME_AXIS_HEIGHT, type ChartTheme } from "./theme";
 import { collectColumns, emptyColumns } from "./types/columns";
 import type { ChartTypeDef } from "./types/registry";
-import { drawVolume } from "./volume";
+import { drawVolume, overlayVolumeHeight } from "./volume";
 import { indexToX, visibleRange, type Viewport } from "./viewport";
 
 /** Columnar candles in typed arrays; only the first `count` entries are valid. */
@@ -190,7 +190,7 @@ export function draw(f: FrameInput, buf: RenderBuffers): void {
   if (layers) drawPriceBands(f, ind, first, last, plotW);
   if (hasBars) {
     const cols = view.barWidth >= 2 ? null : collectColumns(s, first, last, view, plotW, buf.cols);
-    drawVolume(f, s, cols, priceH, VOLUME_HEIGHT, plotW, first, last, px);
+    drawVolume(f, s, cols, priceH, overlayVolumeHeight(priceH), plotW, first, last, px);
     if (!cols) f.type.paint(f, plotW, priceH, first, last, px);
     else f.type.paintDense(f, f.shown === s ? cols : collectColumns(f.shown, first, last, view, plotW, buf.shownCols), priceH, px);
   }

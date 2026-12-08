@@ -1,10 +1,16 @@
 import type { FrameInput, Series } from "./render";
 import { candleBody } from "./types/candles";
 import type { Columns } from "./types/columns";
+import { VOLUME_HEIGHT } from "./theme";
 import { indexToX } from "./viewport";
 
 /** Where the volume is drawn: over the bottom of the price plot, in a pane of its own, or not at all. */
 export type VolumeMode = "overlay" | "pane" | "hidden";
+
+/** Height of the volume over the price plot: 90 px, at most a quarter of the plot, so panes in a low window leave the price room. */
+export function overlayVolumeHeight(priceH: number): number {
+  return Math.min(VOLUME_HEIGHT, Math.round(priceH * 0.25));
+}
 
 /**
  * Volume bars of `s` from the row `bottom` (CSS px) up to `height` CSS px for the largest one
