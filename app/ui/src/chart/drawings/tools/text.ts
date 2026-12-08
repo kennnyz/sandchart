@@ -94,16 +94,17 @@ export const textTool: ToolDef<Text, TextGeom> = {
     return boxesOverlap(g.x, g.y, g.x + g.w, g.y + g.h, box);
   },
 
-  handles(g) {
-    return [{ x: g.x, y: g.y }];
+  /** None: a label moves by its body. */
+  handles() {
+    return [];
   },
 
   moveBy(body, m) {
     return { ...body, a: m.anchor(body.a) };
   },
 
-  moveHandle(body, _index, a) {
-    return { ...body, a: { t: a.t, p: a.p } };
+  moveHandle(body) {
+    return body;
   },
 
   text: {

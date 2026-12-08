@@ -191,14 +191,13 @@ describe("text", () => {
     // Taller for a larger size.
     const big = text.layout({ ...body, size: 2 }, c) as { h: number };
     expect(big.h).toBeGreaterThan(g.h);
-    expect(text.handles(g)).toEqual([{ x: 500, y: 400 }]);
+    expect(text.handles(g)).toEqual([]);
     expect(text.text?.at(g)).toEqual({ x: 500, y: 400 + g.h });
   });
 
-  it("moves its anchor and keeps its text and size", () => {
+  it("moves its anchor by its body and keeps its text and size", () => {
     const body: T = { kind: "text", a: at(500, 400), text: "hi", size: 2 };
     expect(text.moveBy(body, mover(100, -50))).toEqual({ ...body, a: at(600, 350) });
-    expect(text.moveHandle(body, 0, at(200, 300), false)).toEqual({ ...body, a: at(200, 300) });
   });
 
   it("cuts typed text to what the engine takes", () => {
