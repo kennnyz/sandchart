@@ -2380,10 +2380,18 @@ button.settings-row:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* When the label, the direction and the button do not fit one line (Russian), the
+   controls move under the label, on the right. */
+.ind-field.dstyle-alert {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
 .dstyle-alert-controls {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 4px;
+  margin-left: auto;
 }
 .ind-field.dstyle-alert select {
   width: auto;
