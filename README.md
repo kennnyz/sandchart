@@ -6,6 +6,7 @@
 [![Latest release](https://img.shields.io/github/v/release/kennnyz/sandchart)](https://github.com/kennnyz/sandchart/releases/latest)
 ![Licence: MIT OR Apache-2.0](https://img.shields.io/badge/licence-MIT%20OR%20Apache--2.0-blue)
 ![Platforms: macOS, Windows, Linux](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)
+[![sandchart MCP server on Glama](https://glama.ai/mcp/servers/kennnyz/sandchart/badges/score.svg)](https://glama.ai/mcp/servers/kennnyz/sandchart)
 
 **[Download the latest release](https://github.com/kennnyz/sandchart/releases/latest)** · [Install notes](#install) · [Website](https://pump-journal.com/sandchart)
 
@@ -31,7 +32,7 @@
 - **Drawing tools.** Trend lines, horizontal levels, rectangles, Fibonacci retracements, long and short positions with their outcome, a brush, notes on bars and a ruler. Drawings are stored per pair, show on every timeframe, snap to bar prices with the magnet and undo with Cmd/Ctrl+Z. See [Drawing tools](docs/drawings.md).
 - **Replay.** Step or play through history bar by bar with no future bar on screen. Place market and limit orders into one position with one stop and a draggable take, and see the results in R and in money with a fee. A saved `.replay` file carries its own candles, so anyone opens it offline and gets the same trades and numbers. See [Replay](docs/replay.md).
 - **Alerts.** A price alert at the crosshair price (Alt+A) or an alert on a horizontal or trend line, crossing above, below or either way. Each fires once with an OS notification. They run while the app is open, on your machine only. See [Alerts](docs/alerts.md).
-- **An MCP server for AI agents.** `sandchart-mcp` gives Claude Code, Claude Desktop, Cursor and other MCP clients your candles, indicators, drawings, position outcomes, replay results and alerts, from the same local database as the app. No tool can trade. See [MCP server](docs/mcp.md).
+- **An MCP server for AI agents.** `sandchart-mcp` gives Claude Code, Claude Desktop, Cursor and other MCP clients your candles, indicators, drawings, position outcomes, replay results and alerts, from the same local database as the app. No tool can trade. See [MCP server](docs/mcp.md). The server is also listed on [Glama](https://glama.ai/mcp/servers/kennnyz/sandchart), where you can browse its tools and quality score.
 - **Look.** Candles, bars, line, area and Heikin Ashi; monochrome by default, with green and red or blue and orange presets (color otherwise only in numbers and indicator series), dark and light themes, English and Russian interface.
 - **Platforms.** macOS (Apple silicon and Intel), Windows and Linux.
 
