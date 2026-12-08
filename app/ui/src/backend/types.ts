@@ -200,6 +200,8 @@ export interface PositionBody {
 export type DrawingBody =
   | { kind: "trend"; a: Anchor; b: Anchor; extendLeft: boolean; extendRight: boolean }
   | { kind: "hline"; p: number }
+  /** A level from `a` on to the right. */
+  | { kind: "hray"; a: Anchor }
   | { kind: "rect"; a: Anchor; b: Anchor; extendRight: boolean }
   /** `levels`: 1..=16 ratios of the a-b range, each in -5..=5. */
   | { kind: "fib"; a: Anchor; b: Anchor; levels: number[] }

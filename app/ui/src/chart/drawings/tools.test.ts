@@ -21,20 +21,20 @@ const mover = (dx: number, dy: number): Mover => ({
 
 describe("registry", () => {
   it("lists the tools with distinct shortcuts and i18n keys", () => {
-    expect(TOOLS.map((t) => t.id)).toEqual(["trend", "ray", "extended", "hline", "fib", "rect", "long", "short", "note", "brush"]);
+    expect(TOOLS.map((t) => t.id)).toEqual(["trend", "ray", "extended", "hline", "hray", "fib", "rect", "long", "short", "note", "brush"]);
     expect(new Set(TOOLS.map((t) => t.id)).size).toBe(TOOLS.length);
     expect(new Set(TOOLS.map((t) => t.labelKey)).size).toBe(TOOLS.length);
     expect(new Set(TOOLS.map((t) => t.code)).size).toBe(TOOLS.length);
     expect(toolFor("trend")?.code).toBe("KeyT");
     expect(toolFor("hline")?.code).toBe("KeyH");
-    expect(TOOLS.map((t) => t.code)).toEqual(["KeyT", "KeyY", "KeyE", "KeyH", "KeyF", "KeyB", "KeyL", "KeyS", "KeyN", "KeyP"]);
+    expect(TOOLS.map((t) => t.code)).toEqual(["KeyT", "KeyY", "KeyE", "KeyH", "KeyJ", "KeyF", "KeyB", "KeyL", "KeyS", "KeyN", "KeyP"]);
     // Only the brush stays picked after a placement.
     expect(TOOLS.filter((t) => t.sticky).map((t) => t.kind)).toEqual(["brush"]);
   });
 
   it("puts every tool in a group, in rail order", () => {
     expect(TOOL_GROUPS.flatMap((g) => toolsOf(g).map((t) => t.id))).toEqual(TOOLS.map((t) => t.id));
-    expect(toolsOf("lines").map((t) => t.id)).toEqual(["trend", "ray", "extended", "hline"]);
+    expect(toolsOf("lines").map((t) => t.id)).toEqual(["trend", "ray", "extended", "hline", "hray"]);
     expect(toolsOf("positions").map((t) => t.id)).toEqual(["long", "short"]);
     expect(toolsOf("studies")).toEqual([]);
   });
@@ -66,6 +66,31 @@ describe("ray and extended line", () => {
     // The ray reaches the left edge of the plot.
     const g = toolFor("trend")!.layout(body, c) as { seg: number[] };
     expect(Math.min(g.seg[0]!, g.seg[2]!)).toBe(0);
+  });
+});
+
+describe("hray", () => {
+  const tool = toolFor("hray")!;
+  const body: DrawingBody = { kind: "hray", a: { t: c.t(400), p: 700 } };
+
+  it("is placed with one click and runs from its point to the right edge", () => {
+    expect(tool.placement.clicks).toBe(1);
+    expect(tool.create([at(400, 300)], c)).toEqual(body);
+    expect(tool.timeSpan(body)).toEqual([c.t(400), Infinity]);
+    expect(tool.axisPrices!(body)).toEqual([700]);
+    const g = tool.layout(body, c);
+    expect(tool.handles(g)).toEqual([{ x: 400, y: 300 }]);
+    expect(tool.hitTest(g, 990, 304, 6)).toBe(true);
+    expect(tool.hitTest(g, 396, 300, 6)).toBe(true);
+    // Not left of its point.
+    expect(tool.hitTest(g, 380, 300, 6)).toBe(false);
+    expect(tool.touches(g, { left: 500, top: 290, right: 600, bottom: 310 })).toBe(true);
+    expect(tool.touches(g, { left: 100, top: 290, right: 300, bottom: 310 })).toBe(false);
+  });
+
+  it("moves its point by the handle and by the body", () => {
+    expect(tool.moveHandle(body, 0, at(200, 100), false)).toEqual({ kind: "hray", a: { t: c.t(200), p: 900 } });
+    expect(tool.moveBy(body, mover(10, 50))).toEqual({ kind: "hray", a: { t: c.t(410), p: 650 } });
   });
 });
 
@@ -377,18 +402,16 @@ describe("on a log price scale", () => {
   const m = screenMover(lc, 30, 100);
   /** Screen y of every price of a body, in the order they appear. */
   const ys = (b: DrawingBody): number[] => {
-    switch (b.kind) {
-      case "hline":
-        return [lc.y(b.p)];
-      case "position":
-        return [lc.y(b.entry.p), lc.y(b.stop), lc.y(b.take)];
-      case "brush":
-        return b.points.map((p) => lc.y(p.p));
-      case "note":
-        return [];
-      default:
-        return [lc.y(b.a.p), lc.y(b.b.p)];
-    }
+    const isAnchor = (v: unknown): v is Anchor => typeof v === "object" && v !== null && "p" in v;
+    return Object.entries(b).flatMap(([k, v]) =>
+      isAnchor(v)
+        ? [lc.y(v.p)]
+        : Array.isArray(v) && v.every(isAnchor)
+          ? v.map((a) => lc.y(a.p))
+          : (k === "p" || k === "stop" || k === "take") && typeof v === "number"
+            ? [lc.y(v)]
+            : [],
+    );
   };
   const bodies: DrawingBody[] = [
     { kind: "hline", p: la(0, 300).p },
@@ -398,6 +421,7 @@ describe("on a log price scale", () => {
     { kind: "position", side: "long", entry: la(200, 500), stop: la(0, 600).p, take: la(0, 300).p, endT: lc.t(400) },
     { kind: "position", side: "short", entry: la(200, 500), stop: la(0, 400).p, take: la(0, 800).p, endT: lc.t(400) },
     { kind: "brush", points: [la(100, 100), la(150, 400), la(200, 250)] },
+    { kind: "hray", a: la(100, 300) },
   ];
 
   it("moves every price of a body by the same pixels, not by the same ticks", () => {

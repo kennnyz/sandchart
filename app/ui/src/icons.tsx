@@ -73,6 +73,15 @@ export const HorizontalLevelIcon = icon(
   </>,
 );
 
+/** A level from its anchor point on to the right. */
+export const HorizontalRayIcon = icon(
+  "HorizontalRayIcon",
+  <>
+    <path d="M7 12h14" />
+    <circle cx="5" cy="12" r="2" />
+  </>,
+);
+
 /** Retracement levels over the dashed move they are drawn on. */
 export const FibonacciIcon = icon(
   "FibonacciIcon",

@@ -1266,3 +1266,21 @@ test("ray_and_extended_line_are_trend_lines_that_run_to_the_edges", async ({ pag
   await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
   expect((await settled(page)).drawingsPainted).toBe(2);
 });
+
+test("horizontal_ray_runs_from_its_point_to_the_right", async ({ page }) => {
+  const plot = await openChart(page);
+  const cx = Math.round(plot.left + plot.width / 2);
+  const y = Math.round(plot.top + plot.height * 0.35);
+  await page.keyboard.press("Alt+KeyJ");
+  await expect(page.getByTestId("tool-group-lines")).toHaveAttribute("data-tool", "hray");
+  await page.mouse.click(cx, y);
+  const [ray] = await storedCount(page, 1);
+  expect(ray!.body.kind).toBe("hray");
+  await nextFrame(page);
+  expect(isBlue(await basePixel(page, cx + 200, y))).toBe(true);
+  expect(isBlue(await basePixel(page, cx - 200, y))).toBe(false);
+  await page.reload();
+  await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
+  expect((await settled(page)).drawingsPainted).toBe(1);
+  expect(isBlue(await basePixel(page, cx + 200, y))).toBe(true);
+});

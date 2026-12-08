@@ -494,6 +494,8 @@ export function mockValidateDrawing(d: DrawingInput): string | null {
       return checkPair(b.a, b.b);
     case "hline":
       return checkInt("price", b.p);
+    case "hray":
+      return checkInt("point a time", b.a.t) ?? checkInt("point a price", b.a.p);
     case "fib": {
       const bad = checkPair(b.a, b.b);
       if (bad) return bad;
@@ -552,17 +554,20 @@ function mockAtScale<D extends DrawingInput>(d: D, to: number): D | string {
     return r ?? 0;
   };
   const at = (a: { t: number; p: number }) => ({ t: a.t, p: px(a.p) });
-  const b = d.body;
-  const body: DrawingBody =
-    b.kind === "trend" || b.kind === "rect" || b.kind === "fib"
-      ? { ...b, a: at(b.a), b: at(b.b) }
-      : b.kind === "hline"
-        ? { ...b, p: px(b.p) }
-        : b.kind === "position"
-          ? { ...b, entry: at(b.entry), stop: px(b.stop), take: px(b.take) }
-          : b.kind === "brush"
-            ? { ...b, points: b.points.map(at) }
-            : b;
+  // Every price of a body: anchors, lists of anchors, and the price fields of a level or a position.
+  const isAnchor = (v: unknown): v is { t: number; p: number } => typeof v === "object" && v !== null && "t" in v && "p" in v;
+  const body = Object.fromEntries(
+    Object.entries(d.body).map(([k, v]) => [
+      k,
+      isAnchor(v)
+        ? at(v)
+        : Array.isArray(v) && v.length > 0 && v.every(isAnchor)
+          ? v.map(at)
+          : (k === "p" || k === "stop" || k === "take") && typeof v === "number"
+            ? px(v)
+            : v,
+    ]),
+  ) as DrawingBody;
   if (!fits) return `at price scale ${to}: its prices do not fit the new tick size`;
   const r = { ...d, priceScale: to, body };
   const bad = mockValidateDrawing(r);

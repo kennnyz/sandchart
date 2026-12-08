@@ -5,6 +5,7 @@ import type { Coords } from "./geometry";
 import { brushTool } from "./tools/brush";
 import { fibTool } from "./tools/fib";
 import { hlineTool } from "./tools/hline";
+import { hrayTool } from "./tools/hray";
 import { noteTool } from "./tools/note";
 import { longTool, shortTool } from "./tools/position";
 import { rectTool } from "./tools/rect";
@@ -131,6 +132,7 @@ export const TOOLS: readonly ToolDef[] = [
   erase(rayTool),
   erase(extendedTool),
   erase(hlineTool),
+  erase(hrayTool),
   erase(fibTool),
   erase(rectTool),
   erase(longTool),

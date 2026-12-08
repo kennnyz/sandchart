@@ -56,6 +56,10 @@ pub enum DrawingBody {
     Hline {
         p: i64,
     },
+    /// A level from `a` on to the right.
+    Hray {
+        a: Anchor,
+    },
     Rect {
         a: Anchor,
         b: Anchor,
@@ -149,6 +153,7 @@ pub fn validate(d: &Drawing) -> Result<(), String> {
     match &d.body {
         DrawingBody::Trend { a, b, .. } | DrawingBody::Rect { a, b, .. } => check_pair(*a, *b),
         DrawingBody::Hline { p } => check_int("price", *p),
+        DrawingBody::Hray { a } => check_anchor("point a", *a),
         DrawingBody::Fib { a, b, levels } => {
             check_pair(*a, *b)?;
             if levels.is_empty() || levels.len() > MAX_FIB_LEVELS {
@@ -233,6 +238,7 @@ impl Drawing {
                 extend_right: *extend_right,
             },
             DrawingBody::Hline { p } => DrawingBody::Hline { p: px(*p)? },
+            DrawingBody::Hray { a } => DrawingBody::Hray { a: anchor(*a)? },
             DrawingBody::Rect { a, b, extend_right } => DrawingBody::Rect {
                 a: anchor(*a)?,
                 b: anchor(*b)?,
@@ -371,6 +377,7 @@ mod tests {
         for body in [
             trend(),
             DrawingBody::Hline { p: 5 },
+            DrawingBody::Hray { a: at(3, 5) },
             fib(vec![0.236]),
             position(Side::Long, 90, 100, 120, 1_001),
             brush(3),
