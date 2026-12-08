@@ -9,6 +9,7 @@
 - Chart types: candles, bars, line, area and Heikin Ashi (Alt+1..5). On Heikin Ashi the last price, legend, crosshair, ruler, magnet, alerts and replay orders keep real prices.
 - Candle colour presets: monochrome (default), green and red, blue and orange.
 - Volume over the price, in its own pane, or hidden; Alt+V hides and shows it.
+- Built-in indicators: VWAP with deviation bands (anchored to the UTC day, week, month or year), ATR (optionally in percent of the price), Stochastic (slow, 14/3/3, with 80/20 levels) and a moving average of volume drawn over the volume bars. RSI shows levels at 70 and 30. See [Built-in indicators](docs/indicators.md#built-in-indicators).
 - The last pair, timeframe, log scale and chart type are restored on start.
 - Chart menu on right click, and a countdown to the candle close under the last price.
 - Chart image: save to a file or copy to the clipboard with the camera button, Alt+C or the chart menu.
