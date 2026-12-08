@@ -95,7 +95,9 @@ export function channelOffset(a: Anchor, b: Anchor, c: Anchor): number | null {
 export function channelParallel(a: Anchor, b: Anchor, c: Anchor, log?: boolean): [Anchor, Anchor] | null {
   if (!log) {
     const d = channelOffset(a, b, c);
-    return d === null ? null : [{ t: a.t, p: a.p + d }, { t: b.t, p: b.p + d }];
+    if (d === null) return null;
+    const [pa, pb] = [a.p + d, b.p + d];
+    return Math.abs(pa) <= Number.MAX_SAFE_INTEGER && Math.abs(pb) <= Number.MAX_SAFE_INTEGER ? [{ t: a.t, p: pa }, { t: b.t, p: pb }] : null;
   }
   if (a.t === b.t || c.p <= 0) return null;
   const base = logValue(a.p, b.p, c.t - a.t, b.t - a.t);

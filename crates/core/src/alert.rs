@@ -354,13 +354,16 @@ pub fn channel_offset(a: Anchor, b: Anchor, c: Anchor) -> Option<i64> {
 /// them by [`channel_offset`]; a log one multiplies them by the ratio of `c`'s price to the
 /// base line's (before rounding) at `c`'s time, each rounded as [`Level::at`], so the
 /// channel keeps its width as a price ratio. `None` when the base line has one time, a
-/// price is zero or less on a log channel, or an anchor falls outside one tick to
-/// ±(2^53 - 1).
+/// price is zero or less on a log channel, or a shifted anchor falls outside ±(2^53 - 1)
+/// (on a log channel, outside one tick to 2^53 - 1).
 pub fn channel_parallel(a: Anchor, b: Anchor, c: Anchor, log: bool) -> Option<(Anchor, Anchor)> {
     if !log {
         let d = channel_offset(a, b, c)?;
-        let shift = |x: Anchor| Anchor { t: x.t, p: x.p + d };
-        return Some((shift(a), shift(b)));
+        let shift = |x: Anchor| {
+            let p = x.p.checked_add(d)?;
+            (p.unsigned_abs() <= JS_SAFE_MAX.unsigned_abs()).then_some(Anchor { t: x.t, p })
+        };
+        return Some((shift(a)?, shift(b)?));
     }
     if a.t == b.t || c.p <= 0 {
         return None;
