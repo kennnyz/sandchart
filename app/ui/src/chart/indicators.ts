@@ -63,9 +63,20 @@ export function layoutPanes(
   return { priceH, volume: volumeH > 0 ? { top: priceH, height: vh } : null, panes };
 }
 
+/**
+ * Modules whose lines the chart draws over the volume bars, on their scale, instead of in
+ * an own pane. Contract 0.1 has no volume pane, so they declare `own`.
+ */
+const VOLUME_MODULES: ReadonlySet<string> = new Set(["builtin.volume_ma"]);
+
+/** True when the module's lines go over the volume bars. */
+export function drawsOnVolume(moduleId: string): boolean {
+  return VOLUME_MODULES.has(moduleId);
+}
+
 /** True when the layer has anything to draw in an own pane (so it gets one). */
 export function hasOwnPane(layer: IndicatorLayer): boolean {
-  return layer.error === null && layer.meta.series.some((s) => s.pane === "own");
+  return layer.error === null && !drawsOnVolume(layer.meta.id) && layer.meta.series.some((s) => s.pane === "own");
 }
 
 /** The `values` of series `id`, or null when it has none (markers, band, missing). */

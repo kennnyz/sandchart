@@ -147,6 +147,197 @@ fn macd_matches_reference() {
     );
 }
 
+#[test]
+fn rsi_levels_are_constant() {
+    let rt = runtime();
+    let out = builtin(&rt, "builtin.rsi")
+        .compute(&[], &sample_bars(50))
+        .unwrap();
+    assert!(values(&out, "upper").iter().all(|v| *v == 70.0));
+    assert!(values(&out, "lower").iter().all(|v| *v == 30.0));
+}
+
+fn param(id: &str, v: ParamValue) -> (String, ParamValue) {
+    (id.to_string(), v)
+}
+
+fn choice(id: &str, v: &str) -> (String, ParamValue) {
+    param(id, ParamValue::Choice(v.into()))
+}
+
+#[test]
+fn atr_matches_reference() {
+    check("builtin.atr", &[], &[("atr", "atr14")]);
+    check(
+        "builtin.atr",
+        &[choice("smoothing", "sma")],
+        &[("atr", "atr14_sma")],
+    );
+    check(
+        "builtin.atr",
+        &[choice("smoothing", "ema")],
+        &[("atr", "atr14_ema")],
+    );
+    check(
+        "builtin.atr",
+        &[param("percent", ParamValue::Boolean(true))],
+        &[("atr", "atr14_pct")],
+    );
+}
+
+#[test]
+fn stoch_matches_reference() {
+    check("builtin.stoch", &[], &[("k", "stoch_k"), ("d", "stoch_d")]);
+}
+
+#[test]
+fn stoch_flat_range_is_fifty() {
+    let rt = runtime();
+    let flat: Vec<Bar> = sample_bars(30)
+        .into_iter()
+        .map(|b| Bar {
+            open: 100.0,
+            high: 100.0,
+            low: 100.0,
+            close: 100.0,
+            ..b
+        })
+        .collect();
+    let out = builtin(&rt, "builtin.stoch").compute(&[], &flat).unwrap();
+    // %K is defined from bar 14 + 3 - 2, %D two bars later.
+    assert!(values(&out, "k")[15..].iter().all(|v| *v == 50.0));
+    assert!(values(&out, "d")[17..].iter().all(|v| *v == 50.0));
+    assert!(values(&out, "upper").iter().all(|v| *v == 80.0));
+    assert!(values(&out, "lower").iter().all(|v| *v == 20.0));
+}
+
+#[test]
+fn levels_must_be_ordered() {
+    let rt = runtime();
+    for id in ["builtin.stoch", "builtin.rsi"] {
+        let params = [
+            param("upper", ParamValue::Float(40.0)),
+            param("lower", ParamValue::Float(40.0)),
+        ];
+        match builtin(&rt, id).compute(&params, &sample_bars(50)) {
+            Err(RunError::Indicator(msg)) => {
+                assert_eq!(msg, "the lower level must be below the upper level")
+            }
+            other => panic!("{id}: expected an indicator error, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn stoch_fuel_budget_at_the_longest_period() {
+    let rt = runtime();
+    let out = builtin(&rt, "builtin.stoch")
+        .compute(&[param("k", ParamValue::Int(500))], &sample_bars(100_000))
+        .unwrap();
+    println!("stoch k=500 fuel on 100k bars: {}", out.fuel_used);
+    assert!(
+        out.fuel_used < DEFAULT_FUEL / 4,
+        "Stochastic used {} of {DEFAULT_FUEL} fuel",
+        out.fuel_used
+    );
+}
+
+/// The reference bars with times `step` ms apart from the first bar's time.
+fn respaced(bars: &[Bar], step: i64) -> Vec<Bar> {
+    let t0 = bars[0].time;
+    bars.iter()
+        .enumerate()
+        .map(|(i, b)| Bar {
+            time: t0 + i as i64 * step,
+            ..*b
+        })
+        .collect()
+}
+
+fn check_vwap(bars: &[Bar], params: &[(String, ParamValue)], pairs: &[(&str, &str)]) {
+    let rt = runtime();
+    let reference = Reference::load();
+    let out = builtin(&rt, "builtin.vwap").compute(params, bars).unwrap();
+    for (series, column) in pairs {
+        assert_matches(
+            &format!("vwap {params:?}/{series}"),
+            values(&out, series),
+            reference.column(column),
+        );
+    }
+}
+
+#[test]
+fn vwap_matches_reference() {
+    const DAY: i64 = 86_400_000;
+    let r = Reference::load();
+    // Hourly bars: `auto` is the UTC day; band 3 is off by default.
+    check_vwap(
+        &r.bars,
+        &[],
+        &[
+            ("vwap", "vwap"),
+            ("upper1", "vwap_u1"),
+            ("lower1", "vwap_l1"),
+            ("upper2", "vwap_u2"),
+            ("lower2", "vwap_l2"),
+        ],
+    );
+    let rt = runtime();
+    let out = builtin(&rt, "builtin.vwap").compute(&[], &r.bars).unwrap();
+    assert!(values(&out, "upper3").iter().all(|v| v.is_nan()));
+    check_vwap(&r.bars, &[choice("anchor", "day")], &[("vwap", "vwap")]);
+    check_vwap(
+        &r.bars,
+        &[choice("anchor", "week")],
+        &[("vwap", "vwap_week")],
+    );
+    // Daily bars: `auto` is the month.
+    let days = respaced(&r.bars, DAY);
+    check_vwap(
+        &days,
+        &[],
+        &[
+            ("vwap", "vwap_d"),
+            ("upper1", "vwap_d_u1"),
+            ("lower1", "vwap_d_l1"),
+        ],
+    );
+    check_vwap(&days, &[choice("anchor", "month")], &[("vwap", "vwap_d")]);
+    check_vwap(
+        &days,
+        &[choice("anchor", "year")],
+        &[("vwap", "vwap_d_year")],
+    );
+    // Weekly bars: `auto` is the year.
+    check_vwap(&respaced(&r.bars, 7 * DAY), &[], &[("vwap", "vwap_w")]);
+}
+
+#[test]
+fn vwap_starts_at_the_first_period_inside_the_data() {
+    let r = Reference::load();
+    let rt = runtime();
+    let out = builtin(&rt, "builtin.vwap").compute(&[], &r.bars).unwrap();
+    let v = values(&out, "vwap");
+    // The bars start at 22:13 UTC; the bar at 00:13 begins the first full day.
+    assert!(v[0].is_nan() && v[1].is_nan());
+    assert!(v[2].is_finite());
+    // A new period's first bar sits on its own price, with no deviation.
+    let hlc3 = (r.bars[2].high + r.bars[2].low + r.bars[2].close) / 3.0;
+    assert_eq!(v[2], hlc3);
+    assert_eq!(values(&out, "upper1")[2], hlc3);
+}
+
+#[test]
+fn volume_ma_matches_reference() {
+    check("builtin.volume_ma", &[], &[("ma", "vol_sma20")]);
+    check(
+        "builtin.volume_ma",
+        &[choice("average", "ema")],
+        &[("ma", "vol_ema20")],
+    );
+}
+
 /// Marker indexes of a series, with the text of each, and the shape check.
 fn markers(out: &sandchart_indicators::Output, id: &str) -> Vec<(usize, String)> {
     match &out.series.iter().find(|s| s.id == id).unwrap().data {
@@ -354,7 +545,8 @@ fn best_total(bars: &[Bar]) -> Duration {
 #[ignore = "timing; run in release: cargo test --release -p sandchart-indicators --test builtins -- --ignored perf_"]
 fn perf_builtins_100k() {
     let best = best_total(&sample_bars(100_000));
-    let budget = Duration::from_millis(50).mul_f64(slack());
+    // The six built-ins of 0.8 took about 50 ms here; the four of 0.8.1 add about 35.
+    let budget = Duration::from_millis(100).mul_f64(slack());
     println!("100k bars, best of 5: {best:?} (budget {budget:?})");
     assert!(best < budget, "{best:?} >= {budget:?}");
 }

@@ -2,7 +2,7 @@ import { Eye, EyeOff, Settings2, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import type { IndicatorInfo, IndicatorInstance, ParamValue } from "../backend/types";
 import { formatValue } from "../chart/format";
-import { hasOwnPane, layoutPanes } from "../chart/indicators";
+import { drawsOnVolume, hasOwnPane, layoutPanes } from "../chart/indicators";
 import { priceRowsTop } from "../chart/snapshot";
 import { TIME_AXIS_HEIGHT, VOLUME_HEIGHT, type ChartTheme } from "../chart/theme";
 import { t } from "../i18n";
@@ -26,6 +26,8 @@ export interface IndicatorLegendProps {
   below?: number;
   /** The row of the volume pane; given only when the volume has a pane of its own. */
   volume?: ReactNode;
+  /** The volume is not drawn, so neither are the lines that go over it. */
+  volumeHidden?: boolean;
   onSettings: (instance: string, row: HTMLElement) => void;
 }
 
@@ -76,7 +78,7 @@ interface RowProps extends Omit<IndicatorLegendProps, "hostHeight" | "prices"> {
   action: (p: Promise<void>) => void;
 }
 
-function Row({ state, values, theme, priceScale, showValues, onSettings, inst, action }: RowProps) {
+function Row({ state, values, theme, priceScale, showValues, volumeHidden, onSettings, inst, action }: RowProps) {
   const info = state.info(inst.moduleId);
   const name = info?.meta.name ?? inst.moduleId;
   const result = inst.hidden ? undefined : state.result(inst.instance);
@@ -115,6 +117,11 @@ function Row({ state, values, theme, priceScale, showValues, onSettings, inst, a
             </span>
           );
         })}
+      {volumeHidden && drawsOnVolume(inst.moduleId) && (
+        <span className="ind-badge" data-testid="indicator-volume-hidden">
+          {t("indicators.volumeHidden")}
+        </span>
+      )}
       {info?.repaints && (
         <span className="ind-badge" data-testid="indicator-repaints">
           {t("indicators.repaints")}

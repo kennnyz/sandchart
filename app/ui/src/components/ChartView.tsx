@@ -1091,6 +1091,7 @@ export function ChartView({
           prices={legendPrices}
           showValues={legendValues}
           below={showNotice ? NOTICE_HEIGHT : 0}
+          volumeHidden={volumeMode === "hidden"}
           volume={
             volumeMode === "pane" && (
               <span>

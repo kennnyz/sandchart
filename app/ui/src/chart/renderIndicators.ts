@@ -1,6 +1,6 @@
 import type { Marker, SeriesSpec } from "../backend/types";
 import { formatPrice } from "./format";
-import { seriesValues, type IndicatorLayer } from "./indicators";
+import { drawsOnVolume, seriesValues, type IndicatorLayer } from "./indicators";
 import type { FrameInput, RenderBuffers } from "./render";
 import type { PriceScale } from "./scale";
 import type { ChartTheme } from "./theme";
@@ -55,7 +55,7 @@ interface Ctx2 {
   dpr: number;
   first: number;
   last: number;
-  scale: PriceScale;
+  scale: Pick<PriceScale, "toY">;
   /** Multiplier from series values to `scale` units. */
   mul: number;
   /** Pane top in CSS px. */
@@ -195,6 +195,31 @@ export function drawPriceSeries(f: FrameInput, ind: IndicatorFrame, first: numbe
   for (let i = 0; i < ind.layers.length; i++) {
     const offset = drawable(ind, i);
     if (offset !== null) drawLayerSeries(c, f.theme, ind.layers[i]!, offset, "price");
+  }
+}
+
+/**
+ * Lines of the volume modules over the volume bars drawn from row `bottom` (CSS px) up to
+ * `height` for `vMax`, the largest volume on screen in quantity ticks; the caller clips.
+ */
+export function drawVolumeSeries(
+  f: FrameInput,
+  ind: IndicatorFrame,
+  first: number,
+  last: number,
+  plotW: number,
+  bottom: number,
+  height: number,
+  vMax: number,
+): void {
+  if (vMax <= 0 || height <= 0) return;
+  const scale = { toY: (v: number) => height - (v / vMax) * height };
+  const mul = 10 ** (f.qtyScale ?? 0);
+  const c: Ctx2 = { ctx: f.ctx, view: f.view, plotW, dpr: f.dpr, first, last, scale, mul, top: bottom - height };
+  for (let i = 0; i < ind.layers.length; i++) {
+    const offset = drawable(ind, i);
+    const layer = ind.layers[i]!;
+    if (offset !== null && drawsOnVolume(layer.meta.id)) drawLayerSeries(c, f.theme, layer, offset, "own");
   }
 }
 
