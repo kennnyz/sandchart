@@ -168,6 +168,8 @@ export class Chart {
   /** Formats the time left until the last candle closes; null shows no countdown. */
   private countdown: ((ms: number) => string) | null = null;
   private countdownTimer = 0;
+  /** The base frame left room for the countdown under the last price. */
+  private countdownShown = false;
   private instrument: Instrument | null = null;
   private tf: TimeframeCode = "1h";
   private atHistoryStart = false;
@@ -426,9 +428,19 @@ export class Chart {
     this.countdownTimer = 0;
     if (!this.countdown || this.destroyed || document.hidden) return;
     this.countdownTimer = window.setTimeout(() => {
-      this.invalidateOverlay();
+      // Past the close the label loses its second line until the next candle comes.
+      if ((this.countdownLeft() !== null) !== this.countdownShown) this.invalidate();
+      else if (this.countdownShown) this.invalidateOverlay();
       this.scheduleCountdown();
     }, 1000 - (now() % 1000));
+  }
+
+  /** Milliseconds until the last candle closes, or null: no countdown, no candle, or past its close. */
+  private countdownLeft(): number | null {
+    const s = this.series;
+    if (!this.countdown || s.count === 0) return null;
+    const left = closeTime(this.tf, s.time[s.count - 1]!) - now();
+    return left > 0 ? left : null;
   }
 
   /** Volume over the price, in a pane of its own under it, or not drawn; the legend keeps it. */
@@ -1060,8 +1072,9 @@ export class Chart {
       indicators: this.ind,
       volume: this.volumeMode,
       qtyScale: this.instrument?.qtyScale ?? 0,
-      countdown: this.countdown !== null && s.count > 0,
+      countdown: this.countdownLeft() !== null,
     };
+    this.countdownShown = f.countdown === true;
     draw(f, this.buffers);
     const coords = this.paintLayers(f, this.buffers, true);
     const dbgMarks = chartDebug();
@@ -1199,9 +1212,9 @@ export class Chart {
         this.replay.paintPick(octx, x, plotW, plotH, this.dpr, this.theme);
       }
       // Under the crosshair's price label, which covers it.
-      const s = this.series;
-      if (this.countdown && s.count > 0 && Number.isFinite(this.buffers.countdownY)) {
-        countdown = this.countdown(closeTime(this.tf, s.time[s.count - 1]!) - now());
+      const left = this.countdownShown ? this.countdownLeft() : null;
+      if (this.countdown && left !== null && Number.isFinite(this.buffers.countdownY)) {
+        countdown = this.countdown(left);
         drawCountdown(octx, f, this.buffers, countdown);
       }
     });

@@ -343,6 +343,13 @@ for (const lang of ["en", "ru"] as const) {
     await expect.poll(async () => (await countdownDebug(page)).countdown).toBe("41:07");
     await shot(page, info, `countdown-1h-${lang}`);
 
+    // Past the close with no new candle yet: no countdown rather than a stuck 00:00.
+    await openApp(page, `?mockLatency=10&now=${open + 3600_000 + 5000}`);
+    await expect.poll(async () => (await countdownDebug(page)).lastBarTime).toBe(open);
+    await page.waitForTimeout(1200);
+    expect((await countdownDebug(page)).countdown).toBeNull();
+    await shot(page, info, `countdown-past-close-${lang}`);
+
     // A week: days and hours.
     await page.locator(".timeframes .tf", { hasText: /^1W$/ }).click();
     await expect.poll(async () => (await countdownDebug(page)).countdown).toMatch(lang === "en" ? /^\d+d \d\dh$/ : /^\d+д \d\dч$/);
@@ -362,14 +369,17 @@ for (const lang of ["en", "ru"] as const) {
 
 test("the_countdown_is_off_in_the_settings_and_in_a_replay", async ({ page }) => {
   await openApp(page);
-  await expect.poll(async () => (await countdownDebug(page)).countdown).toBe("00:00");
+  await expect.poll(async () => (await countdownDebug(page)).lastBarTime).not.toBeNull();
+  const open = (await countdownDebug(page)).lastBarTime!;
+  await openApp(page, `?mockLatency=10&now=${open + 60_000}`);
+  await expect.poll(async () => (await countdownDebug(page)).countdown).toBe("59:00");
   // Ticking: a frame of the overlay every second.
   const before = (await countdownDebug(page)).overlayDraws;
   await expect.poll(async () => (await countdownDebug(page)).overlayDraws, { timeout: 4000 }).toBeGreaterThan(before + 1);
   await page.getByTestId("replay-button").click();
   await expect.poll(async () => (await countdownDebug(page)).countdown).toBeNull();
   await page.keyboard.press("Escape");
-  await expect.poll(async () => (await countdownDebug(page)).countdown).toBe("00:00");
+  await expect.poll(async () => (await countdownDebug(page)).countdown).toBe("59:00");
   await page.evaluate(() => {
     const all = JSON.parse(localStorage.getItem("sandchart.mock.settings") ?? "{}") as Record<string, unknown>;
     localStorage.setItem("sandchart.mock.settings", JSON.stringify({ ...all, "chart.countdown": false }));

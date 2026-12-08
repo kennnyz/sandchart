@@ -137,7 +137,7 @@ export function formatValue(v: number, decimals: number): string {
 
 /**
  * Time left until a candle closes: MM:SS under an hour, HH:MM:SS under a day, then whole
- * days and hours through `days` ("2d 03h"). Never below zero: 00:00 until the next candle comes.
+ * days and hours through `days` ("2d 03h"). Never below zero; the chart hides it past the close.
  */
 export function formatCountdown(ms: number, days: (d: number, h: string) => string): string {
   const s = Math.max(0, Math.floor(ms / 1000));
