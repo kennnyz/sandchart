@@ -1174,6 +1174,47 @@
       "error": "candle 1: open time 7230000 is not on the 1h grid"
     },
     {
+      "name": "a 3d file opens on the pair's own grid: BTCUSDT's 3d candles open on days 20785, 20788, … (1 modulo 3), not on the epoch's",
+      "file": {
+        "version": 2,
+        "instrument": {"source": "binance", "symbol": "BTCUSDT", "base": "BTC", "quote": "USDT", "priceScale": 2, "qtyScale": 5},
+        "base": "3d",
+        "start": 1796342400000,
+        "cut": 1796860800000,
+        "sha256": "94f46a370100b3046ef9a9620e7fbd2331b0e4af7979630abbd726b8bee730ef",
+        "commands": [{"kind": "open", "time": 1796342400000, "side": "long", "stop": 90, "take": 120}],
+        "candles": [
+          [1795824000000, 100, 101, 99, 100, 7],
+          [1796083200000, 100, 105, 95, 100, 7],
+          [1796342400000, 100, 121, 99, 118, 7],
+          [1796601600000, 118, 119, 110, 115, 7]
+        ]
+      },
+      "expect": {
+        "trades": [
+          {"side": "long", "entryTime": 1796083200000, "entryFillTime": 1796342400000, "entryPrice": 100, "initialStop": 90, "stop": 90, "take": 120, "exitTime": 1796342400000, "exitFillTime": 1796601600000, "exitPrice": 120, "reason": "take", "ambiguous": false, "r": 2}
+        ],
+        "stats": {"count": 1, "wins": 1, "losses": 0, "winRate": 1, "totalR": 2, "averageR": 2, "profitFactor": null, "maxDrawdownR": 0, "longestLosingStreak": 0}
+      }
+    },
+    {
+      "name": "a 3d candle a day off the grid of the file's first candle is refused",
+      "file": {
+        "version": 2,
+        "instrument": {"source": "binance", "symbol": "BTCUSDT", "base": "BTC", "quote": "USDT", "priceScale": 2, "qtyScale": 5},
+        "base": "3d",
+        "start": 1796083200000,
+        "cut": 1796083200000,
+        "sha256": "0be64eab2e1eb08688097ac4ae6d8bc289a23a5f07c08dc068a9e2a48cd33d15",
+        "commands": [],
+        "candles": [
+          [1795824000000, 100, 101, 99, 100, 7],
+          [1796169600000, 100, 105, 95, 100, 7]
+        ]
+      },
+      "error": "candle 1: open time 1796169600000 is not on the 3d grid"
+    },
+    {
       "name": "a version 2 month candle that does not open on the 1st is refused",
       "file": {
         "version": 2,
