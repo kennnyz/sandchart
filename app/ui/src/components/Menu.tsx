@@ -1,3 +1,4 @@
+import { Check } from "lucide-react";
 import type { Icon } from "../icons";
 import { hasRing, restoreFocus } from "../focus";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
@@ -133,6 +134,7 @@ export function Menu({ items, label, testId, x, y, width, height, fixed, compact
             {Icon ? <Icon size={14} strokeWidth={1.75} aria-hidden="true" /> : <span className="ctx-menu-blank" aria-hidden="true" />}
             <span className="ctx-menu-label">{item.label}</span>
             {item.shortcut && <kbd className="ctx-menu-key">{item.shortcut}</kbd>}
+            {item.checked && <Check className="ctx-menu-check" size={13} strokeWidth={2} aria-hidden="true" />}
           </button>
         );
       })}

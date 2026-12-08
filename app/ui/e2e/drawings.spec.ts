@@ -151,6 +151,9 @@ test("tool_groups_open_a_list_and_keep_the_last_pick", async ({ page }) => {
   const menu = page.getByTestId("tool-menu-lines");
   await expect(menu).toBeVisible();
   await expect(page.getByTestId("tool-menu-lines-trend")).toHaveAttribute("aria-checked", "true");
+  // The group's tool shows a check, the others none.
+  await expect(menu.locator(".ctx-menu-check")).toHaveCount(1);
+  await expect(page.getByTestId("tool-menu-lines-trend").locator(".ctx-menu-check")).toBeVisible();
   await expect(lines).toHaveAttribute("aria-pressed", "false");
   await expect(page.getByTestId("tool-menu-lines-trend")).toBeFocused();
   await page.keyboard.press("ArrowDown");

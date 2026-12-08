@@ -2440,6 +2440,13 @@ button.settings-row:hover {
 .ctx-menu-item:focus-visible {
   background: var(--fg-8);
 }
+/* The choice in force (a group's tool): filled, with a check. */
+.ctx-menu-item[aria-checked="true"] {
+  background: var(--fg-8);
+}
+.ctx-menu-item[aria-checked="true"] svg {
+  color: var(--fg);
+}
 .ctx-menu-item:disabled {
   color: var(--muted);
   opacity: 0.6;
