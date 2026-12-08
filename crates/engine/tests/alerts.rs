@@ -561,6 +561,80 @@ async fn a_trend_line_alert_fires_when_the_line_meets_the_price() {
 }
 
 #[tokio::test]
+async fn a_channel_alert_above_fires_on_the_upper_edge_only() {
+    let mut f = fixture(&["BTCUSDT"]).await;
+    let e = &f.engine;
+    // A flat channel from 10 000 (the base) to 10 100 (the parallel), extended right.
+    let body = DrawingBody::Channel {
+        a: Anchor { t: NOW, p: 10_000 },
+        b: Anchor {
+            t: NOW + 100_000,
+            p: 10_000,
+        },
+        c: Anchor { t: NOW, p: 10_100 },
+        extend_left: false,
+        extend_right: true,
+        mid: true,
+    };
+    e.save_drawing(drawing("c1", "BTCUSDT", body))
+        .await
+        .unwrap();
+    let alert = Alert {
+        direction: Direction::Above,
+        ..line_alert("a", "BTCUSDT", "c1")
+    };
+    e.set_alert(alert).await.unwrap();
+    until("the alert stream opens", || {
+        !f.provider.open("BTCUSDT").is_empty()
+    })
+    .await;
+    let p = &f.provider;
+    p.send("BTCUSDT", Timeframe::M1, bar(0, 10_050, 10_050, 10_050));
+    // A dip to the lower edge does not count for `above`.
+    p.send("BTCUSDT", Timeframe::M1, bar(0, 10_000, 10_050, 10_020));
+    none_fired(&mut f.events).await;
+    p.send("BTCUSDT", Timeframe::M1, bar(0, 10_000, 10_100, 10_100));
+    assert_eq!(
+        next_fired(&mut f.events).await.triggered_price,
+        Some(10_100)
+    );
+}
+
+#[tokio::test]
+async fn a_horizontal_ray_alert_is_silent_before_its_anchor() {
+    let mut f = fixture(&["BTCUSDT"]).await;
+    let e = &f.engine;
+    let body = DrawingBody::Hray {
+        a: Anchor {
+            t: NOW + 50_000,
+            p: 10_000,
+        },
+    };
+    e.save_drawing(drawing("r1", "BTCUSDT", body))
+        .await
+        .unwrap();
+    e.set_alert(line_alert("a", "BTCUSDT", "r1")).await.unwrap();
+    until("the alert stream opens", || {
+        !f.provider.open("BTCUSDT").is_empty()
+    })
+    .await;
+    let p = &f.provider;
+    p.send("BTCUSDT", Timeframe::M1, bar(0, 9_990, 9_990, 9_990));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    // Before the ray starts the price passes its level unseen.
+    p.send("BTCUSDT", Timeframe::M1, bar(0, 9_990, 10_010, 10_010));
+    none_fired(&mut f.events).await;
+    f.clock.store(NOW + 60_000, Ordering::Relaxed);
+    p.send("BTCUSDT", Timeframe::M1, bar(0, 9_990, 10_010, 9_990));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    p.send("BTCUSDT", Timeframe::M1, bar(0, 9_990, 10_020, 10_005));
+    assert_eq!(
+        next_fired(&mut f.events).await.triggered_price,
+        Some(10_005)
+    );
+}
+
+#[tokio::test]
 async fn arming_past_the_pair_cap_is_refused() {
     let symbols: Vec<String> = (0..=MAX_ALERT_PAIRS).map(|i| format!("P{i}")).collect();
     let refs: Vec<&str> = symbols.iter().map(String::as_str).collect();

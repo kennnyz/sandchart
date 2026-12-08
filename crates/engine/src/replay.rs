@@ -13,12 +13,12 @@ use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, MutexGuard, PoisonError};
 
-use crate::alerts::drawing_level;
+use crate::alerts::drawing_body;
 use crate::chart::fetch_window;
 use crate::{Engine, EngineError, PAGE, Shared, blocking, lock};
 use sandchart_core::agent::Anon;
 use sandchart_core::aggregate::aggregate;
-use sandchart_core::alert::{Level, touches, zone_touch};
+use sandchart_core::alert::{Level, Watch, zone_touch};
 use sandchart_core::drawing::Anchor;
 use sandchart_core::marks::{self, MarkBody, MarksView, Shape, ViewIndicator};
 use sandchart_core::orders::{Account, Cancelled, OrderSide, PendingOrder, PositionView};
@@ -346,8 +346,8 @@ enum Check {
 
 /// What a touch step watches.
 enum Target {
-    /// A level or a trend line ([`touches`]).
-    Line(Level),
+    /// A level, a line or the edges of a channel ([`Watch::touch`]).
+    Line(Watch),
     /// A zone of the session ([`zone_touch`]).
     Zone {
         a: Anchor,
@@ -1325,21 +1325,23 @@ impl Engine {
                 let shape = self.with_session(|s| Ok(s.drawing(&drawing)))?;
                 let target = match shape {
                     Some(Shape::Zone { a, b, extend_right }) => Target::Zone { a, b, extend_right },
-                    Some(line) => Target::Line(line.level().expect("a level or a trend")),
+                    Some(line) => {
+                        Target::Line(Watch::One(line.level().expect("a level or a trend")))
+                    }
                     None => {
                         let (key, id) = (pair.clone(), drawing.clone());
-                        let level = blocking(&self.shared.store, move |s| {
-                            drawing_level(s, &key, scale, &id)
+                        let body = blocking(&self.shared.store, move |s| {
+                            drawing_body(s, &key, scale, &id)
                         })
                         .await?
-                        .map_err(EngineError::Replay)?
-                        .ok_or_else(|| {
+                        .map_err(EngineError::Replay)?;
+                        let watch = Watch::of_drawing(&body).ok_or_else(|| {
                             EngineError::Replay(
                                 "a step can stop at a touch of a horizontal or a trend line only"
                                     .into(),
                             )
                         })?;
-                        Target::Line(level)
+                        Target::Line(watch)
                     }
                 };
                 Check::Touch { drawing, target }
@@ -1385,9 +1387,7 @@ impl Engine {
             let candidate = match &check {
                 Check::Plain => None,
                 Check::Touch { drawing, target } => match target {
-                    Target::Line(level) => touches(level, &st.bar, st.prev_close)
-                        .then(|| level.at(st.bar.open_time))
-                        .flatten(),
+                    Target::Line(watch) => watch.touch(&st.bar, st.prev_close),
                     Target::Zone { a, b, extend_right } => {
                         zone_touch(*a, *b, *extend_right, &st.bar)
                     }
@@ -1980,7 +1980,8 @@ impl Engine {
         blocking(&self.shared.store, move |s| {
             let mut out = Vec::new();
             for d in s.drawings(&pair)? {
-                if let Ok(Some(level)) = drawing_level(s, &pair, scale, &d.id)? {
+                let level = drawing_body(s, &pair, scale, &d.id)?.ok();
+                if let Some(level) = level.as_ref().and_then(Level::of_drawing) {
                     out.push((d.id, level));
                 }
             }
@@ -2952,6 +2953,40 @@ mod tests {
             open(&engine, shaped(40), close_of(2), close_of(2));
             let got = engine.replay_step_until(touch("short"), 5).await.unwrap();
             assert_eq!(got, outcome(close_of(7), 5, Stopped::MaxBars));
+        }
+
+        #[tokio::test]
+        async fn touch_stops_on_a_channel_edge_and_a_horizontal_ray_from_its_anchor() {
+            let (engine, _dir) = engine();
+            let a = |i: i64, p: i64| Anchor { t: T0 + i * M, p };
+            // Edges at 120 and 145: no bar before bar 10 reaches either, bar 10 spans both.
+            let channel = DrawingBody::Channel {
+                a: a(0, 120),
+                b: a(5, 120),
+                c: a(0, 145),
+                extend_left: false,
+                extend_right: true,
+                mid: true,
+            };
+            draw(&engine, "ch", "BTCUSDT", channel).await;
+            // At 140 from bar 12: bar 11 trades at 140 before the ray starts.
+            draw(
+                &engine,
+                "ray",
+                "BTCUSDT",
+                DrawingBody::Hray { a: a(12, 140) },
+            )
+            .await;
+
+            open(&engine, shaped(40), close_of(2), close_of(2));
+            let got = engine.replay_step_until(touch("ch"), 50).await.unwrap();
+            assert_eq!(
+                got,
+                touched(close_of(10), 8, "ch", 145),
+                "the upper edge first"
+            );
+            let got = engine.replay_step_until(touch("ray"), 50).await.unwrap();
+            assert_eq!(got, touched(close_of(12), 2, "ray", 140));
         }
 
         #[tokio::test]

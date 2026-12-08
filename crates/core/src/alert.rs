@@ -91,6 +91,18 @@ pub enum Level {
     },
 }
 
+/// What a drawing alert watches: one level, or the two edges of a channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Watch {
+    One(Level),
+    /// `above` watches the upper edge, `below` the lower one, `cross` both.
+    Edges {
+        lower: Level,
+        upper: Level,
+    },
+}
+
 /// One live update as alerts see it: when it arrived (`t`, ms), the bar it belongs to and
 /// that bar's high, low and close so far, in ticks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,6 +192,93 @@ impl Level {
         i64::try_from(p)
             .ok()
             .filter(|p| p.unsigned_abs() <= JS_SAFE_MAX.unsigned_abs())
+    }
+}
+
+impl Watch {
+    /// The watch of an `hline`, `hray`, `trend` or `channel`; `None` for every other kind,
+    /// and for a channel whose offset does not fit (validation refuses those).
+    pub fn of_drawing(body: &DrawingBody) -> Option<Watch> {
+        match *body {
+            // A level that starts at the anchor: before it the alert is silent, as on a ray.
+            DrawingBody::Hray { a } => Some(Watch::One(Level::Line {
+                a,
+                b: Anchor {
+                    t: a.t.checked_add(1)?,
+                    p: a.p,
+                },
+                extend_left: false,
+                extend_right: true,
+            })),
+            DrawingBody::Channel {
+                a,
+                b,
+                c,
+                extend_left,
+                extend_right,
+                ..
+            } => {
+                let d = channel_offset(a, b, c)?;
+                let shift = |x: Anchor| Anchor { t: x.t, p: x.p + d };
+                let line = |a, b| Level::Line {
+                    a,
+                    b,
+                    extend_left,
+                    extend_right,
+                };
+                let (base, par) = (line(a, b), line(shift(a), shift(b)));
+                Some(if d > 0 {
+                    Watch::Edges {
+                        lower: base,
+                        upper: par,
+                    }
+                } else {
+                    Watch::Edges {
+                        lower: par,
+                        upper: base,
+                    }
+                })
+            }
+            _ => Level::of_drawing(body).map(Watch::One),
+        }
+    }
+
+    /// [`fires`] on the edge `direction` picks (both for `cross`, the upper edge first);
+    /// returns the price it fired at, as [`fires`] does.
+    pub fn fires(
+        &self,
+        direction: Direction,
+        prev: &Update,
+        cur: &Update,
+        same_stream: bool,
+    ) -> Option<i64> {
+        match self {
+            Watch::One(level) => fires(direction, level, prev, cur, same_stream),
+            Watch::Edges { lower, upper } => {
+                let up = || fires(Direction::Above, upper, prev, cur, same_stream);
+                let down = || fires(Direction::Below, lower, prev, cur, same_stream);
+                match direction {
+                    Direction::Above => up(),
+                    Direction::Below => down(),
+                    Direction::Cross => fires(Direction::Cross, upper, prev, cur, same_stream)
+                        .or_else(|| fires(Direction::Cross, lower, prev, cur, same_stream)),
+                }
+            }
+        }
+    }
+
+    /// The level [`touches`] reaches on `bar`, on any edge (the upper one first), for a
+    /// replay step's touch condition; `None` when it does not touch.
+    pub fn touch(&self, bar: &Candle, prev_close: Option<i64>) -> Option<i64> {
+        let hit = |l: &Level| {
+            touches(l, bar, prev_close)
+                .then(|| l.at(bar.open_time))
+                .flatten()
+        };
+        match self {
+            Watch::One(level) => hit(level),
+            Watch::Edges { lower, upper } => hit(upper).or_else(|| hit(lower)),
+        }
     }
 }
 

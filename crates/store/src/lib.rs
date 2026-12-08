@@ -12,7 +12,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
-use sandchart_core::alert::{Alert, AlertKind, Direction};
+use sandchart_core::alert::{Alert, AlertKind, Direction, Watch};
 use sandchart_core::{Candle, Drawing, DrawingBody, Instrument, InstrumentId, Timeframe};
 
 /// Errors returned by [`Store`].
@@ -47,9 +47,9 @@ pub enum StoreError {
     AlertDrawing(String),
 }
 
-/// Whether an alert can follow a drawing of this kind: only `hline` and `trend` have a level.
+/// Whether an alert can follow a drawing of this kind (see [`Watch::of_drawing`]).
 fn is_line(body: &DrawingBody) -> bool {
-    matches!(body, DrawingBody::Hline { .. } | DrawingBody::Trend { .. })
+    Watch::of_drawing(body).is_some()
 }
 
 /// Most drawings one instrument can hold.

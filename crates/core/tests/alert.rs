@@ -4,9 +4,9 @@
 use sandchart_core::Candle;
 use sandchart_core::InstrumentId;
 use sandchart_core::alert::{
-    Alert, AlertKind, Direction, Level, Update, fires, touches, validate, zone_touch,
+    Alert, AlertKind, Direction, Level, Update, Watch, fires, touches, validate, zone_touch,
 };
-use sandchart_core::drawing::Anchor;
+use sandchart_core::drawing::{Anchor, DrawingBody};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -67,6 +67,35 @@ struct ZoneTouchCase {
 }
 
 #[derive(Deserialize)]
+struct WatchCase {
+    name: String,
+    body: DrawingBody,
+    watch: Option<Watch>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WatchFireCase {
+    name: String,
+    body: DrawingBody,
+    direction: Direction,
+    same_stream: bool,
+    prev: Update,
+    cur: Update,
+    fired: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WatchTouchCase {
+    name: String,
+    body: DrawingBody,
+    bar: Bar,
+    prev_close: Option<i64>,
+    touch: Option<i64>,
+}
+
+#[derive(Deserialize)]
 struct Input {
     id: String,
     kind: AlertKind,
@@ -89,6 +118,20 @@ struct Fixture {
     valid: Vec<ValidationCase>,
     touches: Vec<TouchCase>,
     zone_touches: Vec<ZoneTouchCase>,
+    watches: Vec<WatchCase>,
+    watch_fires: Vec<WatchFireCase>,
+    watch_touches: Vec<WatchTouchCase>,
+}
+
+fn candle(b: Bar) -> Candle {
+    Candle {
+        open_time: b.open_time,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+        volume: 0,
+    }
 }
 
 fn fixture() -> Fixture {
@@ -188,5 +231,25 @@ fn validation_matches_the_fixture() {
     for c in f.valid {
         assert_eq!(c.error, None, "{}", c.name);
         assert_eq!(validate(&alert(c.alert)), Ok(()), "{}", c.name);
+    }
+}
+
+#[test]
+fn watches_match_the_fixture() {
+    let f = fixture();
+    assert!(f.watches.len() >= 8);
+    for c in f.watches {
+        assert_eq!(Watch::of_drawing(&c.body), c.watch, "{}", c.name);
+    }
+    assert!(f.watch_fires.len() >= 7);
+    for c in f.watch_fires {
+        let w = Watch::of_drawing(&c.body).unwrap();
+        let got = w.fires(c.direction, &c.prev, &c.cur, c.same_stream);
+        assert_eq!(got, c.fired, "{}", c.name);
+    }
+    assert!(f.watch_touches.len() >= 5);
+    for c in f.watch_touches {
+        let w = Watch::of_drawing(&c.body).unwrap();
+        assert_eq!(w.touch(&candle(c.bar), c.prev_close), c.touch, "{}", c.name);
     }
 }
