@@ -204,6 +204,8 @@ function Chart({ drawings, replay }: Pick<SettingsProps, "drawings" | "replay">)
   const typeToSearch = useSetting(settings, "chart.typeToSearch");
   const snapshotMark = useSetting(settings, "chart.snapshotMark");
   const snapshotAlerts = useSetting(settings, "chart.snapshotAlerts");
+  const legendPrices = useSetting(settings, "chart.legendPrices");
+  const legendValues = useSetting(settings, "chart.legendIndicatorValues");
   return (
     <>
       <div className="ind-section">{t("settings.group.chart")}</div>
@@ -234,6 +236,18 @@ function Chart({ drawings, replay }: Pick<SettingsProps, "drawings" | "replay">)
         testid="settings-countdown"
         on={countdown}
         onChange={(on) => void settings.set("chart.countdown", on)}
+      />
+      <SwitchRow
+        label={t("settings.chart.legendPrices")}
+        testid="settings-legend-prices"
+        on={legendPrices}
+        onChange={(on) => void settings.set("chart.legendPrices", on)}
+      />
+      <SwitchRow
+        label={t("settings.chart.legendValues")}
+        testid="settings-legend-values"
+        on={legendValues}
+        onChange={(on) => void settings.set("chart.legendIndicatorValues", on)}
       />
       <SwitchRow
         label={t("settings.chart.typeToSearch")}

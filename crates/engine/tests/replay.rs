@@ -473,8 +473,10 @@ async fn a_higher_timeframe_is_built_from_the_revealed_candles_and_a_lower_one_i
         "4h bars from the revealed 1h ones"
     );
     assert_eq!((st.base, st.tf), (TF, Timeframe::H4));
-    // Bars 50 and 51 are the second half of the bucket at 48; bar 550's bucket is the last.
-    assert_eq!((st.start, st.current), (125, 125));
+    // Bars 50 and 51 are the second half of the bucket at 48, which is left out; bar 550's
+    // bucket is the last.
+    assert_eq!(st.bars[0].open_time, T0 + 52 * H);
+    assert_eq!((st.start, st.current), (124, 124));
     assert!(st.partial, "the last 4h bar is still forming");
     let forming = *st.bars.last().unwrap();
     assert_eq!(forming.open_time, T0 + 548 * H);
@@ -482,8 +484,8 @@ async fn a_higher_timeframe_is_built_from_the_revealed_candles_and_a_lower_one_i
 
     // It grows with each step and is complete when its last hour is revealed.
     engine.replay_step(1).await.unwrap();
-    let st = engine.replay_state(Timeframe::H4, 125, 0).unwrap();
-    assert_eq!(st.from, 125);
+    let st = engine.replay_state(Timeframe::H4, 124, 0).unwrap();
+    assert_eq!(st.from, 124);
     assert_eq!(
         st.bars,
         [Candle {
@@ -495,7 +497,7 @@ async fn a_higher_timeframe_is_built_from_the_revealed_candles_and_a_lower_one_i
     );
     assert!(!st.partial);
     engine.replay_step(1).await.unwrap();
-    let st = engine.replay_state(Timeframe::H4, 126, 0).unwrap();
+    let st = engine.replay_state(Timeframe::H4, 125, 0).unwrap();
     assert_eq!(st.bars[0].open_time, T0 + 552 * H);
     assert!(st.partial);
 

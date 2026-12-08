@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.8.0 (unreleased)
+## 0.8.0 (2026-12-08)
 
 ### Added
 
@@ -9,8 +9,10 @@
 - Chart types: candles, bars, line, area and Heikin Ashi (Alt+1..5). On Heikin Ashi the last price, legend, crosshair, ruler, magnet, alerts and replay orders keep real prices.
 - Candle colour presets: monochrome (default), green and red, blue and orange.
 - Volume over the price, in its own pane, or hidden; Alt+V hides and shows it.
+- Built-in indicators: VWAP with deviation bands (anchored to the UTC day, week, month or year), ATR (optionally in percent of the price), Stochastic (slow, 14/3/3, with 80/20 levels) and a moving average of volume drawn over the volume bars. RSI shows levels at 70 and 30. See [Built-in indicators](docs/indicators.md#built-in-indicators).
 - The last pair, timeframe, log scale and chart type are restored on start.
 - Chart menu on right click, and a countdown to the candle close under the last price.
+- The legend's candle prices and indicator values can each be hidden in the chart menu or Settings → Chart; chart images follow. In Russian the legend writes «Откр» and «Закр» instead of «О» and «З».
 - Chart image: save to a file or copy to the clipboard with the camera button, Alt+C or the chart menu.
 - Typing at the chart: a letter opens pair search, a digit opens a timeframe window (`15`, `4h`, `1D`); can be turned off in Settings.
 - Drawing tools: ray (Alt+Y), extended line (Alt+E), horizontal ray (Alt+J), vertical line (Alt+I), parallel channel (Alt+K), text label (Alt+X) and arrow (Alt+U). See [Drawing tools](docs/drawings.md).
@@ -19,10 +21,15 @@
 - A sound when an alert fires, with a switch and a volume in Settings → Chart → Alerts.
 - Sloped lines remember the price scale they are straight on. A line drawn on the log scale stays straight there and its alert fires at the line as drawn; on the other scale the line curves and the alert follows the curve. The style popover switches a line between **Linear** and **Log**. See [Lines on the log scale](docs/alerts.md#lines-on-the-log-scale).
 - `save_drawing` over MCP takes the new kinds; an agent's `replay_status` lists the owner's horizontal rays and channels.
+- A 0–100 % size slider in the replay order ticket sets the size as a share of what the free funds buy, or of the position for a reduce.
 
 ### Fixed
 
 - Live charts reconnect within seconds after the network returns (a VPN that drops, for example), instead of staying frozen until the timeframe is switched.
+- Replay on a higher timeframe no longer shows the oldest bar as whole when the loaded candles start inside it: that bar is left out instead of showing a wrong open, range and volume.
+- When the exchange changes a pair's price or quantity step, the pair's cached candles are deleted and loaded again, instead of mixing old and new ticks in one chart. Drawings and alerts are kept.
+- A `.replay` file of a 3d session opens again: Binance counts each pair's 3-day candles from that pair's first day, not from 1970, and the file reader now accepts that grid.
+- Replay order ticket: a size above the free funds (or, for a reduce, above the position) is marked with the reason and cannot be placed, and an order the engine refuses says why inside the ticket.
 
 ### Security
 

@@ -259,7 +259,11 @@ async fn open_returns_before_compiling_and_lists_builtins() {
             "builtin.bollinger",
             "builtin.rsi",
             "builtin.macd",
-            "builtin.setups"
+            "builtin.setups",
+            "builtin.vwap",
+            "builtin.atr",
+            "builtin.stoch",
+            "builtin.volume_ma"
         ]
     );
     assert!(list.iter().all(|i| i.builtin && !i.repaints));
@@ -285,7 +289,7 @@ async fn installed_indicator_is_listed_and_persists() {
     assert!(!info.builtin && !info.repaints);
 
     let list = f.engine.indicators().await.indicators;
-    assert_eq!(list.len(), 7);
+    assert_eq!(list.len(), 11);
     assert_eq!(list.last().unwrap().meta.id, "test.echo");
     let files: Vec<_> = std::fs::read_dir(f.dir.path().join("indicators"))
         .unwrap()
@@ -302,7 +306,7 @@ async fn installed_indicator_is_listed_and_persists() {
 
     // Re-installing the same id keeps one file and one entry.
     f.install("ok_echo").await;
-    assert_eq!(f.engine.indicators().await.indicators.len(), 7);
+    assert_eq!(f.engine.indicators().await.indicators.len(), 11);
 
     drop(f.engine);
     let reopened = open(f.dir.path(), Some(f.cache.path()), &f.provider);
@@ -333,7 +337,7 @@ async fn reserved_and_invalid_modules_are_rejected() {
         .await
         .unwrap_err();
     assert!(matches!(err, EngineError::Indicator(_)), "{err:?}");
-    assert_eq!(f.engine.indicators().await.indicators.len(), 6);
+    assert_eq!(f.engine.indicators().await.indicators.len(), 10);
 }
 
 #[tokio::test]
@@ -364,7 +368,7 @@ async fn remove_drops_module_and_its_instances() {
         .await
         .unwrap();
     f.engine.remove_indicator("test.echo").await.unwrap();
-    assert_eq!(f.engine.indicators().await.indicators.len(), 6);
+    assert_eq!(f.engine.indicators().await.indicators.len(), 10);
     let instances = f.engine.chart_indicators().await.unwrap();
     assert_eq!(instances.len(), 1);
     assert_eq!(instances[0].module_id, "builtin.sma");
@@ -691,7 +695,7 @@ async fn instances_of_a_module_that_fails_to_load_survive_a_save() {
 
     let broken = open(f.dir.path(), Some(f.cache.path()), &f.provider);
     let list = broken.indicators().await;
-    assert_eq!(list.indicators.len(), 6);
+    assert_eq!(list.indicators.len(), 10);
     assert_eq!(list.error, None);
     let [failed] = &list.failed[..] else {
         panic!("expected one failed module: {:?}", list.failed)
@@ -793,15 +797,16 @@ async fn a_higher_timeframe_in_a_replay_computes_over_bars_built_from_the_reveal
             .compute_indicators(&id("BTCUSDT"), Timeframe::H4, i64::MIN)
             .await
     };
-    // The forming 4h bar closes at the cut, never at a later hour.
+    // The forming 4h bar closes at the cut, never at a later hour; bars 0..3 end a bucket
+    // whose start is not loaded, so they build no bar.
     assert!(same(
         &values(result(&four().await.unwrap(), "echo")),
-        &[102.0, 104.0]
+        &[104.0]
     ));
     f.engine.replay_step(3).await.unwrap();
     assert!(same(
         &values(result(&four().await.unwrap(), "echo")),
-        &[102.0, 106.0, 107.0]
+        &[106.0, 107.0]
     ));
     // A lower timeframe needs a re-base first; the cache is never read instead.
     let err = f

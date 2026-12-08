@@ -1,7 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 
 // Indicators against the browser mock (src/backend/mock.ts): built-ins sma, ema,
-// bollinger, rsi, macd and the test module "Echo" that any file installs.
+// bollinger, rsi, macd, setups, vwap, atr, stoch, volume_ma and the test module "Echo"
+// that any file installs.
 
 interface Debug {
   panes: number;
@@ -57,7 +58,7 @@ test("rsi_gets_an_own_pane_hide_and_remove_work", async ({ page }) => {
   await addFromDialog(page, "builtin.rsi");
   await expect.poll(() => panes(page)).toBe(1);
   const row = rows(page).first();
-  await expect(row.getByTestId("indicator-title")).toHaveText("RSI 14 close");
+  await expect(row.getByTestId("indicator-title")).toHaveText("RSI 14 close 70 30");
 
   await row.hover();
   await row.getByRole("button", { name: "Hide" }).click();
@@ -70,6 +71,28 @@ test("rsi_gets_an_own_pane_hide_and_remove_work", async ({ page }) => {
   await row.getByRole("button", { name: "Remove" }).click();
   await expect(rows(page)).toHaveCount(0);
   await expect.poll(() => panes(page)).toBe(0);
+});
+
+test("the_081_builtins_draw_and_the_volume_ma_takes_no_pane", async ({ page }) => {
+  await openApp(page);
+  await addFromDialog(page, "builtin.vwap");
+  await addFromDialog(page, "builtin.atr");
+  await addFromDialog(page, "builtin.stoch");
+  await addFromDialog(page, "builtin.volume_ma");
+  await expect(rows(page)).toHaveCount(4);
+  const titles = rows(page).getByTestId("indicator-title");
+  // Rows on the price plot first (the volume MA's is there too), then the panes'.
+  await expect(titles).toHaveText(["VWAP auto hlc3 1 2 0", "Volume MA 20 sma", "ATR 14 rma", "Stochastic 14 3 3 80 20"]);
+  // ATR and Stochastic get a pane each; the volume MA goes over the volume bars.
+  await expect.poll(() => panes(page)).toBe(2);
+  for (const row of await rows(page).all()) await expect(row.getByTestId("indicator-value").first()).toHaveText(/\d/);
+
+  const ma = rows(page).filter({ hasText: "Volume MA" });
+  await expect(ma.getByTestId("indicator-volume-hidden")).toHaveCount(0);
+  await page.keyboard.press("Alt+KeyV");
+  await expect(ma.getByTestId("indicator-volume-hidden")).toHaveText("Volume is hidden (Alt+V)");
+  await page.keyboard.press("Alt+KeyV");
+  await expect(ma.getByTestId("indicator-volume-hidden")).toHaveCount(0);
 });
 
 test("instances_last_for_the_page_only_in_the_mock", async ({ page }) => {
@@ -136,6 +159,10 @@ test("install_from_file_confirms_a_replace_and_shows_repaints", async ({ page })
   await opened.getByRole("button", { name: "Remove Echo" }).click();
   const ask = opened.getByTestId("indicator-remove");
   await expect(ask).toContainText("Remove Echo? Its indicators on the chart go too.");
+  // The question is one row under the list, as wide as the dialog, not a window of its own.
+  const [box, frame] = [await ask.boundingBox(), await opened.boundingBox()];
+  expect(box!.width).toBeLessThanOrEqual(frame!.width);
+  expect(box!.height).toBeLessThan(60);
   await ask.getByRole("button", { name: "Cancel" }).click();
   await expect(ask).toHaveCount(0);
   await expect(opened.locator('[data-id="test.echo"]')).toHaveCount(1);
@@ -164,7 +191,7 @@ test("a_failed_load_shows_an_error_in_the_dialog_and_retry_works", async ({ page
   await expect(dialog.getByTestId("indicator-load-error")).toContainText("mock: engine starting");
   await dialog.getByRole("button", { name: "Retry" }).click();
   await expect(dialog.getByTestId("indicator-load-error")).toHaveCount(0);
-  await expect(dialog.getByTestId("indicator-option")).toHaveCount(6);
+  await expect(dialog.getByTestId("indicator-option")).toHaveCount(10);
 });
 
 test("modules_that_failed_to_load_and_the_service_error_are_shown", async ({ page }) => {

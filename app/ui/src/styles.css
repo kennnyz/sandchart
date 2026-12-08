@@ -1185,8 +1185,6 @@ button:disabled {
   font-size: 11px;
   color: var(--muted);
 }
-.ind-confirm,
-/* The keyboard shortcut list: two columns of sections. */
 /* ---- Settings ---- */
 
 .settings {
@@ -1194,7 +1192,7 @@ button:disabled {
   width: 760px;
   /* Grows with the window, so every section fits on a usual screen; a fixed height
      keeps the window still when the section changes. */
-  height: min(720px, calc(100vh - 120px));
+  height: min(780px, calc(100vh - 120px));
   max-height: none;
 }
 .settings-main {
@@ -1456,6 +1454,7 @@ button.settings-row:hover {
   color: var(--fg);
   font-size: 11px;
 }
+.ind-confirm,
 .ind-dialog-error {
   display: flex;
   align-items: center;
@@ -2156,6 +2155,115 @@ button.settings-row:hover {
   min-height: 14px;
   margin: -4px 0 0 70px;
   color: var(--muted);
+}
+.ticket-problem {
+  margin-left: 0;
+  color: var(--down);
+}
+/* The size slider: a percent of the most the order can be, under the size field. */
+.ticket-slider {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 18px;
+  margin: -2px 0 0 70px;
+  --slider: var(--up);
+}
+.order-ticket[data-side="sell"] .ticket-slider {
+  --slider: var(--down);
+}
+.ticket-slider-bar {
+  position: relative;
+  flex: 1;
+  height: 18px;
+}
+.ticket-slider-track {
+  position: absolute;
+  inset: 0;
+  cursor: pointer;
+  touch-action: none;
+  border-radius: 4px;
+}
+.ticket-slider-track::before,
+.ticket-slider-fill {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 8px;
+  height: 2px;
+  border-radius: 1px;
+}
+.ticket-slider-track::before {
+  right: 0;
+  background: var(--line);
+}
+.ticket-slider-fill {
+  background: var(--slider);
+}
+.ticket-slider-thumb {
+  position: absolute;
+  top: 3px;
+  width: 12px;
+  height: 12px;
+  margin-left: -6px;
+  border-radius: 50%;
+  background: var(--panel);
+  border: 2px solid var(--slider);
+  box-sizing: border-box;
+  pointer-events: none;
+  z-index: 1;
+}
+.ticket-slider-track:focus-visible {
+  outline: none;
+}
+.ticket-slider-track:focus-visible .ticket-slider-thumb {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--slider) 35%, transparent);
+}
+.ticket-slider-track[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.5;
+}
+.ticket-slider-mark {
+  position: absolute;
+  top: 3px;
+  width: 12px;
+  height: 12px;
+  margin-left: -6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.ticket-slider-mark::after {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 3px;
+  width: 6px;
+  height: 6px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  background: var(--panel);
+  border: 1.5px solid var(--line);
+}
+.ticket-slider-mark[data-on="true"]::after {
+  background: var(--slider);
+  border-color: var(--slider);
+}
+.ticket-slider-mark:disabled {
+  cursor: default;
+}
+.ticket-slider-value {
+  width: calc(4.5ch + 28px);
+  flex: none;
+  text-align: right;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+/* The engine's refusal of the order, above Place. */
+.ticket-refusal {
+  color: var(--down);
+  overflow-wrap: anywhere;
 }
 .ticket-facts {
   display: flex;

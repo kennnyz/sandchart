@@ -5,6 +5,7 @@ An indicator is a small program that Sandchart runs on the candles of the open c
 This guide is enough to write one without reading Sandchart's code. It covers the sandbox, the tools, the contract, the SDK, a full example, the output kinds, repainting, the limits and the errors you can hit.
 
 - [What an indicator is](#what-an-indicator-is)
+- [Built-in indicators](#built-in-indicators)
 - [Install the tools](#install-the-tools)
 - [Create, build and test](#create-build-and-test)
 - [Add it to the app](#add-it-to-the-app)
@@ -39,6 +40,24 @@ The sandbox gives an indicator nothing but its inputs:
 - It has a memory limit and a work limit (see [Limits and errors](#limits-and-errors)).
 
 A module that imports anything other than WASI 0.2 is rejected when it loads. The app adds no hosts to its network list because of indicators: see "Privacy and network" in the [README](../README.md).
+
+## Built-in indicators
+
+The app comes with these, written the same way (their source is in [`indicators/builtin`](../indicators/builtin)):
+
+| Name | Pane | What it draws |
+| --- | --- | --- |
+| SMA, EMA | price | A simple or exponential moving average. |
+| Bollinger Bands | price | An SMA with bands at a number of standard deviations. |
+| VWAP | price | The volume-weighted average of `hlc3` since the start of the anchor period, with up to three bands at volume-weighted standard deviations (1 and 2 by default; 0 turns a band off). The anchor is the UTC day, the Monday-based UTC week, the month or the year; `auto` picks the day on bars under a day, the month on daily bars and the year on weekly ones, from the spacing of the first two bars. The first period began before the data, so nothing is drawn until the first period that starts inside it. |
+| RSI | own | Wilder's relative strength index, with levels at 70 and 30. |
+| MACD | own | The MACD line, its signal and the histogram. |
+| ATR | own | The average true range: Wilder's average (RMA) of the true range by default, or an SMA or EMA; optionally in percent of the close. |
+| Stochastic | own | The slow stochastic: %K is the SMA (3) of where the close sits in the range of the last 14 highs and lows, %D the SMA (3) of %K, with levels at 80 and 20. A range with no height counts as 50. |
+| Volume MA | volume | An SMA (or EMA) of volume over 20 bars, drawn over the volume bars on their scale. With the volume hidden it is not drawn. |
+| Long setups | price | Markers at a pullback to an EMA and at a sweep of the recent low. |
+
+Contract 0.1 has no volume pane, so the volume MA declares an own pane and the app moves it onto the volume. Levels are plain lines of a constant value with a fill between them.
 
 ## Install the tools
 

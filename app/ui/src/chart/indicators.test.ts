@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { IndicatorMeta, SeriesSpec } from "../backend/types";
-import { alignOffset, layoutPanes, overlayRange, paneRange, type IndicatorLayer } from "./indicators";
+import { alignOffset, hasOwnPane, layoutPanes, overlayRange, paneRange, type IndicatorLayer } from "./indicators";
 
 function layer(series: [SeriesSpec, number[]][]): IndicatorLayer {
   const meta: IndicatorMeta = {
@@ -137,5 +137,14 @@ describe("paneRange", () => {
     const own: SeriesSpec = { id: "o", label: "o", kind: "line", pane: "own", color: 0 };
     expect(paneRange(layer([[own, [NaN, 30, Infinity, 70]]]), 0, 0, 3)).toEqual([30, 70]);
     expect(paneRange(layer([[own, [NaN, NaN]]]), 0, 0, 1)).toBeNull();
+  });
+});
+
+describe("hasOwnPane", () => {
+  const own: SeriesSpec = { id: "v", label: "v", kind: "line", pane: "own", color: 0 };
+  it("gives a pane to an own-pane series, but not to the volume MA, drawn over the volume", () => {
+    const l = layer([[own, [1]]]);
+    expect(hasOwnPane(l)).toBe(true);
+    expect(hasOwnPane({ ...l, meta: { ...l.meta, id: "builtin.volume_ma" } })).toBe(false);
   });
 });

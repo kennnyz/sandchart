@@ -94,7 +94,9 @@ impl Timeframe {
 
     /// Start of the bucket (in Unix ms, UTC) that contains `t`, as Binance lays them out:
     /// fixed lengths aligned to the epoch, weeks from Monday 00:00, calendar months. `t`
-    /// is a candle time, so inside ±(2^53 - 1).
+    /// is a candle time, so inside ±(2^53 - 1). Not for 3d candles: Binance lays them on a
+    /// grid of the pair's own (counted from its first daily candle), which this epoch-aligned
+    /// one matches only by chance; 3d is never built from another timeframe for that reason.
     pub fn bucket_start(&self, t: i64) -> i64 {
         match (self, self.fixed_ms()) {
             (Timeframe::W1, _) => (t - MONDAY_MS).div_euclid(WEEK_MS) * WEEK_MS + MONDAY_MS,
@@ -125,6 +127,16 @@ impl Timeframe {
         match self.fixed_ms() {
             Some(ms) => open_time + ms,
             None => self.bucket_end(open_time),
+        }
+    }
+
+    /// When a candle of this timeframe closing at `close_time` opened, the inverse of
+    /// [`Timeframe::close_time`]: the length before it for fixed lengths, which holds on any
+    /// grid (a pair's own 3d grid too), the start of the month for 1M.
+    pub fn open_time(&self, close_time: i64) -> i64 {
+        match self.fixed_ms() {
+            Some(ms) => close_time - ms,
+            None => self.bucket_start(close_time - 1),
         }
     }
 
@@ -231,6 +243,14 @@ mod tests {
         assert_eq!(Timeframe::H4.bucket_start(4 * HOUR_MS), 4 * HOUR_MS);
         assert_eq!(Timeframe::M15.bucket_start(-1), -15 * MINUTE_MS);
         assert_eq!(Timeframe::D3.bucket_start(5 * D), 3 * D);
+        // The inverse of the close time, on a pair's own 3d grid too (day 20785 is not on
+        // the epoch's) and for a calendar month.
+        assert_eq!(Timeframe::D3.open_time(20_788 * D), 20_785 * D);
+        assert_eq!(Timeframe::H4.open_time(8 * HOUR_MS), 4 * HOUR_MS);
+        assert_eq!(
+            Timeframe::Mn1.open_time(1_709_251_200_000),
+            1_706_745_600_000
+        );
         // 2024-11-29 12:34 UTC is in the 3d bucket that starts 2024-11-28 (day 20 055).
         assert_eq!(
             Timeframe::D3.bucket_start(1_732_883_640_000),

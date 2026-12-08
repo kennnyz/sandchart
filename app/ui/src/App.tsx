@@ -60,6 +60,8 @@ export function App() {
   }, [volumeMode]);
   const snapshotMark = useSetting(settings, "chart.snapshotMark");
   const snapshotAlerts = useSetting(settings, "chart.snapshotAlerts");
+  const legendPrices = useSetting(settings, "chart.legendPrices");
+  const legendValues = useSetting(settings, "chart.legendIndicatorValues");
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   // A message of the last action in the status bar, gone after two seconds.
   const [notice, setNotice] = useState<{ text: string; n: number } | null>(null);
@@ -412,6 +414,10 @@ export function App() {
               onChartSettings={() => setSettingsSection("chart")}
               snapshotMark={snapshotMark}
               snapshotAlerts={snapshotAlerts}
+              legendPrices={legendPrices}
+              legendValues={legendValues}
+              onLegendPrices={(on) => void settings.set("chart.legendPrices", on)}
+              onLegendValues={(on) => void settings.set("chart.legendIndicatorValues", on)}
               onNotice={showNotice}
               copyImageRef={copyImageRef}
               heikinNoticeSeen={heikinNoticeSeen}

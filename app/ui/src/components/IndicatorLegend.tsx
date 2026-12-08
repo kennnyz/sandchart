@@ -2,14 +2,13 @@ import { Eye, EyeOff, Settings2, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import type { IndicatorInfo, IndicatorInstance, ParamValue } from "../backend/types";
 import { formatValue } from "../chart/format";
-import { hasOwnPane, layoutPanes } from "../chart/indicators";
+import { drawsOnVolume, hasOwnPane, layoutPanes } from "../chart/indicators";
+import { priceRowsTop } from "../chart/snapshot";
 import { TIME_AXIS_HEIGHT, VOLUME_HEIGHT, type ChartTheme } from "../chart/theme";
 import { t } from "../i18n";
 import { resolvedParams, type IndicatorState } from "../state/indicators";
 import type { LegendLine } from "./legendLines";
 
-/** Top of the indicator rows on the price plot: under the two lines of the main legend. */
-const PRICE_ROWS_TOP = 54;
 const PANE_ROWS_INSET = 4;
 
 export interface IndicatorLegendProps {
@@ -19,10 +18,16 @@ export interface IndicatorLegendProps {
   theme: ChartTheme;
   priceScale: number;
   hostHeight: number;
+  /** The main legend shows its line of prices: the rows on the price plot go under it. */
+  prices: boolean;
+  /** The values after each title are shown (the "Indicator values" setting). */
+  showValues: boolean;
   /** Extra room above the price rows, for a line the main legend shows under its values. */
   below?: number;
   /** The row of the volume pane; given only when the volume has a pane of its own. */
   volume?: ReactNode;
+  /** The volume is not drawn, so neither are the lines that go over it. */
+  volumeHidden?: boolean;
   onSettings: (instance: string, row: HTMLElement) => void;
 }
 
@@ -46,16 +51,18 @@ function valueDecimals(onPrice: boolean, v: number | undefined, priceScale: numb
   return onPrice || (v !== undefined && Math.abs(v) < 1) ? Math.max(2, priceScale) : 2;
 }
 
-/** The row of `inst` as text for the chart image: its title and the values at the last bar. */
+/** The row of `inst` as text for the chart image: its title and, when `showValues`, the values at the last bar. */
 export function indicatorLine(
   state: IndicatorState,
   inst: IndicatorInstance,
   at: Map<string, number> | undefined,
   theme: ChartTheme,
   priceScale: number,
+  showValues: boolean,
 ): LegendLine {
   const info = state.info(inst.moduleId);
   const line: LegendLine = [{ text: info ? indicatorTitle(info, inst) : inst.moduleId, color: theme.fg, gap: 8 }];
+  if (!showValues) return line;
   for (const s of info?.meta.series ?? []) {
     if (s.kind !== "line" && s.kind !== "histogram") continue;
     const v = at?.get(s.id);
@@ -65,13 +72,13 @@ export function indicatorLine(
   return line;
 }
 
-interface RowProps extends Omit<IndicatorLegendProps, "hostHeight"> {
+interface RowProps extends Omit<IndicatorLegendProps, "hostHeight" | "prices"> {
   inst: IndicatorInstance;
   /** Runs a hide, show or remove; a failure is shown under the rows. */
   action: (p: Promise<void>) => void;
 }
 
-function Row({ state, values, theme, priceScale, onSettings, inst, action }: RowProps) {
+function Row({ state, values, theme, priceScale, showValues, volumeHidden, onSettings, inst, action }: RowProps) {
   const info = state.info(inst.moduleId);
   const name = info?.meta.name ?? inst.moduleId;
   const result = inst.hidden ? undefined : state.result(inst.instance);
@@ -98,6 +105,7 @@ function Row({ state, values, theme, priceScale, onSettings, inst, action }: Row
       )}
       {info &&
         at &&
+        showValues &&
         info.meta.series.map((s) => {
           if (s.kind !== "line" && s.kind !== "histogram") return null;
           const v = at.get(s.id);
@@ -109,6 +117,11 @@ function Row({ state, values, theme, priceScale, onSettings, inst, action }: Row
             </span>
           );
         })}
+      {volumeHidden && drawsOnVolume(inst.moduleId) && (
+        <span className="ind-badge" data-testid="indicator-volume-hidden">
+          {t("indicators.volumeHidden")}
+        </span>
+      )}
       {info?.repaints && (
         <span className="ind-badge" data-testid="indicator-repaints">
           {t("indicators.repaints")}
@@ -173,7 +186,7 @@ export function IndicatorLegend(props: IndicatorLegendProps) {
   return (
     <>
       {(priceRows.length > 0 || error !== null) && (
-        <div className="ind-legend" data-pane="price" style={{ top: PRICE_ROWS_TOP + (props.below ?? 0) }}>
+        <div className="ind-legend" data-pane="price" style={{ top: priceRowsTop(props.prices ? 2 : 1) + (props.below ?? 0) }}>
           {priceRows.map((inst) => (
             <Row key={inst.instance} {...props} inst={inst} action={action} />
           ))}

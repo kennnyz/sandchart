@@ -1142,27 +1142,24 @@ fn money_outside_the_safe_range_is_refused() {
     );
 }
 
-/// Known defect: Binance lays 3d candles on a grid of the pair's own (counted from its first
-/// daily candle), not on the epoch grid `Timeframe::bucket_start` assumes. These are the open
-/// times of three BTCUSDT 3d candles as `api/v3/klines` returned them on 2026-12-06: day
-/// numbers 20785, 20788 and 20791, all 1 modulo 3. A file the app itself writes from such a
-/// session cannot be read back. Asserts today's result; after a fix the file must open.
+/// Binance lays 3d candles on a grid of the pair's own (counted from its first daily candle),
+/// not on the epoch grid `Timeframe::bucket_start` assumes. These are the open times of three
+/// BTCUSDT 3d candles as `api/v3/klines` returned them on 2026-12-06: day numbers 20785, 20788
+/// and 20791, all 1 modulo 3. A file the app writes from such a session reads back and
+/// re-simulates to the same numbers; a candle off the file's own 3-day grid is refused.
 #[test]
-fn known_defect_a_3d_file_of_a_pair_off_the_epoch_grid_cannot_be_read_back() {
+fn a_3d_file_of_a_pair_off_the_epoch_grid_reads_back() {
     const BTCUSDT_3D: [i64; 3] = [1_795_824_000_000, 1_796_083_200_000, 1_796_342_400_000];
     const D3_MS: i64 = 3 * 24 * 3_600_000;
     assert!(BTCUSDT_3D.iter().all(|t| t % D3_MS != 0));
-    let candles: Vec<Candle> = BTCUSDT_3D
-        .iter()
-        .map(|&open_time| Candle {
-            open_time,
-            open: 100,
-            high: 110,
-            low: 90,
-            close: 105,
-            volume: 1,
-        })
-        .collect();
+    let candle = |open_time| Candle {
+        open_time,
+        open: 100,
+        high: 110,
+        low: 90,
+        close: 105,
+        volume: 1,
+    };
     let file = ReplayFile {
         instrument: Instrument {
             id: InstrumentId {
@@ -1177,17 +1174,43 @@ fn known_defect_a_3d_file_of_a_pair_off_the_epoch_grid_cannot_be_read_back() {
         base: Timeframe::D3,
         start: BTCUSDT_3D[1],
         cut: BTCUSDT_3D[2],
-        candles,
-        commands: Vec::new(),
+        candles: BTCUSDT_3D.iter().map(|&t| candle(t)).collect(),
+        // Opens at the close of candle 0 (105), takes profit on candle 1 (high 110).
+        commands: vec![Command::Open {
+            time: BTCUSDT_3D[1],
+            side: Side::Long,
+            stop: 80,
+            take: 108,
+        }],
         caught_up_at: None,
         marks: Vec::new(),
         account: legacy_account(2),
     };
-    // The session itself simulates: stepping uses close times, not the grid.
-    file.simulate().unwrap();
-    let err = ReplayFile::from_json(file.to_json().as_bytes()).unwrap_err();
+    let sim = file.simulate().unwrap();
+    assert_eq!(sim.trades.len(), 1);
+    // The trade is dated by the pair's own candles, not by the epoch's 3d buckets.
     assert_eq!(
-        err,
-        "candle 0: open time 1795824000000 is not on the 3d grid"
+        (sim.trades[0].entry_time, sim.trades[0].exit_time),
+        (BTCUSDT_3D[0], Some(BTCUSDT_3D[1]))
     );
+    let (read, again) = ReplayFile::from_json(file.to_json().as_bytes()).unwrap();
+    assert_eq!(read.candles, file.candles);
+    assert_eq!(again, sim);
+
+    // A candle a day off the first one's grid, or off midnight, is not a 3d candle of it.
+    for (shift, at) in [
+        (24 * 3_600_000, 1_796_169_600_000_i64),
+        (1, 1_796_083_200_001),
+    ] {
+        let mut bad = file.clone();
+        bad.candles[1].open_time += shift;
+        bad.candles.truncate(2);
+        bad.cut = bad.start;
+        bad.commands.clear();
+        let err = ReplayFile::from_json(bad.to_json().as_bytes()).unwrap_err();
+        assert_eq!(
+            err,
+            format!("candle 1: open time {at} is not on the 3d grid")
+        );
+    }
 }
