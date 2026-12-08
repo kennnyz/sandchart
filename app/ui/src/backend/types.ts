@@ -198,14 +198,15 @@ export interface PositionBody {
   endT: number;
 }
 export type DrawingBody =
-  | { kind: "trend"; a: Anchor; b: Anchor; extendLeft: boolean; extendRight: boolean }
+  /** `log`: straight on the log scale (its level goes by log price); absent means linear. */
+  | { kind: "trend"; a: Anchor; b: Anchor; extendLeft: boolean; extendRight: boolean; log?: boolean }
   | { kind: "hline"; p: number }
   /** A level from `a` on to the right. */
   | { kind: "hray"; a: Anchor }
   /** A line across the plot at time `t`. */
   | { kind: "vline"; t: number }
-  /** A parallel channel: the base line a-b and a parallel through `c`; `mid` draws the middle line. */
-  | { kind: "channel"; a: Anchor; b: Anchor; c: Anchor; extendLeft: boolean; extendRight: boolean; mid: boolean }
+  /** A parallel channel: the base line a-b and a parallel through `c`; `mid` draws the middle line; `log` as a trend line's, its width a price ratio. */
+  | { kind: "channel"; a: Anchor; b: Anchor; c: Anchor; extendLeft: boolean; extendRight: boolean; mid: boolean; log?: boolean }
   | { kind: "rect"; a: Anchor; b: Anchor; extendRight: boolean }
   /** `levels`: 1..=16 ratios of the a-b range, each in -5..=5. */
   | { kind: "fib"; a: Anchor; b: Anchor; levels: number[] }

@@ -32,7 +32,7 @@ import {
   type TimeframeCode,
   type UpdateInfo,
 } from "./types";
-import { channelOffset } from "../alertLevel";
+import { channelParallel } from "../alertLevel";
 import { type MockUpdate, mockValidateAlert, mockWatchFires, mockWatchOf } from "./mockAlerts";
 import { type MockModulesOptions, createMockModules, moduleOffProblem } from "./mockModules";
 import { type MockSettingsOptions, createMockSettings } from "./mockSettings";
@@ -489,8 +489,10 @@ export function mockValidateDrawing(d: DrawingInput): string | null {
   const z = checkInt("z", d.z);
   if (z) return z;
   const b = d.body;
+  const logBad = (anchors: { p: number }[]) => anchors.some((x) => x.p <= 0) ? "a log line needs prices above zero" : null;
   switch (b.kind) {
     case "trend":
+      return checkPair(b.a, b.b) ?? (b.log ? logBad([b.a, b.b]) : null);
     case "rect":
     case "arrow":
       return checkPair(b.a, b.b);
@@ -501,12 +503,13 @@ export function mockValidateDrawing(d: DrawingInput): string | null {
     case "vline":
       return checkInt("line time", b.t);
     case "channel": {
-      const bad = checkPair(b.a, b.b) ?? checkInt("point c time", b.c.t) ?? checkInt("point c price", b.c.p);
+      const bad =
+        checkPair(b.a, b.b) ?? checkInt("point c time", b.c.t) ?? checkInt("point c price", b.c.p) ?? (b.log ? logBad([b.a, b.b, b.c]) : null);
       if (bad) return bad;
       if (b.a.t === b.b.t) return "the base line of a channel needs two different times";
-      const d = channelOffset(b.a, b.b, b.c);
-      if (d === null) return "the third point of a channel is too far from its base line";
-      return d === 0 ? "the third point of a channel must be off its base line" : null;
+      const par = channelParallel(b.a, b.b, b.c, b.log);
+      if (par === null) return "the third point of a channel is too far from its base line";
+      return par[0].p === b.a.p && par[1].p === b.b.p ? "the third point of a channel must be off its base line" : null;
     }
     case "fib": {
       const bad = checkPair(b.a, b.b);
