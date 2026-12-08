@@ -159,7 +159,7 @@
   "note.text": "Note text",
   "note.placeholder": "Write a note for this bar",
   "note.bytes": "{n} / {max} bytes",
-  "text.chars": "{n} / {max} characters",
+  "text.chars": "{n} / {max}",
   "note.save": "Save",
   "note.saveHint": "Save ({shortcut})",
   "note.cancel": "Cancel",
