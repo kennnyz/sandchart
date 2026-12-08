@@ -567,3 +567,52 @@ test("a_channel_alert_names_its_edges_and_fires_on_the_upper_one", async ({ page
   await expect(page.getByTestId("alert-toast")).toContainText("the upper edge");
   expect((await alerts(page))[0]).toMatchObject({ active: false, triggeredPrice: upper + 20 });
 });
+
+test("a_fired_alert_plays_the_sound_once_in_two_seconds_unless_it_is_off", async ({ page }) => {
+  // Every play of a media element, with its volume; nothing is heard.
+  await page.addInitScript(() => {
+    const plays: { src: string; volume: number }[] = [];
+    (window as unknown as { __plays: typeof plays }).__plays = plays;
+    HTMLMediaElement.prototype.play = function () {
+      plays.push({ src: this.src, volume: this.volume });
+      return Promise.resolve();
+    };
+  });
+  const sounds = () => page.evaluate(() => (window as unknown as { __plays: { src: string; volume: number }[] }).__plays.filter((p) => p.volume > 0));
+  const plot = await openChart(page);
+  const cx = Math.round(plot.left + plot.width / 2);
+  const y = Math.round(plot.top + plot.height * 0.4);
+  // Two alerts a few ticks apart fire on the same update: one sound.
+  for (const dy of [0, 4]) {
+    await page.mouse.move(cx, y + dy);
+    await nextFrame(page);
+    await page.keyboard.press("Alt+KeyA");
+  }
+  const set = await alertCount(page, 2);
+  const prices = set.map((a) => (a.kind as { price: number }).price);
+  const price = Math.max(...prices);
+  expect(Math.min(...prices)).toBeGreaterThan(price - 100);
+  await feed(page, price - 300, price - 100, price - 100);
+  await feed(page, price - 300, price + 150, price + 120);
+  await expect(page.getByTestId("alert-toast")).toBeVisible();
+  await expect.poll(async () => (await sounds()).length).toBe(1);
+  const [s] = await sounds();
+  expect(s!.src).toMatch(/alert.*\.wav$/);
+  expect(s!.volume).toBe(1);
+
+  // Off in the settings: the next alert is silent.
+  await page.keyboard.press("ControlOrMeta+Comma");
+  await page.getByTestId("settings-tab-chart").click();
+  const sw = page.getByTestId("settings-alerts-sound");
+  await expect(sw).toHaveAttribute("aria-checked", "true");
+  await sw.click();
+  await expect(sw).toHaveAttribute("aria-checked", "false");
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(2100);
+  await page.getByTestId("alert-rearm").first().click();
+  await expect.poll(async () => (await alerts(page)).some((a) => a.active)).toBe(true);
+  await feed(page, price - 300, price - 100, price - 100);
+  await feed(page, price - 300, price + 150, price + 120);
+  await expect.poll(async () => (await alerts(page)).every((a) => !a.active)).toBe(true);
+  expect(await sounds()).toHaveLength(1);
+});

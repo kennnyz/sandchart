@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { keepsNativeMenu } from "./chart/drawings/keys";
 import { settings, startSettings } from "./state/appSettings";
+import { primeAlertSound } from "./sound";
 import "./styles.css";
 
 // The web view's own menu never shows over the app, except in text fields and dev builds
@@ -10,6 +11,8 @@ import "./styles.css";
 window.addEventListener("contextmenu", (e) => {
   if (!keepsNativeMenu(e.target)) e.preventDefault();
 });
+
+primeAlertSound();
 
 const root = document.getElementById("root");
 if (!root) throw new Error("missing #root");

@@ -18,6 +18,7 @@ import { t, useLanguage } from "./i18n";
 import { moduleTitle, sourceName } from "./labels";
 import { alertStore } from "./state/alerts";
 import { moduleStore } from "./state/modules";
+import { playAlertSound } from "./sound";
 import { settings } from "./state/appSettings";
 import { useSetting } from "./state/settings";
 import { drawingStore } from "./state/drawings";
@@ -52,7 +53,7 @@ export function App() {
   const [drawings] = useState(() => drawingStore(backend, settings));
   const [updates] = useState(() => updateStore(backend, settings));
   const [replay] = useState(() => replayStore(backend, settings));
-  const [alerts] = useState(() => alertStore(backend));
+  const [alerts] = useState(() => alertStore(backend, () => settings.get("alerts.sound") && playAlertSound()));
   useEffect(() => alerts.state.start(), [alerts]);
   const [modules] = useState(() => moduleStore(backend));
   useEffect(() => modules.state.start(), [modules]);

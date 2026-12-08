@@ -143,6 +143,7 @@ function Chart({ drawings, replay }: Pick<SettingsProps, "drawings" | "replay">)
   useSyncExternalStore(drawings.subscribe, drawings.version);
   useSyncExternalStore(replay.subscribe, replay.version);
   const qtyMode = useSetting(settings, "replay.qtyMode");
+  const sound = useSetting(settings, "alerts.sound");
   return (
     <>
       <div className="ind-section">{t("settings.group.drawings")}</div>
@@ -170,6 +171,14 @@ function Chart({ drawings, replay }: Pick<SettingsProps, "drawings" | "replay">)
         testid="settings-results-collapsed"
         on={replay.state.resultsCollapsed}
         onChange={(on) => on !== replay.state.resultsCollapsed && replay.state.toggleResults()}
+      />
+      <div className="ind-section">{t("settings.group.alerts")}</div>
+      <SwitchRow
+        label={t("settings.alertsSound")}
+        hint={t("settings.alertsSound.hint")}
+        testid="settings-alerts-sound"
+        on={sound}
+        onChange={(on) => void settings.set("alerts.sound", on)}
       />
     </>
   );

@@ -89,6 +89,12 @@ pub const SETTINGS: &[SettingDef] = &[
         kind: Kind::Enum(&["text", "note", "brush"]),
         default: "\"text\"",
     },
+    // A sound when an alert fires, in the app's window.
+    SettingDef {
+        key: "alerts.sound",
+        kind: Kind::Bool,
+        default: "true",
+    },
     SettingDef {
         key: "updates.auto",
         kind: Kind::Bool,

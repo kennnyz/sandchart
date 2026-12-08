@@ -10,6 +10,7 @@
     {"key": "toolbar.linesTool", "kind": {"enum": ["trend", "ray", "extended", "hline", "hray", "vline", "channel"]}, "default": "trend"},
     {"key": "toolbar.positionsTool", "kind": {"enum": ["long", "short"]}, "default": "long"},
     {"key": "toolbar.notesTool", "kind": {"enum": ["text", "note", "brush"]}, "default": "text"},
+    {"key": "alerts.sound", "kind": "bool", "default": true},
     {"key": "updates.auto", "kind": "bool", "default": true},
     {"key": "meta.legacyImported", "kind": "bool", "default": false}
   ],
@@ -45,6 +46,8 @@
     {"name": "lines slot on a tool of another group", "key": "toolbar.linesTool", "value": "long", "error": "the setting \"toolbar.linesTool\" must be one of \"trend\", \"ray\", \"extended\", \"hline\", \"hray\", \"vline\", \"channel\""},
     {"name": "positions slot on the short", "key": "toolbar.positionsTool", "value": "short"},
     {"name": "notes slot on the brush", "key": "toolbar.notesTool", "value": "brush"},
+    {"name": "no alert sound", "key": "alerts.sound", "value": false},
+    {"name": "alert sound as a number", "key": "alerts.sound", "value": 1, "error": "the setting \"alerts.sound\" must be true or false"},
     {"name": "no automatic check", "key": "updates.auto", "value": false},
     {"name": "automatic check as text", "key": "updates.auto", "value": "0", "error": "the setting \"updates.auto\" must be true or false"},
     {"name": "imported", "key": "meta.legacyImported", "value": true},

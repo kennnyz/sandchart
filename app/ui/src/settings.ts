@@ -21,6 +21,7 @@ export interface SettingTypes {
   "chart.magnet": boolean;
   "replay.qtyMode": "qty" | "quote";
   "replay.resultsCollapsed": boolean;
+  "alerts.sound": boolean;
   "updates.auto": boolean;
   "toolbar.linesTool": "trend" | "ray" | "extended" | "hline" | "hray" | "vline" | "channel";
   "toolbar.positionsTool": "long" | "short";
@@ -48,6 +49,7 @@ export const SETTINGS: readonly SettingDef[] = [
   { key: "toolbar.linesTool", kind: { enum: ["trend", "ray", "extended", "hline", "hray", "vline", "channel"] }, default: "trend" },
   { key: "toolbar.positionsTool", kind: { enum: ["long", "short"] }, default: "long" },
   { key: "toolbar.notesTool", kind: { enum: ["text", "note", "brush"] }, default: "text" },
+  { key: "alerts.sound", kind: "bool", default: true },
   { key: "updates.auto", kind: "bool", default: true },
   { key: LEGACY_IMPORTED, kind: "bool", default: false },
 ];
@@ -60,6 +62,7 @@ export const DEFAULTS: SettingTypes = {
   "chart.magnet": false,
   "replay.qtyMode": "qty",
   "replay.resultsCollapsed": false,
+  "alerts.sound": true,
   "updates.auto": true,
   "toolbar.linesTool": "trend",
   "toolbar.positionsTool": "long",
