@@ -300,4 +300,23 @@ fn an_alert_on_a_log_line_fires_at_the_drawn_line() {
         fires(Direction::Above, &line(false), &prev, &cur, true),
         None
     );
+    // Below: from over the log level at 499 (44 649) to under it at 500 (44 721). The linear
+    // line is near 60 000 there, so the price was never over it.
+    let (high, low) = (update(499, 44_800), update(500, 44_700));
+    assert_eq!(
+        fires(Direction::Below, &line(true), &high, &low, true),
+        Some(44_700)
+    );
+    assert_eq!(
+        fires(Direction::Below, &line(false), &high, &low, true),
+        None
+    );
+    // Cross fires both ways on the log line, at the same prices.
+    for (from, to, at) in [(&prev, &cur, 44_730), (&high, &low, 44_700)] {
+        assert_eq!(
+            fires(Direction::Cross, &line(true), from, to, true),
+            Some(at)
+        );
+        assert_eq!(fires(Direction::Cross, &line(false), from, to, true), None);
+    }
 }

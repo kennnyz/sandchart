@@ -564,9 +564,10 @@ async fn a_trend_line_alert_fires_when_the_line_meets_the_price() {
 
 /// A line drawn on the log scale from 20 000 to 100 000: halfway it is at 44 721 (the
 /// linear level would be 60 000), and the alert fires there.
-#[tokio::test]
-async fn a_log_line_alert_fires_at_the_line_as_drawn_on_the_log_scale() {
-    let mut f = fixture(&["BTCUSDT"]).await;
+/// A log trend line from 20 000 to 100 000 over 100 s with an alert of `direction` on it,
+/// the clock at its middle, where the line is at 44 721 (a linear one would be at 60 000).
+async fn log_line_alert(direction: Direction) -> Fixture {
+    let f = fixture(&["BTCUSDT"]).await;
     let e = &f.engine;
     let body = DrawingBody::Trend {
         a: Anchor { t: NOW, p: 20_000 },
@@ -581,12 +582,22 @@ async fn a_log_line_alert_fires_at_the_line_as_drawn_on_the_log_scale() {
     e.save_drawing(drawing("t1", "BTCUSDT", body))
         .await
         .unwrap();
-    e.set_alert(line_alert("a", "BTCUSDT", "t1")).await.unwrap();
+    let alert = Alert {
+        direction,
+        ..line_alert("a", "BTCUSDT", "t1")
+    };
+    e.set_alert(alert).await.unwrap();
     until("the alert stream opens", || {
         !f.provider.open("BTCUSDT").is_empty()
     })
     .await;
     f.clock.store(NOW + 50_000, Ordering::Relaxed);
+    f
+}
+
+#[tokio::test]
+async fn a_log_line_alert_fires_at_the_line_as_drawn_on_the_log_scale() {
+    let mut f = log_line_alert(Direction::Above).await;
     let p = &f.provider;
     p.send("BTCUSDT", Timeframe::M1, bar(0, 44_600, 44_700, 44_700));
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -596,6 +607,53 @@ async fn a_log_line_alert_fires_at_the_line_as_drawn_on_the_log_scale() {
     assert_eq!(
         next_fired(&mut f.events).await.triggered_price,
         Some(44_750)
+    );
+}
+
+#[tokio::test]
+async fn a_log_line_alert_below_fires_at_the_line_as_drawn() {
+    let mut f = log_line_alert(Direction::Below).await;
+    let p = &f.provider;
+    p.send("BTCUSDT", Timeframe::M1, bar(0, 44_800, 44_800, 44_800));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    p.send("BTCUSDT", Timeframe::M1, bar(0, 44_750, 44_800, 44_750));
+    none_fired(&mut f.events).await;
+    p.send("BTCUSDT", Timeframe::M1, bar(0, 44_700, 44_800, 44_700));
+    assert_eq!(
+        next_fired(&mut f.events).await.triggered_price,
+        Some(44_700)
+    );
+}
+
+#[tokio::test]
+async fn a_log_line_alert_on_cross_fires_both_ways_at_the_line_as_drawn() {
+    let mut f = log_line_alert(Direction::Cross).await;
+    let p = &f.provider;
+    p.send("BTCUSDT", Timeframe::M1, bar(0, 44_800, 44_800, 44_800));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    p.send("BTCUSDT", Timeframe::M1, bar(0, 44_750, 44_800, 44_750));
+    none_fired(&mut f.events).await;
+    p.send("BTCUSDT", Timeframe::M1, bar(0, 44_700, 44_800, 44_700));
+    assert_eq!(
+        next_fired(&mut f.events).await.triggered_price,
+        Some(44_700)
+    );
+    // Armed again, it fires when the price comes back over the line.
+    f.engine
+        .set_alert(Alert {
+            direction: Direction::Cross,
+            ..line_alert("a", "BTCUSDT", "t1")
+        })
+        .await
+        .unwrap();
+    p.send("BTCUSDT", Timeframe::M1, bar(0, 44_700, 44_800, 44_700));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    p.send("BTCUSDT", Timeframe::M1, bar(0, 44_700, 44_800, 44_700));
+    none_fired(&mut f.events).await;
+    p.send("BTCUSDT", Timeframe::M1, bar(0, 44_700, 44_810, 44_760));
+    assert_eq!(
+        next_fired(&mut f.events).await.triggered_price,
+        Some(44_760)
     );
 }
 
