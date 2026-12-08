@@ -53,6 +53,11 @@ export interface ChartViewProps {
   /** Image settings: the brand strip under the chart, and the alert levels on it. */
   snapshotMark: boolean;
   snapshotAlerts: boolean;
+  /** The legend shows the candle's prices and the indicators' values; the chart image follows. */
+  legendPrices: boolean;
+  legendValues: boolean;
+  onLegendPrices: (on: boolean) => void;
+  onLegendValues: (on: boolean) => void;
   /** Shows a short message in the status bar. */
   onNotice: (text: string) => void;
   /** Set to what copies an image of the chart, for the camera button and Alt+C. */
@@ -298,6 +303,10 @@ export function ChartView({
   onChartSettings,
   snapshotMark,
   snapshotAlerts,
+  legendPrices,
+  legendValues,
+  onLegendPrices,
+  onLegendValues,
   onNotice,
   copyImageRef,
   heikinNoticeSeen,
@@ -774,7 +783,7 @@ export function ChartView({
     const rows = ind
       .allInstances()
       .filter((i) => !i.hidden)
-      .map((i) => [i.instance, indicatorLine(ind, i, values.get(i.instance), theme, inst.priceScale)] as const);
+      .map((i) => [i.instance, indicatorLine(ind, i, values.get(i.instance), theme, inst.priceScale, legendValues)] as const);
     const volume: LegendLine | null =
       volumeMode === "pane" && candle
         ? [
@@ -793,6 +802,7 @@ export function ChartView({
         priceScale: inst.priceScale,
         qtyScale: inst.qtyScale,
         theme,
+        prices: legendPrices,
       }),
       indicators: new Map(rows),
       volume,
@@ -885,6 +895,21 @@ export function ChartView({
         onSelect: pick(() => onVolumeMode(mode)),
       })),
       { id: "sep-volume", separator: true },
+      {
+        id: "legendPrices",
+        label: t("settings.chart.legendPrices"),
+        checked: legendPrices,
+        checkbox: true,
+        onSelect: pick(() => onLegendPrices(!legendPrices)),
+      },
+      {
+        id: "legendValues",
+        label: t("settings.chart.legendValues"),
+        checked: legendValues,
+        checkbox: true,
+        onSelect: pick(() => onLegendValues(!legendValues)),
+      },
+      { id: "sep-legend", separator: true },
       logItem,
       { id: "sep-scale", separator: true },
       { id: "copyImage", label: t("chartMenu.copyImage"), icon: Copy, shortcut: altShortcutLabel("C"), onSelect: pick(() => void copyImage()) },
@@ -1045,6 +1070,7 @@ export function ChartView({
           priceScale={state?.instrument?.priceScale ?? 0}
           qtyScale={state?.instrument?.qtyScale ?? 0}
           theme={theme}
+          prices={legendPrices}
           notice={
             showNotice && (
               <div className="chart-notice" data-testid="heikin-notice">
@@ -1062,6 +1088,8 @@ export function ChartView({
           theme={theme}
           priceScale={priceScale}
           hostHeight={hostHeight}
+          prices={legendPrices}
+          showValues={legendValues}
           below={showNotice ? NOTICE_HEIGHT : 0}
           volume={
             volumeMode === "pane" && (

@@ -17,6 +17,8 @@ export interface LegendProps {
   priceScale: number;
   qtyScale: number;
   theme: ChartTheme;
+  /** The line of prices is shown. */
+  prices: boolean;
   /** A line under the values that takes clicks (the Heikin Ashi notice). */
   notice?: ReactNode;
 }
@@ -33,8 +35,8 @@ function part(p: LegendPart, i: number) {
 }
 
 /** Symbol, timeframe and O H L C V of the candle under the crosshair (or the last one). */
-export function Legend({ symbol, subtitle, dataSymbol, candle, prevClose, priceScale, qtyScale, theme, notice }: LegendProps) {
-  const [head, values] = legendLines({ symbol, subtitle, candle, prevClose, priceScale, qtyScale, theme });
+export function Legend({ symbol, subtitle, dataSymbol, candle, prevClose, priceScale, qtyScale, theme, prices, notice }: LegendProps) {
+  const [head, values] = legendLines({ symbol, subtitle, candle, prevClose, priceScale, qtyScale, theme, prices });
   return (
     <div
       data-testid="legend"
