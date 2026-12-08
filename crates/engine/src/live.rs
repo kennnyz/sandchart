@@ -7,6 +7,7 @@ use futures::StreamExt;
 use futures::future::{Either, select};
 use sandchart_core::{Candle, Instrument, InstrumentId, Timeframe};
 use sandchart_data::{LiveCandle, Provider, ProviderError};
+use sandchart_store::{Store, StoreError};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -194,6 +195,8 @@ async fn run(
         open: false,
     };
     let mut backoff = Backoff::default();
+    // The pair's scales changed after this stream opened: its candles are in the old ticks.
+    let mut stale = false;
     let modules = Arc::clone(&shared.modules);
     let mut changes = modules.changes();
     loop {
@@ -250,21 +253,35 @@ async fn run(
                 if !gap.open {
                     shared.note_ok();
                 }
-                if live.closed {
+                if live.closed && !stale {
                     let (id, candle) = (inst.id.clone(), live.candle);
+                    let scales = (inst.price_scale, inst.qty_scale);
                     // The cache misses this candle (a later page load fetches it again), but
                     // the price still counts for the chart and the alerts.
-                    if let Err(e) =
-                        blocking(&shared.store, move |s| s.upsert_candles(&id, tf, &[candle])).await
+                    match blocking(&shared.store, move |s| {
+                        store_closed(s, &id, tf, scales, candle)
+                    })
+                    .await
                     {
-                        eprintln!(
+                        Ok(true) => {}
+                        Ok(false) => {
+                            stale = true;
+                            eprintln!(
+                                "the scales of {}/{} changed while its live stream ran: its candles are no longer stored",
+                                inst.id.source, inst.id.symbol
+                            );
+                        }
+                        Err(e) => eprintln!(
                             "a closed candle of {}/{} cannot be stored: {e}",
                             inst.id.source, inst.id.symbol
-                        );
+                        ),
                     }
                 }
-                // Forming candles reach the indicator bars too, in memory only.
-                shared.live_bar(&inst, tf, &live.candle);
+                // Forming candles reach the indicator bars too, in memory only; a stream in
+                // the old ticks keeps out of the bars built from the new ones.
+                if !stale {
+                    shared.live_bar(&inst, tf, &live.candle);
+                }
                 evaluate(&shared, &inst.id, stream_slot.key, &live.candle);
                 LiveEvent::Candle(live)
             }
@@ -276,6 +293,21 @@ async fn run(
         if tx.send(event).await.is_err() {
             return;
         }
+    }
+}
+
+/// Stores a closed candle in ticks of `scales` (price, quantity), unless the pair's stored
+/// scales are other ones now (a re-sync deleted its candles in the old ticks); `false` then.
+fn store_closed(
+    s: &mut Store,
+    id: &InstrumentId,
+    tf: Timeframe,
+    scales: (u8, u8),
+    candle: Candle,
+) -> Result<bool, StoreError> {
+    match s.instrument(id)? {
+        Some(i) if (i.price_scale, i.qty_scale) != scales => Ok(false),
+        _ => s.upsert_candles(id, tf, &[candle]).map(|()| true),
     }
 }
 

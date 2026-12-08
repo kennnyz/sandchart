@@ -2438,14 +2438,9 @@ impl Engine {
 }
 
 /// Candles of the higher `base` for a re-base, built from the `old` ones; a bucket they
-/// cover only in part (at either end) is left out.
+/// cover only in part (at either end) is left out ([`aggregate`] drops the first one).
 fn higher_candles(src: &[Candle], old: Timeframe, base: Timeframe) -> Result<Vec<Candle>, String> {
     let mut out = aggregate(src, old, base)?;
-    if let (Some(f), Some(c)) = (out.first(), src.first())
-        && c.open_time > f.open_time
-    {
-        out.remove(0);
-    }
     if let (Some(l), Some(c)) = (out.last(), src.last())
         && base.bucket_end(l.open_time) > old.close_time(c.open_time)
     {

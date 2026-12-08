@@ -412,8 +412,21 @@ impl Engine {
         self.shared.note_ok();
         let n = items.len();
         // A new tick size changes the levels of armed alerts: they are armed again from it.
-        self.store_and_reload(move |s| s.upsert_instruments(&items))
+        let changed = self
+            .store_and_reload(move |s| s.upsert_instruments(&items))
             .await?;
+        for (old, new) in &changed {
+            eprintln!(
+                "the scales of {}/{} changed from {}/{} to {}/{} decimals (price/quantity): its cached candles were deleted",
+                new.id.source,
+                new.id.symbol,
+                old.price_scale,
+                old.qty_scale,
+                new.price_scale,
+                new.qty_scale
+            );
+            self.shared.drop_bars_for(&new.id);
+        }
         Ok(n)
     }
 

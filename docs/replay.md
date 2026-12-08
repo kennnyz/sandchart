@@ -70,7 +70,7 @@ Changing the interval keeps the trades and the point the replay has reached. The
 
 Switch the chart's timeframe at any time:
 
-- **A higher timeframe** (4h while stepping 1h) shows bars built from the revealed candles. The last one is still forming and grows with each step, as a live bar does.
+- **A higher timeframe** (4h while stepping 1h) shows bars built from the revealed candles. The last one is still forming and grows with each step, as a live bar does. When the loaded candles start inside a bar of that timeframe (the oldest 4h bar has only its last hours), that bar is left out rather than shown with a wrong open and range.
 - **A lower timeframe** (15m while stepping 1h) changes the update interval to it first, then shows it.
 - Trades and results stay either way. A timeframe the replay cannot build (3d, or 1w from 3d) is refused with a message and the chart stays where it was.
 

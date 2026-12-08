@@ -389,7 +389,7 @@ pub struct View {
 
 /// The open time of the base bar that closes at `t`.
 fn open_of_close(base: Timeframe, t: i64) -> i64 {
-    base.bucket_start(t - 1)
+    base.open_time(t)
 }
 
 impl View {

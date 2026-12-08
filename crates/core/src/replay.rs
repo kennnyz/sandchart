@@ -1165,7 +1165,9 @@ impl ReplayFile {
 /// Candles of the `base` timeframe as a file may hold them: every number and every close time
 /// inside ±(2^53 - 1) (so a start, cut or catch-up time, each a close time, is too), each
 /// opening on a `base` bucket boundary, strictly ascending open times (on the grid that also
-/// rules out overlaps), low ≤ open, close ≤ high and a volume that is not negative.
+/// rules out overlaps), low ≤ open, close ≤ high and a volume that is not negative. The 3d
+/// grid is the pair's own (Binance counts it from the pair's first daily candle, not from
+/// the epoch): 3d candles open at midnight UTC, a whole number of 3 days after the first.
 pub fn check_candles(base: Timeframe, candles: &[Candle]) -> Result<(), String> {
     for (i, c) in candles.iter().enumerate() {
         for v in [c.open_time, c.open, c.high, c.low, c.close, c.volume] {
@@ -1179,7 +1181,16 @@ pub fn check_candles(base: Timeframe, candles: &[Candle]) -> Result<(), String> 
                 "candle {i}: its close time {closes} is outside ±(2^53 - 1)"
             ));
         }
-        if base.bucket_start(c.open_time) != c.open_time {
+        let on_grid = match base {
+            Timeframe::D3 => {
+                Timeframe::D1.bucket_start(c.open_time) == c.open_time
+                    && base
+                        .fixed_ms()
+                        .is_some_and(|ms| (c.open_time - candles[0].open_time) % ms == 0)
+            }
+            _ => base.bucket_start(c.open_time) == c.open_time,
+        };
+        if !on_grid {
             return Err(format!(
                 "candle {i}: open time {} is not on the {} grid",
                 c.open_time,

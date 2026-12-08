@@ -3485,7 +3485,8 @@ async fn an_anonymized_session_has_no_monthly_bars() {
     let st = h
         .call("replay_status", json!({ "timeframe": "1M", "lastBars": 2 }))
         .await;
-    assert_eq!(st["bars"].as_array().unwrap().len(), 2);
+    // The month the history starts inside is left out; the next one is forming.
+    assert_eq!(st["bars"].as_array().unwrap().len(), 1);
 
     let p = Preset::parse("binance/BTCUSDT", "1M", &START.to_string(), true, false).unwrap();
     let h = preset_harness(history(40), now_after(40), Some(p)).await;

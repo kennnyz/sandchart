@@ -165,6 +165,60 @@ fn instruments_round_trip_and_update() {
     assert_eq!(store.instrument(&id("BTCUSDT")).unwrap(), Some(changed));
 }
 
+/// Cached candles are in the ticks of the scales they were fetched at: a new price or
+/// quantity scale deletes the pair's candles of every timeframe and its history starts,
+/// and nothing else.
+#[test]
+fn a_new_scale_deletes_the_pairs_cached_candles_only() {
+    let mut store = Store::open_in_memory().unwrap();
+    let btc = id("BTCUSDT");
+    store
+        .upsert_instruments(&[instrument("BTCUSDT"), instrument("ETHUSDT")])
+        .unwrap();
+    for tf in [Timeframe::M1, Timeframe::H1] {
+        store.upsert_candles(&btc, tf, &series(3)).unwrap();
+        store.set_history_start(&btc, tf, 1_000).unwrap();
+    }
+    store
+        .upsert_candles(&id("ETHUSDT"), Timeframe::M1, &series(2))
+        .unwrap();
+    store.upsert_drawing(&drawing("d1", "BTCUSDT", 0)).unwrap();
+
+    // The same scales, or a new name only, keep the candles.
+    let mut renamed = instrument("BTCUSDT");
+    renamed.base = "XBT".into();
+    assert_eq!(store.upsert_instruments(&[renamed]).unwrap(), vec![]);
+    assert_eq!(store.candle_count(&["binance"]).unwrap(), 8);
+
+    for (price_scale, qty_scale) in [(3, 5), (3, 6)] {
+        for tf in [Timeframe::M1, Timeframe::H1] {
+            store.upsert_candles(&btc, tf, &series(3)).unwrap();
+            store.set_history_start(&btc, tf, 1_000).unwrap();
+        }
+        let old = store.instrument(&btc).unwrap().unwrap();
+        let new = Instrument {
+            price_scale,
+            qty_scale,
+            ..instrument("BTCUSDT")
+        };
+        let changed = store
+            .upsert_instruments(&[new.clone(), instrument("ETHUSDT")])
+            .unwrap();
+        assert_eq!(changed, vec![(old, new.clone())]);
+        assert_eq!(store.instrument(&btc).unwrap(), Some(new));
+        for tf in [Timeframe::M1, Timeframe::H1] {
+            assert_eq!(store.candles_before(&btc, tf, None, 10).unwrap(), vec![]);
+            assert_eq!(store.history_start(&btc, tf).unwrap(), None);
+        }
+        // The other pair and the user's drawings are as they were.
+        assert_eq!(store.candle_count(&["binance"]).unwrap(), 2);
+        assert_eq!(
+            store.drawings(&btc).unwrap(),
+            vec![drawing("d1", "BTCUSDT", 0)]
+        );
+    }
+}
+
 #[test]
 fn search_orders_exact_prefix_substring() {
     let mut store = Store::open_in_memory().unwrap();

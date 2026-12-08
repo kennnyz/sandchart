@@ -488,7 +488,7 @@ impl Book {
     fn candle_at(&self, time: i64) -> (i64, i64) {
         match self.last {
             Some((open, close)) if close == time => (open, time),
-            _ => (self.base.bucket_start(time - 1), time),
+            _ => (self.base.open_time(time), time),
         }
     }
 
