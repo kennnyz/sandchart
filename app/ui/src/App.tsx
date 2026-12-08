@@ -14,8 +14,8 @@ import { SymbolSearch, type SearchMode } from "./components/SymbolSearch";
 import { TopBar } from "./components/TopBar";
 import { Watchlist } from "./components/Watchlist";
 import { AlertsPanel, AlertToast } from "./components/AlertsPanel";
-import { useLanguage } from "./i18n";
-import { sourceName } from "./labels";
+import { t, useLanguage } from "./i18n";
+import { moduleTitle, sourceName } from "./labels";
 import { alertStore } from "./state/alerts";
 import { moduleStore } from "./state/modules";
 import { settings } from "./state/appSettings";
@@ -64,6 +64,8 @@ export function App() {
       .join(","),
   );
   const offSources = useMemo(() => offKey.split(",").filter(Boolean), [offKey]);
+  // The module to turn on when no module with pairs is on; null when one is.
+  const idleModule = useSyncExternalStore(modules.subscribe, () => modules.state.idleModule()?.id ?? null);
   // OS notifications of fired alerts are written in Rust, in the UI's language.
   useEffect(() => {
     backend.setLanguage(lang).catch((e: unknown) => console.error("setting the language failed", e));
@@ -254,7 +256,16 @@ export function App() {
       <div className="main">
         <DrawingToolbar store={drawings} />
         <div className="chart-col">
-          {!current && waitingDefault && (
+          {!current && idleModule && (
+            <div className="loading" data-testid="start-module-off">
+              <div className="title">{t("start.moduleOff", { name: moduleTitle(idleModule) })}</div>
+              <div className="detail">{t("start.moduleOff.detail")}</div>
+              <button type="button" className="text-button bordered" data-testid="start-module-off-settings" onClick={() => setSettingsSection("modules")}>
+                {t("banner.openSettings")}
+              </button>
+            </div>
+          )}
+          {!current && !idleModule && waitingDefault && (
             <Loading symbol={DEFAULT_SYMBOL} tf={tfLabel(tf)} source={sourceName("binance")} />
           )}
           {current && (

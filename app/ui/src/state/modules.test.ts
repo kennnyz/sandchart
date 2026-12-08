@@ -58,6 +58,18 @@ describe("ModuleController", () => {
     expect(c.list[0]!.candles).toBe(0);
   });
 
+  it("names the module to turn on when no module with pairs is on", async () => {
+    const { c } = setup();
+    expect(c.idleModule()).toBeNull();
+    await c.load();
+    // `example` is off, but binance serves pairs.
+    expect(c.idleModule()).toBeNull();
+    await c.setEnabled("binance", false);
+    expect(c.idleModule()?.id).toBe("binance");
+    await c.setEnabled("example", true);
+    expect(c.idleModule()).toBeNull();
+  });
+
   it("follows a change made elsewhere while it listens", async () => {
     const { mock, c } = setup();
     const stop = c.start();

@@ -36,7 +36,8 @@ struct Syncs {
 
 impl Syncs {
     /// Starts a refresh of the instrument list of every source of a module that is on,
-    /// unless one of that source still runs.
+    /// unless one of that source still runs. With no such source there is no list to wait
+    /// for, and the UI is told at once.
     async fn start(&self) {
         let modules = match self.engine.modules().await {
             Ok(modules) => modules,
@@ -45,10 +46,14 @@ impl Syncs {
                 return;
             }
         };
-        let sources = modules
+        let sources: Vec<&'static str> = modules
             .iter()
             .filter(|m| m.enabled)
-            .flat_map(|m| m.def.sources.iter().copied());
+            .flat_map(|m| m.def.sources.iter().copied())
+            .collect();
+        if sources.is_empty() {
+            self.done();
+        }
         for source in sources {
             let fresh = self
                 .running
@@ -60,21 +65,23 @@ impl Syncs {
             }
         }
     }
+
+    /// Marks the lists ready and tells the UI, which waits for it on a first run (empty
+    /// store) to open the default chart.
+    fn done(&self) {
+        self.ready.store(true, Ordering::Release);
+        if let Err(e) = self.app.emit("instruments-synced", ()) {
+            eprintln!("cannot emit instruments-synced: {e}");
+        }
+    }
 }
 
 /// Refreshes the instrument list of `source` until it succeeds or its module is turned
-/// off, then marks the lists ready and tells the UI, which waits for it on a first run
-/// (empty store) to open the default chart.
+/// off, then marks the lists ready.
 async fn sync_instruments(syncs: Syncs, source: &'static str) {
-    let Syncs {
-        engine,
-        ready,
-        app,
-        running,
-    } = syncs;
     let mut delay_s = 5;
     loop {
-        match engine.sync_instruments(source).await {
+        match syncs.engine.sync_instruments(source).await {
             Ok(_) => break,
             // Turning the module on again starts a new refresh.
             Err(EngineError::ModuleOff { .. } | EngineError::UnknownSource(_)) => break,
@@ -91,14 +98,12 @@ async fn sync_instruments(syncs: Syncs, source: &'static str) {
             }
         }
     }
-    running
+    syncs
+        .running
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .remove(source);
-    ready.store(true, Ordering::Release);
-    if let Err(e) = app.emit("instruments-synced", ()) {
-        eprintln!("cannot emit instruments-synced: {e}");
-    }
+    syncs.done();
 }
 
 /// Tells the UI as `modules-changed` when a module was switched or cleared, and refreshes

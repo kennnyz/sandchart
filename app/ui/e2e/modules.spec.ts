@@ -104,6 +104,27 @@ test("a_module_that_is_off_stops_its_pairs_everywhere_and_comes_back", async ({ 
   expect(await storedModules(page)).toEqual({ binance: true });
 });
 
+test("with_no_module_on_at_startup_the_app_says_so_instead_of_loading", async ({ page }) => {
+  await page.addInitScript(() => {
+    if (localStorage.getItem("sandchart.mock.modules") === null) localStorage.setItem("sandchart.mock.modules", JSON.stringify({ binance: false }));
+  });
+  // An empty watchlist, as on a first run: there is no pair to open and no list to wait for.
+  await page.goto("/?mockLatency=10&mockWatchlist=&mockSyncDelay=400");
+  const start = page.getByTestId("start-module-off");
+  await expect(start).toContainText("The Binance spot module is off");
+  await expect(start).toContainText("Turn it on to load pairs and candles.");
+  await expect(page.getByTestId("loading")).toHaveCount(0);
+
+  // Its button opens the settings on the modules; turned on, the list is synced and the default pair opens.
+  await page.getByTestId("start-module-off-settings").click();
+  await expect(page.getByTestId("settings-tab-modules")).toHaveAttribute("aria-selected", "true");
+  await toggle(page, "binance").click();
+  await page.keyboard.press("Escape");
+  await expect(start).toHaveCount(0);
+  await expect(page.getByTestId("symbol-button")).toContainText("BTCUSDT");
+  await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
+});
+
 test("clears_the_data_of_a_module_that_is_off_after_a_confirmation", async ({ page }) => {
   await openApp(page);
   await openModules(page);

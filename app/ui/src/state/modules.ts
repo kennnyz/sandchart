@@ -61,6 +61,12 @@ export class ModuleController {
     return this.list.find((m) => !m.enabled && m.sources.includes(source)) ?? null;
   }
 
+  /** A module with pairs that is off while none with pairs is on: the app has no pairs at all. */
+  idleModule(): ModuleInfo | null {
+    const data = this.list.filter((m) => m.sources.length > 0);
+    return data.some((m) => m.enabled) ? null : (data[0] ?? null);
+  }
+
   /** How many hosts the modules that are on may contact. */
   allowedHosts(): number {
     return this.list.filter((m) => m.enabled).reduce((n, m) => n + m.hosts.length, 0);

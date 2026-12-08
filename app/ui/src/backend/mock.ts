@@ -778,13 +778,19 @@ export function createMockBackend(opts: MockOptions): MockBackend {
   /** The watched session's shown cut is paused (a pause, a seek or a step). */
   let followPaused = false;
   const synced = new Set<() => void>();
-  let ready = !opts.instrumentsAfterMs;
-  if (!ready) {
-    setTimeout(() => {
+  // The list is synced for a module that is on, at start and when it is turned on; with the
+  // module off there is nothing to wait for, as in `Syncs::start` of the Tauri shell.
+  const dataOn = () => modules.off(SYMBOLS[0]!.id.source) === null;
+  let ready = !opts.instrumentsAfterMs || !dataOn();
+  const sync = () => {
+    const done = () => {
       ready = true;
       for (const cb of synced) cb();
-    }, opts.instrumentsAfterMs);
-  }
+    };
+    if (opts.instrumentsAfterMs) setTimeout(done, opts.instrumentsAfterMs);
+    else done();
+  };
+  if (!ready) sync();
 
   let echoInstalled = false;
   let brokenInstalled = opts.indicatorProblems ?? false;
@@ -860,7 +866,9 @@ export function createMockBackend(opts: MockOptions): MockBackend {
   const changedListeners = new Set<() => void>();
   // A module that goes off ends the live streams of its pairs, and its alerts wait.
   modules.onSwitch((sources, enabled) => {
-    if (!enabled) for (const [cb, sub] of [...live]) if (sources.includes(sub.source)) live.delete(cb);
+    if (!enabled) {
+      for (const [cb, sub] of [...live]) if (sources.includes(sub.source)) live.delete(cb);
+    } else if (sources.includes(SYMBOLS[0]!.id.source)) sync();
     for (const cb of changedListeners) cb();
   });
   const pairKey = (id: InstrumentId) => `${id.source}/${id.symbol}`;

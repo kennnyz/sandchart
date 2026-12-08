@@ -53,6 +53,8 @@
   "banner.openSettings": "Open settings",
   "loading.title": "Loading {symbol} · {tf}",
   "loading.detail": "1 000 candles from {source}",
+  "start.moduleOff": "The {name} module is off",
+  "start.moduleOff.detail": "Turn it on to load pairs and candles.",
   "history.start": "Start of history",
   "history.first": "First candle {date}",
   "watchlist.hide": "Hide the watchlist",

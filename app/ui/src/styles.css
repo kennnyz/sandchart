@@ -593,6 +593,11 @@ select:focus-visible {
   font-size: 12px;
   color: var(--muted);
 }
+/* The start state of a module that is off has a button. */
+.loading .text-button {
+  margin-top: 10px;
+  pointer-events: auto;
+}
 
 /* ---- Watchlist ---- */
 

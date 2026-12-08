@@ -53,6 +53,8 @@
   "banner.openSettings": "Открыть настройки",
   "loading.title": "Загрузка {symbol} · {tf}",
   "loading.detail": "1 000 свечей из {source}",
+  "start.moduleOff": "Модуль «{name}» выключен",
+  "start.moduleOff.detail": "Включите его, чтобы загрузить пары и свечи.",
   "history.start": "Начало истории",
   "history.first": "Первая свеча {date}",
   "watchlist.hide": "Скрыть список пар",
