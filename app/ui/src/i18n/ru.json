@@ -350,7 +350,6 @@
   "alerts.activeCount": "активных: {n}",
   "alerts.empty": "Alt+A ставит алерт на цене перекрестья; у линий и каналов он есть в стиле. Алерты работают, пока приложение открыто.",
   "alerts.line": "Линия",
-  "alerts.channel": "Канал",
   "alerts.dir.above": "Выше",
   "alerts.dir.below": "Ниже",
   "alerts.dir.cross": "Пересечение",

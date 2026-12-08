@@ -1,6 +1,7 @@
 import { Bell, BellRing, RotateCcw, X } from "lucide-react";
 import { useEffect, useRef, useSyncExternalStore } from "react";
-import { levelAt, watchOf } from "../alertLevel";
+import { type Level, levelAt, watchOf } from "../alertLevel";
+import { drawingLabelKey } from "../chart/drawings/registry";
 import type { Alert, InstrumentId } from "../backend/types";
 import { formatPrice, formatUtcClock } from "../chart/format";
 import { t } from "../i18n";
@@ -12,24 +13,36 @@ function followed(a: Alert, drawings?: DrawingStore) {
   return a.kind.kind === "drawing" ? drawings?.state.line(a.kind.drawingId) : undefined;
 }
 
-/** The direction of an alert, for a label: a channel's names the edge it watches. */
+/**
+ * The direction of an alert, for a label, after the kind of drawing it follows when
+ * `drawings` has it ("Horizontal ray · Cross"); a channel's names the edge it watches.
+ */
 export function alertDirection(a: Alert, drawings?: DrawingStore): string {
-  const channel = followed(a, drawings)?.body.kind === "channel";
-  return t(channel ? `drawingStyle.edge.${a.direction}` : `alerts.dir.${a.direction}`);
+  const body = followed(a, drawings)?.body;
+  const dir = t(body?.kind === "channel" ? `drawingStyle.edge.${a.direction}` : `alerts.dir.${a.direction}`);
+  const key = body ? drawingLabelKey(body) : null;
+  return key ? `${t(key)} · ${dir}` : dir;
 }
 
 /**
  * What an alert watches, for a label: the price; for a line alert the line's price now (a
- * channel's: the edge it watches, "Channel" for either) when `drawings` has the line, else "Line".
+ * channel's: the edge it watches, both edges low to high for either) when `drawings` has the
+ * line, else "Line".
  */
 export function alertLevel(a: Alert, drawings?: DrawingStore, now = Date.now()): string {
   if (a.kind.kind === "price") return formatPrice(a.kind.price, a.priceScale);
   const d = followed(a, drawings);
   const w = d ? watchOf(d.body) : null;
-  if (w && "edges" in w && a.direction === "cross") return t("alerts.channel");
+  const price = (l: Level) => {
+    const p = levelAt(l, now);
+    return p === null ? null : formatPrice(p, d!.priceScale);
+  };
+  if (w && "edges" in w && a.direction === "cross") {
+    const [lo, hi] = [price(w.edges.lower), price(w.edges.upper)];
+    return lo === null || hi === null ? t("alerts.line") : `${lo} – ${hi}`;
+  }
   const level = !w ? null : "one" in w ? w.one : a.direction === "above" ? w.edges.upper : w.edges.lower;
-  const p = level ? levelAt(level, now) : null;
-  return p === null ? t("alerts.line") : formatPrice(p, d!.priceScale);
+  return (level && price(level)) ?? t("alerts.line");
 }
 
 /**
@@ -96,7 +109,9 @@ function Row({ a, unseen, selected, store, drawings, paused, moduleOff, onOpen }
       <span className="al-main">
         <span className="al-line">
           <span className="al-sym mono">{a.instrument.symbol}</span>
-          <span className="al-dir">{alertDirection(a, drawings)}</span>
+          <span className="al-dir" title={alertDirection(a, drawings)}>
+            {alertDirection(a, drawings)}
+          </span>
           <span className="al-level mono" data-testid="alert-level">
             {alertLevel(a, drawings)}
           </span>

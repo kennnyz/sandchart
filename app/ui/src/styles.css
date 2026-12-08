@@ -2336,9 +2336,13 @@ button.settings-row:hover {
 .al-dir {
   color: var(--muted);
   font-size: 11px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .al-level {
   margin-left: auto;
+  flex-shrink: 0;
 }
 .al-state {
   font-size: 11px;

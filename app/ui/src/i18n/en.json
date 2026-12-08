@@ -350,7 +350,6 @@
   "alerts.activeCount": "{n} active",
   "alerts.empty": "Alt+A sets one at the crosshair price; lines and channels have one in their style. They run while the app is open.",
   "alerts.line": "Line",
-  "alerts.channel": "Channel",
   "alerts.dir.above": "Above",
   "alerts.dir.below": "Below",
   "alerts.dir.cross": "Cross",
