@@ -126,6 +126,8 @@
   "tools.group.notes": "Annotations",
   "tools.group.studies": "Studies",
   "tools.more": "More {group} tools",
+  "tools.ray": "Ray",
+  "tools.extended": "Extended line",
   "tools.label": "Drawing tools",
   "tools.title": "{name} ({shortcut})",
   "tools.trend": "Trend line",

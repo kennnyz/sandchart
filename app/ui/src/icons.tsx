@@ -44,6 +44,26 @@ export const TrendLineIcon = icon(
   </>,
 );
 
+/** A line from an anchor point on past the second one, to the edge. */
+export const RayIcon = icon(
+  "RayIcon",
+  <>
+    <path d="M6.6 17.4 21 3" />
+    <circle cx="5" cy="19" r="2" />
+    <circle cx="12" cy="12" r="2" />
+  </>,
+);
+
+/** A line through two anchor points, on past both to the edges. */
+export const ExtendedLineIcon = icon(
+  "ExtendedLineIcon",
+  <>
+    <path d="M3 21l5.6-5.6M10.4 13.6l3.2-3.2M15.4 8.6 21 3" />
+    <circle cx="9" cy="15" r="2" />
+    <circle cx="15" cy="9" r="2" />
+  </>,
+);
+
 /** A level across the chart with its anchor point. */
 export const HorizontalLevelIcon = icon(
   "HorizontalLevelIcon",

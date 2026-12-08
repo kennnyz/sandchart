@@ -32,6 +32,11 @@ export const trendTool: ToolDef<Trend, TrendGeom> = {
   kind: "trend",
   group: "lines",
   labelKey: "tools.trend",
+  /** A stored line is named by its flags: the ray and the extended line make the same kind. */
+  labelKeyOf(body) {
+    if (body.extendLeft && body.extendRight) return "tools.extended";
+    return body.extendLeft || body.extendRight ? "tools.ray" : "tools.trend";
+  },
   icon: TrendLineIcon,
   code: "KeyT",
   placement: { clicks: 2 },

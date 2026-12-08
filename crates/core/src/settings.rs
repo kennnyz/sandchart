@@ -74,7 +74,7 @@ pub const SETTINGS: &[SettingDef] = &[
     // The last tool picked in each group of the drawing toolbar; not shown in the settings.
     SettingDef {
         key: "toolbar.linesTool",
-        kind: Kind::Enum(&["trend", "hline"]),
+        kind: Kind::Enum(&["trend", "ray", "extended", "hline"]),
         default: "\"trend\"",
     },
     SettingDef {

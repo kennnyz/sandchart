@@ -126,6 +126,8 @@
   "tools.group.notes": "Пометки",
   "tools.group.studies": "Расчёты",
   "tools.more": "Другие инструменты: {group}",
+  "tools.ray": "Луч",
+  "tools.extended": "Продлённая линия",
   "tools.label": "Инструменты рисования",
   "tools.title": "{name} ({shortcut})",
   "tools.trend": "Трендовая линия",

@@ -155,7 +155,7 @@ test("tool_groups_open_a_list_and_keep_the_last_pick", async ({ page }) => {
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   await expect(menu).toHaveCount(0);
-  await expect(lines).toHaveAttribute("data-tool", "hline");
+  await expect(lines).toHaveAttribute("data-tool", "ray");
   await expect(lines).toHaveAttribute("aria-pressed", "true");
   await page.keyboard.press("Escape");
 
@@ -1231,4 +1231,38 @@ test("rect_edge_handle_resizes_one_side_and_trend_middle_moves_the_line", async 
   expect(moved.body.b!.t).toBeGreaterThan(trend.body.b!.t);
   // Rigid: both ends moved by the same price.
   expect(Math.abs(moved.body.b!.p - moved.body.a!.p - (trend.body.b!.p - trend.body.a!.p))).toBeLessThanOrEqual(1);
+});
+
+test("ray_and_extended_line_are_trend_lines_that_run_to_the_edges", async ({ page }) => {
+  const plot = await openChart(page);
+  const cx = Math.round(plot.left + plot.width / 2);
+  const y0 = Math.round(plot.top + plot.height * 0.4);
+  const y1 = Math.round(plot.top + plot.height * 0.5);
+
+  // A ray drawn leftwards runs on to the left edge.
+  await pickTool(page, "lines", "ray");
+  await page.mouse.click(cx + 100, y0);
+  await page.mouse.click(cx - 100, y1);
+  const [ray] = await storedCount(page, 1);
+  expect(ray!.body).toMatchObject({ kind: "trend", extendLeft: true, extendRight: false });
+  await nextFrame(page);
+  // 300 px left of the second point, on the line's slope.
+  const ys = Math.round(y1 + (300 * (y1 - y0)) / 200);
+  const near = await Promise.all([-1, 0, 1].map((d) => basePixel(page, cx - 400, ys + d)));
+  expect(near.some(isBlue)).toBe(true);
+  await expect(page.getByTestId("tool-group-lines")).toHaveAttribute("data-tool", "ray");
+
+  await page.keyboard.press("Alt+KeyE");
+  await expect(page.getByTestId("tool-group-lines")).toHaveAttribute("data-tool", "extended");
+  await page.mouse.click(cx - 100, y0 + 200);
+  await page.mouse.click(cx + 100, y0 + 200);
+  const list = await storedCount(page, 2);
+  expect(list.find((d) => d.id !== ray!.id)!.body).toMatchObject({ kind: "trend", extendLeft: true, extendRight: true });
+  await nextFrame(page);
+  expect(isBlue(await basePixel(page, plot.left + 10, y0 + 200))).toBe(true);
+  expect(isBlue(await basePixel(page, plot.left + plot.width - 10, y0 + 200))).toBe(true);
+
+  await page.reload();
+  await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
+  expect((await settled(page)).drawingsPainted).toBe(2);
 });

@@ -5,7 +5,7 @@ import { Coords } from "./geometry";
 import { FIB_LEVELS, fibPrice } from "./tools/fib";
 import { MAX_BRUSH_POINTS } from "./tools/brush";
 import { mover as screenMover } from "./layer";
-import { TOOL_GROUPS, TOOLS, drawingLabelKey, toolFor, toolsOf, type Mover } from "./registry";
+import { TOOL_GROUPS, TOOLS, drawingLabelKey, toolById, toolFor, toolsOf, type Mover } from "./registry";
 
 const H = 3_600_000;
 const times = new Float64Array(Array.from({ length: 100 }, (_, i) => i * H));
@@ -21,20 +21,20 @@ const mover = (dx: number, dy: number): Mover => ({
 
 describe("registry", () => {
   it("lists the tools with distinct shortcuts and i18n keys", () => {
-    expect(TOOLS.map((t) => t.id)).toEqual(["trend", "hline", "fib", "rect", "long", "short", "note", "brush"]);
+    expect(TOOLS.map((t) => t.id)).toEqual(["trend", "ray", "extended", "hline", "fib", "rect", "long", "short", "note", "brush"]);
     expect(new Set(TOOLS.map((t) => t.id)).size).toBe(TOOLS.length);
     expect(new Set(TOOLS.map((t) => t.labelKey)).size).toBe(TOOLS.length);
     expect(new Set(TOOLS.map((t) => t.code)).size).toBe(TOOLS.length);
     expect(toolFor("trend")?.code).toBe("KeyT");
     expect(toolFor("hline")?.code).toBe("KeyH");
-    expect(TOOLS.map((t) => t.code)).toEqual(["KeyT", "KeyH", "KeyF", "KeyB", "KeyL", "KeyS", "KeyN", "KeyP"]);
+    expect(TOOLS.map((t) => t.code)).toEqual(["KeyT", "KeyY", "KeyE", "KeyH", "KeyF", "KeyB", "KeyL", "KeyS", "KeyN", "KeyP"]);
     // Only the brush stays picked after a placement.
     expect(TOOLS.filter((t) => t.sticky).map((t) => t.kind)).toEqual(["brush"]);
   });
 
   it("puts every tool in a group, in rail order", () => {
     expect(TOOL_GROUPS.flatMap((g) => toolsOf(g).map((t) => t.id))).toEqual(TOOLS.map((t) => t.id));
-    expect(toolsOf("lines").map((t) => t.id)).toEqual(["trend", "hline"]);
+    expect(toolsOf("lines").map((t) => t.id)).toEqual(["trend", "ray", "extended", "hline"]);
     expect(toolsOf("positions").map((t) => t.id)).toEqual(["long", "short"]);
     expect(toolsOf("studies")).toEqual([]);
   });
@@ -42,6 +42,30 @@ describe("registry", () => {
   it("names a stored drawing by its tool, and nothing for an unknown kind", () => {
     expect(drawingLabelKey({ kind: "hline", p: 1 })).toBe("tools.hline");
     expect(drawingLabelKey({ kind: "spiral" } as unknown as DrawingBody)).toBeNull();
+  });
+});
+
+describe("ray and extended line", () => {
+  const ray = toolById("ray")!;
+  const extended = toolById("extended")!;
+
+  it("make a trend body: a ray extends on the side of its second point", () => {
+    expect(ray.kind).toBe("trend");
+    expect(ray.create([at(100, 500), at(300, 400)], c)).toMatchObject({ kind: "trend", extendLeft: false, extendRight: true });
+    // Drawn leftwards, it runs left.
+    expect(ray.create([at(300, 500), at(100, 400)], c)).toMatchObject({ kind: "trend", extendLeft: true, extendRight: false });
+    expect(extended.create([at(300, 500), at(100, 400)], c)).toMatchObject({ kind: "trend", extendLeft: true, extendRight: true });
+  });
+
+  it("are painted by the trend tool and named by their flags", () => {
+    expect(toolFor("trend")!.id).toBe("trend");
+    const body = ray.create([at(300, 500), at(100, 400)], c) as Extract<DrawingBody, { kind: "trend" }>;
+    expect(drawingLabelKey(body)).toBe("tools.ray");
+    expect(drawingLabelKey({ ...body, extendRight: true })).toBe("tools.extended");
+    expect(drawingLabelKey({ ...body, extendLeft: false })).toBe("tools.trend");
+    // The ray reaches the left edge of the plot.
+    const g = toolFor("trend")!.layout(body, c) as { seg: number[] };
+    expect(Math.min(g.seg[0]!, g.seg[2]!)).toBe(0);
   });
 });
 

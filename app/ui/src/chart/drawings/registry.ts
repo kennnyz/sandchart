@@ -8,6 +8,7 @@ import { hlineTool } from "./tools/hline";
 import { noteTool } from "./tools/note";
 import { longTool, shortTool } from "./tools/position";
 import { rectTool } from "./tools/rect";
+import { extendedTool, rayTool } from "./tools/ray";
 import { trendTool } from "./tools/trend";
 
 /**
@@ -36,9 +37,9 @@ export interface Look {
 
 /**
  * A tool in the rail: one per drawing kind, except the position, which is placed as a
- * long or as a short.
+ * long or as a short, and the trend line, which is also placed as a ray or an extended line.
  */
-export type ToolId = Exclude<DrawingKind, "position"> | "long" | "short";
+export type ToolId = Exclude<DrawingKind, "position"> | "long" | "short" | "ray" | "extended";
 
 /** The rail groups, top to bottom. A tool names its group; the rail is built from `TOOLS`. */
 export type ToolGroup = "lines" | "fib" | "zones" | "positions" | "notes" | "studies";
@@ -127,6 +128,8 @@ function erase<B extends DrawingBody, G>(t: ToolDef<B, G>): ToolDef {
 /** Every tool in toolbar order, group by group. Tools import only types from this file. */
 export const TOOLS: readonly ToolDef[] = [
   erase(trendTool),
+  erase(rayTool),
+  erase(extendedTool),
   erase(hlineTool),
   erase(fibTool),
   erase(rectTool),
