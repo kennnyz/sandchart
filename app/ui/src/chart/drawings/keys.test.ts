@@ -1,5 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { ALERT_CODE, alertKey, cmdHeld, drawingKeyAction, keepsNativeMenu, MAGNET_CODE, macContextClick, RULER_CODE, type KeyLike } from "./keys";
+import {
+  ALERT_CODE,
+  alertKey,
+  cmdHeld,
+  drawingKeyAction,
+  keepsNativeMenu,
+  latinKey,
+  MAGNET_CODE,
+  macContextClick,
+  RULER_CODE,
+  typeKey,
+  type KeyLike,
+  type TypedKey,
+} from "./keys";
 import { TOOLS } from "./registry";
 
 const key = (code: string, mods: Partial<KeyLike> = {}): KeyLike => ({
@@ -105,5 +118,64 @@ describe("keepsNativeMenu", () => {
     expect(keepsNativeMenu({ tagName: "CANVAS" }, false)).toBe(false);
     expect(keepsNativeMenu({ tagName: "INPUT", type: "checkbox" }, false)).toBe(false);
     expect(keepsNativeMenu({ tagName: "CANVAS" }, true)).toBe(true);
+  });
+});
+
+const typed = (k: string, code: string, mods: Partial<TypedKey> = {}): TypedKey => ({ ...key(code), key: k, ...mods });
+
+describe("latinKey", () => {
+  it("takes a Latin letter or digit as typed, in any Latin layout", () => {
+    expect(latinKey(typed("b", "KeyB"))).toBe("b");
+    // AZERTY: the key at Q types "a"; Dvorak: the key at S types "o".
+    expect(latinKey(typed("a", "KeyQ"))).toBe("a");
+    expect(latinKey(typed("o", "KeyS"))).toBe("o");
+    expect(latinKey(typed("5", "Digit5"))).toBe("5");
+  });
+
+  it("reads a non-Latin character by its physical key", () => {
+    // Russian: Z, E, C type "я", "у", "с".
+    expect(["я", "у", "с"].map((k, i) => latinKey(typed(k, ["KeyZ", "KeyE", "KeyC"][i]!)))).toEqual(["z", "e", "c"]);
+    expect(latinKey(typed("Σ", "KeyS", { shiftKey: true }))).toBe("S");
+    // Czech and French type letters on the digit row: the digit of the key.
+    expect(latinKey(typed("ě", "Digit2"))).toBe("2");
+    expect(latinKey(typed("é", "Digit2"))).toBe("2");
+  });
+
+  it("leaves other keys alone", () => {
+    // Russian "ю" and "б" sit on the full stop and the comma.
+    expect(latinKey(typed("ю", "Period"))).toBeNull();
+    expect(latinKey(typed("б", "Comma"))).toBeNull();
+    expect(latinKey(typed("!", "Digit1", { shiftKey: true }))).toBeNull();
+    expect(latinKey(typed("Enter", "Enter"))).toBeNull();
+    expect(latinKey(typed(".", "Period"))).toBeNull();
+  });
+
+  it("makes the case from Shift, never from Caps Lock", () => {
+    expect(latinKey(typed("M", "KeyM", { shiftKey: true }))).toBe("M");
+    // Caps Lock on: "M" without Shift is still a minute's m.
+    expect(latinKey(typed("M", "KeyM"))).toBe("m");
+    expect(latinKey(typed("Ь", "KeyM"))).toBe("m");
+    expect(latinKey(typed("ь", "KeyM", { shiftKey: true }))).toBe("M");
+  });
+});
+
+describe("typeKey", () => {
+  it("opens the search on a letter and the timeframe window on a digit", () => {
+    expect(typeKey(typed("b", "KeyB"))).toEqual({ search: "b" });
+    expect(typeKey(typed("и", "KeyB"))).toEqual({ search: "b" });
+    expect(typeKey(typed("1", "Digit1"))).toEqual({ interval: "1" });
+  });
+
+  it("stays out of modifiers, text fields, repeats, the IME and handled keys", () => {
+    for (const mod of ["metaKey", "ctrlKey", "altKey", "shiftKey"] as const) expect(typeKey(typed("b", "KeyB", { [mod]: true }))).toBeNull();
+    // Shift+B in a replay opens a buy ticket; it never searches.
+    expect(typeKey(typed("B", "KeyB", { shiftKey: true }))).toBeNull();
+    expect(typeKey(typed("b", "KeyB", { target: { tagName: "INPUT", type: "text" } }))).toBeNull();
+    expect(typeKey(typed("b", "KeyB", { target: { tagName: "TEXTAREA" } }))).toBeNull();
+    expect(typeKey(typed("b", "KeyB", { repeat: true }))).toBeNull();
+    expect(typeKey(typed("Process", "KeyB"))).toBeNull();
+    expect(typeKey(typed("b", "KeyB", { defaultPrevented: true }))).toBeNull();
+    expect(typeKey(typed(" ", "Space"))).toBeNull();
+    expect(typeKey(typed("ArrowRight", "ArrowRight"))).toBeNull();
   });
 });

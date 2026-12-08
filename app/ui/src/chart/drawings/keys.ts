@@ -37,6 +37,43 @@ export function alertKey(e: KeyLike): boolean {
   return e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.code === ALERT_CODE && !typing(e.target);
 }
 
+/** A key press as typed input reads it. */
+export interface TypedKey extends KeyLike {
+  key: string;
+  repeat?: boolean;
+  defaultPrevented?: boolean;
+}
+
+/**
+ * The Latin letter or digit a key types in any layout: `key` when it is one (QWERTY, AZERTY,
+ * QWERTZ, Dvorak), else for a non-ASCII character the letter or digit of the physical key
+ * (Cyrillic, Greek and other layouts); null for anything else. A letter is lower case unless
+ * Shift is held: Caps Lock does not count, so "1m" is never a month by accident.
+ */
+export function latinKey(e: Pick<TypedKey, "key" | "code" | "shiftKey">): string | null {
+  let c: string | null = null;
+  if (/^[A-Za-z0-9]$/.test(e.key)) c = e.key;
+  else if ([...e.key].length === 1 && e.key.charCodeAt(0) > 127) {
+    const m = /^(?:Key([A-Z])|Digit([0-9]))$/.exec(e.code);
+    if (m) c = m[1] ?? m[2]!;
+  }
+  if (c === null) return null;
+  return e.shiftKey ? c.toUpperCase() : c.toLowerCase();
+}
+
+/**
+ * A plain letter or digit typed at the chart: a letter opens the pair search with it, a digit
+ * the timeframe window. Not in a text field, with a modifier (Alt picks tools and chart types,
+ * Shift trades in a replay), on a repeat, from an IME, or once something handled it.
+ */
+export function typeKey(e: TypedKey): { search: string } | { interval: string } | null {
+  if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.repeat || e.defaultPrevented) return null;
+  if (e.key === "Process" || typing(e.target)) return null;
+  const c = latinKey(e);
+  if (c === null) return null;
+  return /[0-9]/.test(c) ? { interval: c } : { search: c };
+}
+
 /** Input types that take no typed text: a checkbox in a popover leaves ⌘Z to the chart. */
 const NOT_TEXT = new Set(["checkbox", "radio", "button"]);
 

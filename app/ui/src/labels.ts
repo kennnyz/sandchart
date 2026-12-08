@@ -1,7 +1,7 @@
-import { AGENT_CANDLES_DIFFER, type ProblemCode } from "./backend/types";
+import { AGENT_CANDLES_DIFFER, type ProblemCode, type TimeframeCode } from "./backend/types";
 import type { AgentStatus } from "./state/replay";
 import { isMac } from "./chart/drawings/keys";
-import { t } from "./i18n";
+import { getLanguage, t } from "./i18n";
 
 /** "⌘K" on macOS, "Ctrl K" elsewhere. */
 export function shortcutLabel(key: string): string {
@@ -67,4 +67,14 @@ export function agentStatusText(st: AgentStatus): string {
   if (st.kind !== "failed") return t(`agent.${st.kind}`);
   if (st.message === AGENT_CANDLES_DIFFER) return t("agent.failed.candles");
   return st.message ? t("agent.failed.other", { message: st.message }) : t("agent.failed");
+}
+
+const UNITS = { m: "minute", h: "hour", d: "day", w: "week", M: "month" } as const;
+
+/** A timeframe in words, as the timeframe window says what it understood: "15 minutes", "1 день". */
+export function timeframeWords(tf: TimeframeCode): string {
+  const n = Number(tf.slice(0, -1));
+  const unit = UNITS[tf.slice(-1) as keyof typeof UNITS];
+  const form = new Intl.PluralRules(getLanguage()).select(n);
+  return t(`timeframe.${unit}.${form === "one" || form === "few" || form === "many" ? form : "other"}`, { n });
 }
