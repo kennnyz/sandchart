@@ -462,7 +462,7 @@ for (const lang of ["en", "ru"] as const) {
 async function closeTicks(page: Page): Promise<number> {
   await page.mouse.move(5, 5);
   const text = (await page.getByTestId("legend").textContent())!;
-  return Math.round(Number(/[CЗ]\s*([\d.]+)/.exec(text)![1]) * 100);
+  return Math.round(Number(/(?:C|Закр)\s*([\d.]+)/.exec(text)![1]) * 100);
 }
 
 const dbg = (page: Page) => page.evaluate(() => ({ ...(window as unknown as { __sandchartDebug: Debug }).__sandchartDebug }));
