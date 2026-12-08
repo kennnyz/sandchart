@@ -1,6 +1,9 @@
 import { X } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
 import { version } from "../../package.json";
+import { CANDLE_PRESETS, type CandlePreset } from "../chart/candleColors";
+import { dark, light } from "../chart/theme";
+import { CHART_TYPES } from "../chart/types/registry";
 import type { Backend, DataInfo } from "../backend/types";
 import { toProblem } from "../backend/types";
 import { hasRing, restoreFocus } from "../focus";
@@ -94,10 +97,43 @@ function SwitchRow(p: { label: string; hint?: string; on: boolean; onChange: (on
   );
 }
 
+/** Four candles of a preset on the ground of each theme, so the choice is seen before it is made. */
+function CandleSample({ preset }: { preset: CandlePreset }) {
+  // Open, close, high, low in a 0..40 box (y grows down): up, down, up, down.
+  const bars = [
+    [30, 14, 10, 34],
+    [16, 28, 12, 32],
+    [26, 8, 4, 30],
+    [12, 24, 8, 28],
+  ] as const;
+  return (
+    <div className="candle-sample" data-testid="candle-sample" data-preset={preset}>
+      {[dark, light].map((th) => {
+        const colors = CANDLE_PRESETS[preset][th.name];
+        return (
+          <svg key={th.name} width="64" height="40" viewBox="0 0 64 40" style={{ background: th.bg }} aria-hidden="true">
+            {bars.map(([o, c, hi, lo], i) => {
+              const side = c <= o ? colors.up : colors.down;
+              const x = 8 + i * 14;
+              return (
+                <g key={i}>
+                  <line x1={x + 3.5} x2={x + 3.5} y1={hi} y2={lo} stroke={side.wick} />
+                  <rect x={x + 0.5} y={Math.min(o, c) + 0.5} width={6} height={Math.abs(o - c) - 1} fill={side.body} stroke={side.border} />
+                </g>
+              );
+            })}
+          </svg>
+        );
+      })}
+    </div>
+  );
+}
+
 function Appearance() {
   const theme = useSetting(settings, "appearance.theme");
   const language = useSetting(settings, "appearance.language");
   const watchlist = useSetting(settings, "layout.watchlistVisible");
+  const candles = useSetting(settings, "appearance.candles");
   return (
     <>
       <div className="ind-section">{t("settings.group.interface")}</div>
@@ -127,6 +163,21 @@ function Appearance() {
           onChange={(v) => void settings.set("appearance.language", v)}
         />
       </Row>
+      <div className="ind-section">{t("settings.group.candles")}</div>
+      <Row label={t("settings.candles.title")}>
+        <Segment
+          label={t("settings.candles.title")}
+          testid="settings-candles"
+          value={candles}
+          options={[
+            ["mono", t("settings.candles.mono")],
+            ["classic", t("settings.candles.classic")],
+            ["safe", t("settings.candles.safe")],
+          ]}
+          onChange={(v) => void settings.set("appearance.candles", v)}
+        />
+      </Row>
+      <CandleSample preset={candles} />
       <div className="ind-section">{t("settings.group.layout")}</div>
       <SwitchRow
         label={t("settings.watchlist")}
@@ -143,8 +194,40 @@ function Chart({ drawings, replay }: Pick<SettingsProps, "drawings" | "replay">)
   useSyncExternalStore(drawings.subscribe, drawings.version);
   useSyncExternalStore(replay.subscribe, replay.version);
   const qtyMode = useSetting(settings, "replay.qtyMode");
+  const chartType = useSetting(settings, "chart.type");
+  const volumeMode = useSetting(settings, "chart.volumeMode");
+  const restoreLast = useSetting(settings, "chart.restoreLast");
   return (
     <>
+      <div className="ind-section">{t("settings.group.chart")}</div>
+      <Row label={t("settings.chart.type")}>
+        <Segment
+          label={t("settings.chart.type")}
+          testid="settings-chart-type"
+          value={chartType}
+          options={CHART_TYPES.map((ct) => [ct.id, t(ct.labelKey)] as const)}
+          onChange={(v) => void settings.set("chart.type", v)}
+        />
+      </Row>
+      <Row label={t("settings.chart.volume")}>
+        <Segment
+          label={t("settings.chart.volume")}
+          testid="settings-volume"
+          value={volumeMode}
+          options={[
+            ["overlay", t("settings.chart.volume.overlay")],
+            ["pane", t("settings.chart.volume.pane")],
+            ["hidden", t("settings.chart.volume.hidden")],
+          ]}
+          onChange={(v) => void settings.set("chart.volumeMode", v)}
+        />
+      </Row>
+      <SwitchRow
+        label={t("settings.chart.restoreLast")}
+        testid="settings-restore-last"
+        on={restoreLast}
+        onChange={(on) => void settings.set("chart.restoreLast", on)}
+      />
       <div className="ind-section">{t("settings.group.drawings")}</div>
       <SwitchRow
         label={t("settings.magnet")}

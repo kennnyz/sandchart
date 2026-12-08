@@ -280,3 +280,28 @@ for (const [theme, lang] of [["dark", "en"], ["light", "ru"]] as const) {
     }
   });
 }
+
+for (const lang of ["en", "ru"] as const) {
+  test(`settings_pick_the_candles_the_type_and_the_volume_in_${lang}`, async ({ page }, info) => {
+    await page.addInitScript((l) => {
+      if (localStorage.getItem("sandchart.mock.settings") === null) localStorage.setItem("sandchart.mock.settings", JSON.stringify({ "appearance.language": l }));
+    }, lang);
+    await openApp(page);
+    await page.keyboard.press("ControlOrMeta+Comma");
+    await page.getByTestId("settings-tab-appearance").click();
+    await page.getByTestId("settings-candles").locator('[data-value="safe"]').click();
+    await expect(page.getByTestId("candle-sample")).toHaveAttribute("data-preset", "safe");
+    await expect.poll(() => storedSettings(page)).toMatchObject({ "appearance.candles": "safe" });
+    await expect.poll(() => pixelsOf(page, "#6E9FD8")).toBeGreaterThan(100);
+    await shot(page, info, `settings-candles-${lang}`);
+
+    await page.getByTestId("settings-tab-chart").click();
+    await page.getByTestId("settings-chart-type").locator('[data-value="bars"]').click();
+    await expect.poll(() => debugType(page)).toBe("bars");
+    await page.getByTestId("settings-volume").locator('[data-value="pane"]').click();
+    await expect(page.getByTestId("volume-legend")).toBeVisible();
+    await page.getByTestId("settings-restore-last").click();
+    await expect.poll(() => storedSettings(page)).toMatchObject({ "chart.type": "bars", "chart.volumeMode": "pane", "chart.restoreLast": false });
+    await shot(page, info, `settings-chart-${lang}`);
+  });
+}
