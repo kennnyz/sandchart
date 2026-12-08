@@ -1,0 +1,49 @@
+import type { FrameInput, Series } from "./render";
+import { candleBody } from "./types/candles";
+import type { Columns } from "./types/columns";
+import { indexToX } from "./viewport";
+
+/** Where the volume is drawn: over the bottom of the price plot, in a pane of its own, or not at all. */
+export type VolumeMode = "overlay" | "pane" | "hidden";
+
+/**
+ * Volume bars of `s` from the row `bottom` (CSS px) up to `height` CSS px for the largest one
+ * on screen: one per bar, or one per pixel column when `cols` is given (bars under 2 px).
+ */
+export function drawVolume(
+  f: FrameInput,
+  s: Series,
+  cols: Columns | null,
+  bottom: number,
+  height: number,
+  plotW: number,
+  first: number,
+  last: number,
+  px: number,
+): void {
+  const { ctx, dpr, view, theme: th } = f;
+  let vMax = 0;
+  if (cols) {
+    for (let k = 0; k < cols.count; k++) if (cols.vol[k]! > vMax) vMax = cols.vol[k]!;
+  } else {
+    for (let i = first; i <= last; i++) if (s.volume[i]! > vMax) vMax = s.volume[i]!;
+  }
+  if (vMax <= 0) return;
+  const base = Math.round(bottom * dpr);
+  const vh = height * dpr;
+  ctx.globalAlpha = th.volumeOpacity;
+  ctx.fillStyle = th.volume;
+  if (cols) {
+    for (let k = 0; k < cols.count; k++) {
+      const h = Math.round((cols.vol[k]! / vMax) * vh);
+      if (h > 0) ctx.fillRect(Math.round(cols.x[k]! * dpr), base - h, px, h);
+    }
+  } else {
+    const { bodyW } = candleBody(view.barWidth, dpr, px);
+    for (let i = first; i <= last; i++) {
+      const h = Math.round((s.volume[i]! / vMax) * vh);
+      if (h > 0) ctx.fillRect(Math.round(indexToX(view, i, plotW) * dpr - bodyW / 2), base - h, bodyW, h);
+    }
+  }
+  ctx.globalAlpha = 1;
+}

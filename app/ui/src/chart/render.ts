@@ -2,7 +2,10 @@ import type { TimeframeCode } from "../backend/types";
 import { formatCrosshairTime, formatPrice, formatTimeLabel } from "./format";
 import { drawMarkers, drawPanes, drawPriceBands, drawPriceSeries, formatPaneValue, type IndicatorFrame, type PaneFrame } from "./renderIndicators";
 import type { PriceScale } from "./scale";
-import { MONO_FAMILY, PRICE_AXIS_WIDTH, SANS_FAMILY, TIME_AXIS_HEIGHT, VOLUME_HEIGHT, type CandleStyle, type ChartTheme } from "./theme";
+import { MONO_FAMILY, PRICE_AXIS_WIDTH, SANS_FAMILY, TIME_AXIS_HEIGHT, VOLUME_HEIGHT, type ChartTheme } from "./theme";
+import { paintCandles, paintColumns } from "./types/candles";
+import { collectColumns, emptyColumns } from "./types/columns";
+import { drawVolume } from "./volume";
 import { indexToX, visibleRange, type Viewport } from "./viewport";
 
 /** Columnar candles in typed arrays; only the first `count` entries are valid. */
@@ -48,7 +51,6 @@ const LABEL_HEIGHT = 18;
 const LABEL_PAD = 8;
 const MIN_TIME_LABEL_SPACING = 100;
 const MIN_PRICE_TICK_SPACING = 56;
-const BODY_RATIO = 0.72;
 /** Half height of the background that covers a tick label under a crosshair label: the 11 px glyphs plus a margin. */
 const COVER_HALF = 7;
 /** Tint of the empty area left of the first candle (Design Reference, States). */
@@ -56,12 +58,8 @@ const HISTORY_TINT = "rgba(128,140,160,0.06)";
 
 /** Scratch memory reused across frames so a frame allocates (almost) nothing. */
 export class RenderBuffers {
-  colX = new Float64Array(0);
-  colLo = new Float64Array(0);
-  colHi = new Float64Array(0);
-  colOpen = new Float64Array(0);
-  colClose = new Float64Array(0);
-  colVol = new Float64Array(0);
+  /** Pixel columns of the dense path (bars under 2 px). */
+  readonly cols = emptyColumns();
   markIndex = new Int32Array(512);
   markCount = 0;
   /** Price axis labels (price and own pane ticks) the last base frame drew: centre rows in CSS px. */
@@ -75,16 +73,6 @@ export class RenderBuffers {
   font = "";
   private markerFontDpr = 0;
   private markerFontText = "";
-
-  ensureColumns(n: number): void {
-    if (this.colX.length >= n) return;
-    this.colX = new Float64Array(n);
-    this.colLo = new Float64Array(n);
-    this.colHi = new Float64Array(n);
-    this.colOpen = new Float64Array(n);
-    this.colClose = new Float64Array(n);
-    this.colVol = new Float64Array(n);
-  }
 
   axisFont(dpr: number): string {
     if (dpr !== this.fontDpr) {
@@ -196,8 +184,10 @@ export function draw(f: FrameInput, buf: RenderBuffers): void {
   // Order: bands under the candles; lines, histograms and markers over them.
   if (layers) drawPriceBands(f, ind, first, last, plotW);
   if (hasBars) {
-    if (view.barWidth >= 2) drawCandles(f, plotW, priceH, first, last, px);
-    else drawColumns(f, buf, plotW, priceH, first, last, px);
+    const cols = view.barWidth >= 2 ? null : collectColumns(s, first, last, view, plotW, buf.cols);
+    drawVolume(f, s, cols, priceH, VOLUME_HEIGHT, plotW, first, last, px);
+    if (cols) paintColumns(f, cols, px);
+    else paintCandles(f, s, plotW, first, last, px);
   }
   if (layers) {
     drawPriceSeries(f, ind, first, last, plotW);
@@ -466,125 +456,6 @@ function timeLabel(
   ctx.fillStyle = th.fg;
   ctx.textAlign = "center";
   ctx.fillText(text, left + w / 2, top + h / 2);
-}
-
-function maxVolume(s: Series, first: number, last: number): number {
-  let max = 0;
-  for (let i = first; i <= last; i++) if (s.volume[i]! > max) max = s.volume[i]!;
-  return max;
-}
-
-/** One candle per bar: 1 px wick, body with a 1 px border, volume below. */
-function drawCandles(f: FrameInput, plotW: number, plotH: number, first: number, last: number, px: number): void {
-  const { ctx, dpr, series: s, view, scale, theme: th } = f;
-  const slot = view.barWidth * dpr;
-  let bodyW = Math.max(1, Math.round(slot * BODY_RATIO));
-  if (slot >= 3 && bodyW > slot - 1) bodyW = Math.floor(slot - 1);
-  const wickW = Math.min(px, bodyW);
-  // Same parity as the wick, so the wick sits exactly in the middle.
-  if ((bodyW - wickW) % 2 !== 0) bodyW = Math.max(wickW, bodyW - 1);
-  const wickOff = (bodyW - wickW) / 2;
-  const left = (i: number) => Math.round(indexToX(view, i, plotW) * dpr - bodyW / 2);
-
-  const vMax = maxVolume(s, first, last);
-  if (vMax > 0) {
-    const base = Math.round(plotH * dpr);
-    const vh = VOLUME_HEIGHT * dpr;
-    ctx.globalAlpha = th.volumeOpacity;
-    ctx.fillStyle = th.volume;
-    for (let i = first; i <= last; i++) {
-      const h = Math.round((s.volume[i]! / vMax) * vh);
-      if (h > 0) ctx.fillRect(left(i), base - h, bodyW, h);
-    }
-    ctx.globalAlpha = 1;
-  }
-
-  for (let pass = 0; pass < 2; pass++) {
-    const up = pass === 0;
-    const style: CandleStyle = up ? th.upCandle : th.downCandle;
-    ctx.fillStyle = style.wick;
-    for (let i = first; i <= last; i++) {
-      if (s.close[i]! >= s.open[i]! !== up) continue;
-      const hi = Math.round(scale.toY(s.high[i]!) * dpr);
-      const lo = Math.round(scale.toY(s.low[i]!) * dpr);
-      ctx.fillRect(left(i) + wickOff, hi, wickW, Math.max(px, lo - hi));
-    }
-    ctx.fillStyle = style.border;
-    for (let i = first; i <= last; i++) {
-      if (s.close[i]! >= s.open[i]! !== up) continue;
-      const top = Math.round(scale.toY(Math.max(s.open[i]!, s.close[i]!)) * dpr);
-      const bottom = Math.round(scale.toY(Math.min(s.open[i]!, s.close[i]!)) * dpr);
-      // A body shorter than 1 px is drawn as a 1 px line.
-      ctx.fillRect(left(i), top, bodyW, Math.max(px, bottom - top));
-    }
-    if (bodyW <= 2 * px) continue;
-    ctx.fillStyle = style.body;
-    for (let i = first; i <= last; i++) {
-      if (s.close[i]! >= s.open[i]! !== up) continue;
-      const top = Math.round(scale.toY(Math.max(s.open[i]!, s.close[i]!)) * dpr);
-      const bottom = Math.round(scale.toY(Math.min(s.open[i]!, s.close[i]!)) * dpr);
-      if (bottom - top > 2 * px) ctx.fillRect(left(i) + px, top + px, bodyW - 2 * px, bottom - top - 2 * px);
-    }
-  }
-}
-
-/** Bars narrower than 2 px: every pixel column draws one min-max bar of the bars in it. */
-function drawColumns(
-  f: FrameInput,
-  buf: RenderBuffers,
-  plotW: number,
-  plotH: number,
-  first: number,
-  last: number,
-  px: number,
-): void {
-  const { ctx, dpr, series: s, view, scale, theme: th } = f;
-  buf.ensureColumns(Math.ceil(plotW) + 4);
-  let n = -1;
-  let col = NaN;
-  for (let i = first; i <= last; i++) {
-    const c = Math.floor(indexToX(view, i, plotW));
-    if (c !== col) {
-      col = c;
-      n++;
-      buf.colX[n] = c;
-      buf.colLo[n] = s.low[i]!;
-      buf.colHi[n] = s.high[i]!;
-      buf.colOpen[n] = s.open[i]!;
-      buf.colVol[n] = s.volume[i]!;
-    } else {
-      if (s.low[i]! < buf.colLo[n]!) buf.colLo[n] = s.low[i]!;
-      if (s.high[i]! > buf.colHi[n]!) buf.colHi[n] = s.high[i]!;
-      if (s.volume[i]! > buf.colVol[n]!) buf.colVol[n] = s.volume[i]!;
-    }
-    buf.colClose[n] = s.close[i]!;
-  }
-  const count = n + 1;
-
-  let vMax = 0;
-  for (let k = 0; k < count; k++) if (buf.colVol[k]! > vMax) vMax = buf.colVol[k]!;
-  if (vMax > 0) {
-    const base = Math.round(plotH * dpr);
-    const vh = VOLUME_HEIGHT * dpr;
-    ctx.globalAlpha = th.volumeOpacity;
-    ctx.fillStyle = th.volume;
-    for (let k = 0; k < count; k++) {
-      const h = Math.round((buf.colVol[k]! / vMax) * vh);
-      if (h > 0) ctx.fillRect(Math.round(buf.colX[k]! * dpr), base - h, px, h);
-    }
-    ctx.globalAlpha = 1;
-  }
-
-  for (let pass = 0; pass < 2; pass++) {
-    const up = pass === 0;
-    ctx.fillStyle = up ? th.upCandle.border : th.downCandle.border;
-    for (let k = 0; k < count; k++) {
-      if (buf.colClose[k]! >= buf.colOpen[k]! !== up) continue;
-      const hi = Math.round(scale.toY(buf.colHi[k]!) * dpr);
-      const lo = Math.round(scale.toY(buf.colLo[k]!) * dpr);
-      ctx.fillRect(Math.round(buf.colX[k]! * dpr), hi, px, Math.max(px, lo - hi));
-    }
-  }
 }
 
 // ---- Time axis marks ----
