@@ -1,6 +1,6 @@
 import type { DrawingBody, MarkDrawing, MarkNote } from "../backend/types";
 import { chartDebug } from "./debug";
-import type { Coords } from "./drawings/geometry";
+import { tickLineEnds, tickLineVisible, type Coords } from "./drawings/geometry";
 import { pill } from "./drawings/label";
 import type { Box, Look } from "./drawings/registry";
 import { rectTool, type RectGeom } from "./drawings/tools/rect";
@@ -88,7 +88,7 @@ const inPlot = (x: number, y: number, c: Plot) => x >= 0 && x <= c.plotW && y >=
 export function labelSpot(d: MarkDrawing, m: MarkGeom, c: Plot): LabelSpot | null {
   const s = d.shape;
   if (m.kind === "line") {
-    const seg = m.g.seg;
+    const seg = tickLineEnds(m.g);
     if (!seg) return null;
     if (s.shape === "level") return { x: c.plotW, y: seg[1], right: true };
     if (s.shape === "trend") {
@@ -319,7 +319,7 @@ export class MarksLayer {
 
   /** Prices of the agent's levels in view, to tag on the price axis. */
   axisPrices(): number[] {
-    return this.drawn.flatMap(({ d, m }) => (d.shape.shape === "level" && m.kind === "line" && m.g.seg ? [d.shape.p] : []));
+    return this.drawn.flatMap(({ d, m }) => (d.shape.shape === "level" && m.kind === "line" && tickLineVisible(m.g) ? [d.shape.p] : []));
   }
 
   /** What is under (x, y) in CSS px of the plot: a bar's notes first, then a drawing's label, line or zone border. */

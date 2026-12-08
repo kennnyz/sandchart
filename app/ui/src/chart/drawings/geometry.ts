@@ -1,6 +1,7 @@
 // Pure geometry for drawings: anchors (time in ms, price in ticks) to CSS px and back,
 // distances for hit-testing, line clipping and path simplification. No DOM, no state.
 
+import { levelValue, type Level } from "../../alertLevel";
 import type { PriceScale } from "../scale";
 import { indexToX, xToIndex, type Viewport } from "../viewport";
 
@@ -186,6 +187,21 @@ export class Coords {
     return this.scale.toY(p);
   }
 
+  /** The price scale is logarithmic. */
+  get logScale(): boolean {
+    return this.scale.mode === "log";
+  }
+
+  /**
+   * One bar step on screen is one step of time from `t0` to `t1`: a fixed step and no gap in
+   * the bars between them, so a line straight in time is straight on screen.
+   */
+  steady(t0: number, t1: number): boolean {
+    const step = this.step;
+    if (step === "month") return false;
+    return Math.abs((this.index(t1) - this.index(t0)) * step - (t1 - t0)) <= step * 1e-6;
+  }
+
   /** Price at `y`, whole ticks within ±MAX_TICKS (and at least 1 on a log scale). */
   p(y: number): number {
     const v = Math.round(this.scale.fromY(y));
@@ -350,4 +366,122 @@ export function simplifyToLimit(xs: ArrayLike<number>, ys: ArrayLike<number>, li
     kept = douglasPeucker(xs, ys, epsilon);
   }
   return kept;
+}
+
+/** A sloped line's level (`Level` of kind "line"): what an alert on it watches. */
+export type LineLevel = Extract<Level, { kind: "line" }>;
+
+/**
+ * A sloped line on screen, drawn where its level is. `ax`..`by` are its anchors on screen and
+ * `extA`, `extB` whether it runs on past a and past b. The visible part is `seg`, a straight
+ * segment, when the line is straight on this chart (see {@link tickLine}); else `runs`, a
+ * polyline (x, y pairs) along the level.
+ */
+export interface TickLine {
+  ax: number;
+  ay: number;
+  bx: number;
+  by: number;
+  extA: boolean;
+  extB: boolean;
+  seg: [number, number, number, number] | null;
+  runs: number[][] | null;
+  /** The line's y at `x` (from its level), null where it has none. */
+  yAt(x: number): number | null;
+}
+
+/** Polyline points of a curved line: one per this many px at most. */
+const TICK_LINE_PX = 2;
+/** Far past the plot a polyline point stops; the canvas need not see huge numbers. */
+const FAR_Y = 1e5;
+
+/**
+ * `level` on screen. It is a straight segment between its anchors when the line's mode
+ * matches the price scale (a log line on a log scale, a linear one on a linear scale), the
+ * timeframe is not 1M and the visible part has no gap in the bars. Elsewhere it is a polyline
+ * along the level, a point at least every 2 px and on each anchor: the line the alert follows.
+ */
+export function tickLine(level: LineLevel, c: Coords): TickLine {
+  const { a, b } = level;
+  const [extA, extB] = a.t <= b.t ? [level.extendLeft, level.extendRight] : [level.extendRight, level.extendLeft];
+  const ax = c.x(a.t);
+  const ay = c.y(a.p);
+  const bx = c.x(b.t);
+  const by = c.y(b.p);
+  const yAt = (x: number): number | null => {
+    const p = levelValue(level, c.t(x));
+    return p === null ? null : Math.max(-FAR_Y, Math.min(FAR_Y, c.y(p)));
+  };
+  const line: TickLine = { ax, ay, bx, by, extA, extB, seg: null, runs: null, yAt };
+  const xl = Math.max(0, level.extendLeft ? -Infinity : Math.min(ax, bx));
+  const xr = Math.min(c.plotW, level.extendRight ? Infinity : Math.max(ax, bx));
+  if (!(xl <= xr) || ax === bx) return line;
+  // A level line is flat on every scale and across gaps.
+  if (a.p === b.p || (!!level.log === c.logScale && c.steady(c.t(xl), c.t(xr)))) {
+    line.seg = clipLine(ax, ay, bx, by, extA, extB, c.plotW, c.priceH);
+    return line;
+  }
+  const xs: number[] = [];
+  for (let x = xl; x < xr; x += TICK_LINE_PX) xs.push(x);
+  xs.push(xr);
+  for (const x of [ax, bx]) if (x > xl && x < xr) xs.push(x);
+  xs.sort((p, q) => p - q);
+  const runs: number[][] = [];
+  let run: number[] = [];
+  for (const x of xs) {
+    const y = yAt(x);
+    if (y === null) {
+      if (run.length > 2) runs.push(run);
+      run = [];
+    } else run.push(x, y);
+  }
+  if (run.length > 2) runs.push(run);
+  line.runs = runs.length > 0 ? runs : null;
+  return line;
+}
+
+/** The line is on screen. */
+export function tickLineVisible(l: TickLine): boolean {
+  return l.seg !== null || l.runs !== null;
+}
+
+/** The first and the last visible point of the line, as [x0, y0, x1, y1]; null when it is not on screen. */
+export function tickLineEnds(l: TickLine): [number, number, number, number] | null {
+  if (l.seg || !l.runs) return l.seg;
+  const first = l.runs[0]!;
+  const last = l.runs[l.runs.length - 1]!;
+  return [first[0]!, first[1]!, last[last.length - 2]!, last[last.length - 1]!];
+}
+
+/** Adds the visible part of `l` to `path`. */
+export function traceTickLine(path: Path2D, l: TickLine): void {
+  if (l.seg) {
+    path.moveTo(l.seg[0], l.seg[1]);
+    path.lineTo(l.seg[2], l.seg[3]);
+  }
+  for (const r of l.runs ?? []) {
+    path.moveTo(r[0]!, r[1]!);
+    for (let i = 2; i < r.length; i += 2) path.lineTo(r[i]!, r[i + 1]!);
+  }
+}
+
+/** Distance from (x, y) to the line; Infinity when it is not on screen. */
+export function tickLineDist(l: TickLine, x: number, y: number): number {
+  if (l.seg) return distToLine(x, y, l.ax, l.ay, l.bx, l.by, l.extA, l.extB);
+  let d = Infinity;
+  for (const r of l.runs ?? []) {
+    for (let i = 2; i < r.length; i += 2) d = Math.min(d, distToSegment(x, y, r[i - 2]!, r[i - 1]!, r[i]!, r[i + 1]!));
+  }
+  return d;
+}
+
+/** The visible line passes through `box`. */
+export function tickLineTouches(l: TickLine, box: { left: number; top: number; right: number; bottom: number }): boolean {
+  if (l.seg) return lineTouchesBox(l.ax, l.ay, l.bx, l.by, l.extA, l.extB, box);
+  return (l.runs ?? []).some((r) => {
+    for (let i = 2; i < r.length; i += 2) {
+      if (lineTouchesBox(r[i - 2]!, r[i - 1]!, r[i]!, r[i + 1]!, false, false, box)) return true;
+    }
+    return false;
+  });
 }

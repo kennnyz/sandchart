@@ -6,7 +6,7 @@ import { t } from "../../i18n";
 import { MONO_FAMILY } from "../theme";
 import { pill } from "./label";
 import type { ChartTheme } from "../theme";
-import type { Coords } from "./geometry";
+import { tickLine, type Coords } from "./geometry";
 import { snapToBar } from "./magnet";
 import { toolById, toolFor, type Box, type Look, type Mover, type Point, type ToolDef, type ToolId } from "./registry";
 import { paintRuler } from "./ruler";
@@ -116,16 +116,12 @@ export function bellAt(body: DrawingBody, c: Coords): { x: number; y: number } |
     x = c.plotW;
     y = c.y(level.p);
   } else {
-    const [l, r] = level.a.t <= level.b.t ? [level.a, level.b] : [level.b, level.a];
-    const x0 = c.x(l.t);
-    const y0 = c.y(l.p);
-    x = c.x(r.t);
-    y = c.y(r.p);
-    // Past the plot's right edge (or extended there) it meets the axis.
-    if (level.extendRight || x > c.plotW) {
-      if (x !== x0) y = y0 + ((y - y0) * (c.plotW - x0)) / (x - x0);
-      x = c.plotW;
-    }
+    const line = tickLine(level, c);
+    // Its later end, or where it meets the axis when it reaches past the plot's right edge.
+    x = Math.min(c.plotW, level.extendRight ? Infinity : Math.max(line.ax, line.bx));
+    const at = line.seg ? line.ay + ((line.by - line.ay) * (x - line.ax)) / (line.bx - line.ax) : line.yAt(x);
+    if (at === null) return null;
+    y = at;
   }
   return x > 0 && x <= c.plotW && y >= 0 && y <= c.priceH ? { x, y } : null;
 }

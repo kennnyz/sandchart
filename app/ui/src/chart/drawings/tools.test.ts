@@ -168,6 +168,49 @@ describe("channel", () => {
   });
 });
 
+describe("log channel", () => {
+  const tool = toolFor("channel")!;
+  // Base 100 -> 400 ticks over 50 hours, c at 25 hours on 300: the ratio 300 / 200 = 1.5.
+  const body: Extract<DrawingBody, { kind: "channel" }> = {
+    kind: "channel",
+    a: { t: 0, p: 100 },
+    b: { t: 50 * H, p: 400 },
+    c: { t: 25 * H, p: 300 },
+    extendLeft: false,
+    extendRight: false,
+    mid: true,
+    log: true,
+  };
+  const logC = new Coords(times, 100, { barWidth: 10, rightIndex: 99 }, new PriceScale(50, 1000, 1000, "log"), 1000, 1000, H);
+
+  it("keeps its width as a ratio: straight and parallel on a log scale, the middle at the geometric mean", () => {
+    const g = tool.layout(body, logC) as ChannelGeom;
+    expect([g.base.seg, g.par.seg, g.mid!.seg].every((s) => s !== null)).toBe(true);
+    expect([g.par.ay, g.par.by]).toEqual([logC.y(150), logC.y(600)]);
+    expect(g.mid!.ay).toBeCloseTo(logC.y(Math.sqrt(100 * 150)), 9);
+    // The same gap in px at both ends.
+    expect(g.base.ay - g.par.ay).toBeCloseTo(g.base.by - g.par.by, 9);
+  });
+
+  it("curves on a linear scale, and is hit on its curve and inside it", () => {
+    const g = tool.layout(body, c) as ChannelGeom;
+    expect(g.base.seg).toBeNull();
+    expect(g.base.runs).not.toBeNull();
+    // At 25 hours the base is at 200 ticks and the parallel at 300, the chord between the anchors at 250 and 375.
+    const x = c.x(25 * H);
+    expect(tool.hitTest(g, x, c.y(200), 3)).toBe(true);
+    expect(tool.hitTest(g, x, c.y(250), 3)).toBe(true);
+    expect(tool.hitTest(g, x, c.y(320), 3)).toBe(false);
+    expect(tool.handles(g)[4]!.y).toBeCloseTo(c.y(200), 0);
+  });
+
+  it("keeps the ratio when its base moves", () => {
+    const moved = tool.moveHandle(body, 1, { t: 50 * H, p: 900 }, false) as typeof body;
+    // The base is at 300 at 25 hours now: c goes to 450.
+    expect(moved.c).toEqual({ t: 25 * H, p: 450 });
+  });
+});
+
 describe("text", () => {
   const text = toolById("text")!;
   type T = Extract<DrawingBody, { kind: "text" }>;

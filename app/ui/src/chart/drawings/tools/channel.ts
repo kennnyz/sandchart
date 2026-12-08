@@ -1,26 +1,17 @@
 import { ChannelIcon } from "../../../icons";
 import type { Anchor, DrawingBody } from "../../../backend/types";
-import { channelOffset, levelAt } from "../../../alertLevel";
-import { clipLine, distToLine, lineTouchesBox } from "../geometry";
-import type { Point, ToolDef } from "../registry";
+import { channelParallel, levelValue } from "../../../alertLevel";
+import { tickLine, tickLineDist, tickLineTouches, tickLineVisible, traceTickLine, type LineLevel, type TickLine } from "../geometry";
+import type { ToolDef } from "../registry";
 import { RECT_FILL_ALPHA } from "./rect";
 
 type Channel = Extract<DrawingBody, { kind: "channel" }>;
 
-/** One line of a channel on screen: its points at the times of a and b, and the visible part. */
-interface Edge {
-  ax: number;
-  ay: number;
-  bx: number;
-  by: number;
-  seg: [number, number, number, number] | null;
-}
-
 export interface ChannelGeom {
-  base: Edge;
+  base: TickLine;
   /** The parallel through c. */
-  par: Edge;
-  mid: Edge | null;
+  par: TickLine;
+  mid: TickLine | null;
   /** Whether the lines run on past a, and past b (on screen). */
   extA: boolean;
   extB: boolean;
@@ -31,27 +22,25 @@ export interface ChannelGeom {
 
 const DASH = [4, 4];
 
-/** Extend flags of the ends: "left" and "right" are on screen, a is left when it is earlier. */
-function ends(body: Channel): { extA: boolean; extB: boolean } {
-  return body.a.t <= body.b.t
-    ? { extA: body.extendLeft, extB: body.extendRight }
-    : { extA: body.extendRight, extB: body.extendLeft };
+/** A line of the channel through `a` and `b`, with its flags and mode. */
+function lineOf(body: Channel, a: Anchor, b: Anchor): LineLevel {
+  return { kind: "line", a, b, extendLeft: body.extendLeft, extendRight: body.extendRight, log: body.log };
 }
 
-/** The offset of the parallel in ticks; 0 while it is placed (c on the base line) or when it does not fit. */
-function offset(body: Channel): number {
-  return channelOffset(body.a, body.b, body.c) ?? 0;
+/** The parallel's anchors at the times of a and b; the base line's while it is placed (c on the base line) or when it does not fit. */
+function parallel(body: Channel): [Anchor, Anchor] {
+  return channelParallel(body.a, body.b, body.c, body.log) ?? [body.a, body.b];
 }
 
-function edge(a: Point, b: Point, extA: boolean, extB: boolean, w: number, h: number): Edge {
-  return { ax: a.x, ay: a.y, bx: b.x, by: b.y, seg: clipLine(a.x, a.y, b.x, b.y, extA, extB, w, h) };
-}
-
-/** The base line moved to a-b; the parallel keeps its offset (c follows at its own time). */
+/** The base line moved to a-b; the parallel keeps its offset, or on a log channel its ratio (c follows at its own time). */
 function withBase(body: Channel, a: Anchor, b: Anchor): Channel {
   if (a.t === b.t) return body;
-  const base = levelAt({ kind: "line", a, b, extendLeft: true, extendRight: true }, body.c.t);
-  return base === null ? body : { ...body, a, b, c: { t: body.c.t, p: base + offset(body) } };
+  const along = (x: Anchor, y: Anchor) => levelValue({ ...lineOf(body, x, y), extendLeft: true, extendRight: true }, body.c.t);
+  const now = along(body.a, body.b);
+  const next = along(a, b);
+  if (now === null || next === null) return body;
+  const p = Math.round(body.log ? (next * body.c.p) / now : next + body.c.p - now);
+  return { ...body, a, b, c: { t: body.c.t, p } };
 }
 
 /** Two parallel lines through a-b and c, filled lightly between them, with an optional middle line. */
@@ -79,49 +68,26 @@ export const channelTool: ToolDef<Channel, ChannelGeom> = {
   },
 
   layout(body, c) {
-    const d = offset(body);
-    const { extA, extB } = ends(body);
-    const ax = c.x(body.a.t);
-    const bx = c.x(body.b.t);
-    const at = (x: number, p: number): Point => ({ x, y: c.y(p) });
-    const line = (k: number) => edge(at(ax, body.a.p + k), at(bx, body.b.p + k), extA, extB, c.plotW, c.priceH);
-    const half = Math.sign(d) * Math.round(Math.abs(d) / 2);
-    return {
-      base: line(0),
-      par: line(d),
-      mid: body.mid && d !== 0 ? line(half) : null,
-      extA,
-      extB,
-      path: null,
-      midPath: null,
-      fill: null,
-    };
+    const [pa, pb] = parallel(body);
+    const base = tickLine(lineOf(body, body.a, body.b), c);
+    const par = tickLine(lineOf(body, pa, pb), c);
+    // The middle line: the arithmetic mean of the edges, on a log channel the geometric one.
+    const mean = (p: number, q: number) => (body.log ? Math.sqrt(p * q) : (p + q) / 2);
+    const flat = pa.p === body.a.p && pb.p === body.b.p;
+    const mid = body.mid && !flat ? tickLine(lineOf(body, { t: pa.t, p: mean(body.a.p, pa.p) }, { t: pb.t, p: mean(body.b.p, pb.p) }), c) : null;
+    return { base, par, mid, extA: base.extA, extB: base.extB, path: null, midPath: null, fill: null };
   },
 
   paint(ctx, g) {
     if (!g.path) {
       g.path = new Path2D();
-      for (const e of [g.base, g.par]) {
-        if (!e.seg) continue;
-        g.path.moveTo(e.seg[0], e.seg[1]);
-        g.path.lineTo(e.seg[2], e.seg[3]);
-      }
-      if (g.mid?.seg) {
+      traceTickLine(g.path, g.base);
+      traceTickLine(g.path, g.par);
+      if (g.mid && tickLineVisible(g.mid)) {
         g.midPath = new Path2D();
-        g.midPath.moveTo(g.mid.seg[0], g.mid.seg[1]);
-        g.midPath.lineTo(g.mid.seg[2], g.mid.seg[3]);
+        traceTickLine(g.midPath, g.mid);
       }
-      // Between the two lines, over the span both cover on screen (far past the plot when extended).
-      const far = 1e6;
-      const span = (e: Edge, u: number) => ({ x: e.ax + u * (e.bx - e.ax), y: e.ay + u * (e.by - e.ay) });
-      const dx = g.base.bx - g.base.ax;
-      const u0 = g.extA && dx !== 0 ? -far / Math.abs(dx) : 0;
-      const u1 = g.extB && dx !== 0 ? 1 + far / Math.abs(dx) : 1;
-      const pts = [span(g.base, u0), span(g.base, u1), span(g.par, u1), span(g.par, u0)];
-      g.fill = new Path2D();
-      g.fill.moveTo(pts[0]!.x, pts[0]!.y);
-      for (const p of pts.slice(1)) g.fill.lineTo(p.x, p.y);
-      g.fill.closePath();
+      g.fill = band(g);
     }
     const alpha = ctx.globalAlpha;
     ctx.globalAlpha = alpha * RECT_FILL_ALPHA;
@@ -138,24 +104,23 @@ export const channelTool: ToolDef<Channel, ChannelGeom> = {
 
   /** On either line, or inside the band between them. */
   hitTest(g, x, y, tol) {
-    const near = (e: Edge) => e.seg !== null && distToLine(x, y, e.ax, e.ay, e.bx, e.by, g.extA, g.extB) <= tol;
-    return near(g.base) || near(g.par) || inside(g, x, y);
+    return tickLineDist(g.base, x, y) <= tol || tickLineDist(g.par, x, y) <= tol || inside(g, x, y);
   },
 
   touches(g, box) {
-    const crosses = (e: Edge) => e.seg !== null && lineTouchesBox(e.ax, e.ay, e.bx, e.by, g.extA, g.extB, box);
-    return crosses(g.base) || crosses(g.par) || inside(g, (box.left + box.right) / 2, (box.top + box.bottom) / 2);
+    return tickLineTouches(g.base, box) || tickLineTouches(g.par, box) || inside(g, (box.left + box.right) / 2, (box.top + box.bottom) / 2);
   },
 
-  /** a, b, the parallel at a's time and at b's, and the middle of the base (the grip). */
+  /** a, b, the parallel at a's time and at b's, and the middle of the base (the grip), on the base where it curves. */
   handles(g) {
     const { base, par } = g;
+    const x = (base.ax + base.bx) / 2;
     return [
       { x: base.ax, y: base.ay },
       { x: base.bx, y: base.by },
       { x: par.ax, y: par.ay },
       { x: par.bx, y: par.by },
-      { x: (base.ax + base.bx) / 2, y: (base.ay + base.by) / 2 },
+      { x, y: base.seg ? (base.ay + base.by) / 2 : (base.yAt(x) ?? (base.ay + base.by) / 2) },
     ];
   },
   grip: 4,
@@ -180,14 +145,43 @@ export const channelTool: ToolDef<Channel, ChannelGeom> = {
   },
 };
 
+/**
+ * The band between the two lines. Straight lines: over the span both cover on screen (far past
+ * the plot when extended). Curved: their polylines, one forward and the other back.
+ */
+function band(g: ChannelGeom): Path2D {
+  const fill = new Path2D();
+  const { base, par } = g;
+  if (base.runs || par.runs) {
+    const pts = (l: TickLine) => l.runs?.flat() ?? l.seg ?? [];
+    const fwd = pts(base);
+    const back = pts(par);
+    for (let i = 0; i < fwd.length; i += 2) (i === 0 ? fill.moveTo : fill.lineTo).call(fill, fwd[i]!, fwd[i + 1]!);
+    for (let i = back.length - 2; i >= 0; i -= 2) fill.lineTo(back[i]!, back[i + 1]!);
+    fill.closePath();
+    return fill;
+  }
+  const far = 1e6;
+  const span = (e: TickLine, u: number) => ({ x: e.ax + u * (e.bx - e.ax), y: e.ay + u * (e.by - e.ay) });
+  const dx = base.bx - base.ax;
+  const u0 = g.extA && dx !== 0 ? -far / Math.abs(dx) : 0;
+  const u1 = g.extB && dx !== 0 ? 1 + far / Math.abs(dx) : 1;
+  const pts = [span(base, u0), span(base, u1), span(par, u1), span(par, u0)];
+  fill.moveTo(pts[0]!.x, pts[0]!.y);
+  for (const p of pts.slice(1)) fill.lineTo(p.x, p.y);
+  fill.closePath();
+  return fill;
+}
+
 /** (x, y) lies between the two lines, within the span they cover. */
 function inside(g: ChannelGeom, x: number, y: number): boolean {
   const { base, par } = g;
   const dx = base.bx - base.ax;
-  if (dx === 0 || (!base.seg && !par.seg)) return false;
+  if (dx === 0 || (!tickLineVisible(base) && !tickLineVisible(par))) return false;
   const u = (x - base.ax) / dx;
   if ((u < 0 && !g.extA) || (u > 1 && !g.extB)) return false;
-  const y0 = base.ay + u * (base.by - base.ay);
-  const y1 = par.ay + u * (par.by - par.ay);
-  return y >= Math.min(y0, y1) && y <= Math.max(y0, y1);
+  const at = (l: TickLine) => (l.seg ? l.ay + u * (l.by - l.ay) : l.yAt(x));
+  const y0 = at(base);
+  const y1 = at(par);
+  return y0 !== null && y1 !== null && y >= Math.min(y0, y1) && y <= Math.max(y0, y1);
 }
