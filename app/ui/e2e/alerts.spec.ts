@@ -524,3 +524,46 @@ test("the_plus_at_the_crosshair_price_sets_an_alert_or_draws_a_level_there", asy
   await expect.poll(async () => (await storedDrawings(page)).length).toBe(1);
   expect((await storedDrawings(page))[0]!.body).toEqual({ kind: "hline", p: price });
 });
+
+test("a_channel_alert_names_its_edges_and_fires_on_the_upper_one", async ({ page }) => {
+  const plot = await openChart(page);
+  const cx = Math.round(plot.left + plot.width / 2);
+  const y = Math.round(plot.top + plot.height * 0.5);
+  // A flat channel (Shift on the base's second point), its parallel above.
+  await page.keyboard.press("Alt+KeyK");
+  await page.mouse.click(cx - 150, y);
+  await page.keyboard.down("Shift");
+  await page.mouse.click(cx + 150, y - 30);
+  await page.keyboard.up("Shift");
+  await page.mouse.click(cx, y - 120);
+  await expect.poll(async () => (await storedDrawings(page)).length).toBe(1);
+  const [ch] = (await storedDrawings(page)) as unknown as { id: string; body: { a: { p: number }; c: { p: number } } }[];
+  const lower = ch!.body.a.p;
+  const upper = ch!.body.c.p;
+  expect(upper).toBeGreaterThan(lower);
+
+  await page.mouse.dblclick(cx, y - 120);
+  const pop = page.getByTestId("drawing-style");
+  await expect(pop).toBeVisible();
+  // Now is past the base's second point: the alert follows the edges extended right.
+  await pop.locator("#dstyle-extend-right").check();
+  const select = pop.locator("#dstyle-alert-direction");
+  await expect(select.locator("option")).toHaveText(["Either edge", "Upper edge", "Lower edge"]);
+  await select.selectOption("above");
+  await pop.getByTestId("drawing-alert-set").click();
+  const [set] = await alertCount(page, 1);
+  expect(set).toMatchObject({ direction: "above", active: true, kind: { kind: "drawing", drawingId: ch!.id } });
+  const row = page.getByTestId("alert-row");
+  await expect(row).toContainText("Upper edge");
+  await expect(page.getByTestId("alert-level")).toHaveText(price2(upper));
+  await expect.poll(async () => (await page.evaluate(() => (window as unknown as { __sandchartDebug: { lineBells: string[] } }).__sandchartDebug.lineBells))).toEqual([ch!.id]);
+
+  // Down through the lower edge: nothing; up through the upper one: it fires.
+  await feed(page, lower + 10, lower + 50, lower + 30);
+  await feed(page, lower - 50, lower + 50, lower - 20);
+  await page.waitForTimeout(100);
+  expect((await alerts(page))[0]!.active).toBe(true);
+  await feed(page, lower - 50, upper + 40, upper + 20);
+  await expect(page.getByTestId("alert-toast")).toContainText("the upper edge");
+  expect((await alerts(page))[0]).toMatchObject({ active: false, triggeredPrice: upper + 20 });
+});

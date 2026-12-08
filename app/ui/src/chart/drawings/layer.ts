@@ -1,4 +1,5 @@
 import type { Anchor, Drawing, DrawingBody, DrawingStyle, PositionOutcome } from "../../backend/types";
+import { watchOf } from "../../alertLevel";
 import { BELL_TAG, paintBellTag } from "../alerts";
 import { chartDebug } from "../debug";
 import { t } from "../../i18n";
@@ -102,26 +103,30 @@ export type MenuAction = "lock" | "unlock" | "hide" | "remove" | "settings" | nu
 
 /**
  * Where a line's bell tag goes, CSS px of the price plot: a horizontal line's at the price
- * axis; a trend line's at its right end, or at the axis when it reaches it. Null off the plot.
+ * axis; a sloped line's (a channel's upper edge) at its right end, or at the axis when it
+ * reaches it. Null off the plot, and for a drawing an alert cannot follow.
  */
 export function bellAt(body: DrawingBody, c: Coords): { x: number; y: number } | null {
+  const w = watchOf(body);
+  if (!w) return null;
+  const level = "one" in w ? w.one : w.edges.upper;
   let x: number;
   let y: number;
-  if (body.kind === "hline") {
+  if (level.kind === "flat") {
     x = c.plotW;
-    y = c.y(body.p);
-  } else if (body.kind === "trend") {
-    const [l, r] = body.a.t <= body.b.t ? [body.a, body.b] : [body.b, body.a];
+    y = c.y(level.p);
+  } else {
+    const [l, r] = level.a.t <= level.b.t ? [level.a, level.b] : [level.b, level.a];
     const x0 = c.x(l.t);
     const y0 = c.y(l.p);
     x = c.x(r.t);
     y = c.y(r.p);
     // Past the plot's right edge (or extended there) it meets the axis.
-    if (x !== x0 && (body.extendRight || x > c.plotW)) {
-      y = y0 + ((y - y0) * (c.plotW - x0)) / (x - x0);
+    if (level.extendRight || x > c.plotW) {
+      if (x !== x0) y = y0 + ((y - y0) * (c.plotW - x0)) / (x - x0);
       x = c.plotW;
     }
-  } else return null;
+  }
   return x > 0 && x <= c.plotW && y >= 0 && y <= c.priceH ? { x, y } : null;
 }
 
@@ -1037,7 +1042,7 @@ export class DrawingLayer {
       ids: list.map((d) => d.id),
       locked: list.every((d) => d.locked),
       single: list.length === 1,
-      line: list.length === 1 && (list[0]!.body.kind === "hline" || list[0]!.body.kind === "trend") ? list[0]! : null,
+      line: list.length === 1 && watchOf(list[0]!.body) !== null ? list[0]! : null,
       x: me.at.x,
       y: me.at.y,
     });

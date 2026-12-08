@@ -688,7 +688,8 @@ impl Sandchart {
     }
 
     #[tool(
-        description = "Arms a price alert or an alert on an hline or trend drawing; it fires \
+        description = "Arms a price alert or an alert on an hline, hray, trend or channel \
+                       drawing (above: a channel's upper edge, below: its lower one); it fires \
                        once when the price crosses the level. Alerts fire only while the \
                        Sandchart app is running (it picks this one up within seconds); the \
                        app shows an OS notification.",

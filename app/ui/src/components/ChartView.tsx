@@ -1,4 +1,5 @@
 import { Bell, BellOff, ChevronsDown, ChevronsUp, EyeOff, Lock, LockOpen, Settings2, Trash2 } from "lucide-react";
+import { watchOf } from "../alertLevel";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Backend, ConnectionState, Drawing, InstrumentId, MarkNote, TimeframeCode } from "../backend/types";
 import { Chart, type AlertMenuAt, type PriceMenuAt } from "../chart/chart";
@@ -579,9 +580,10 @@ export function ChartView({
 
   const styled = styleEdit?.drawing;
   const lineAlert: LineAlert | undefined =
-    styled && (styled.body.kind === "hline" || styled.body.kind === "trend")
+    styled && watchOf(styled.body) !== null
       ? {
           current: alerts.state.forDrawing(styled.id),
+          edges: styled.body.kind === "channel",
           // The drawing may still be on its way to the engine; the alert waits for it.
           onSet: (direction) => void alerts.state.setForDrawing(styled, direction, drawings.state.settled()),
           onRemove: () => {

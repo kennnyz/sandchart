@@ -359,7 +359,7 @@ fn armed_level(s: &Store, a: &Alert) -> Result<Result<(Alert, Watch), String>, S
                     Some(w) => w,
                     None => {
                         return Ok(Err(
-                            "an alert can follow only a horizontal or a trend line".into()
+                            "an alert can follow only a line: hline, hray, trend or channel".into(),
                         ));
                     }
                 },
@@ -407,8 +407,8 @@ impl Engine {
     }
 
     /// Validates, stores and arms an alert (insert or replace by id). It is active from now
-    /// on, with no trigger. A line alert must follow an `hline` or `trend` drawing of the
-    /// same pair. Refused past the caps, and when the pair would need a live stream while
+    /// on, with no trigger. A line alert must follow an `hline`, `hray`, `trend` or `channel`
+    /// drawing of the same pair. Refused past the caps, and when the pair would need a live stream while
     /// all [`MAX_LIVE_STREAMS`] are open.
     pub async fn set_alert(&self, mut a: Alert) -> Result<Alert, EngineError> {
         a.active = true;

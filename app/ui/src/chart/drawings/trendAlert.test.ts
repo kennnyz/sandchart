@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { DrawingBody } from "../../backend/types";
-import { levelAt, levelOf } from "../../alertLevel";
+import { levelAt, watchOf, type Level } from "../../alertLevel";
 import { PriceScale } from "../scale";
 import { Coords, type Step } from "./geometry";
 import { toolFor } from "./registry";
@@ -19,7 +19,7 @@ const W = 1000;
 function at(body: DrawingBody, c: Coords, t: number): { drawn: number; alert: number | null } {
   const g = tool.layout(body, c) as TrendGeom;
   const y = g.ay + ((g.by - g.ay) * (c.x(t) - g.ax)) / (g.bx - g.ax);
-  return { drawn: c.p(y), alert: levelAt(levelOf(body)!, t) };
+  return { drawn: c.p(y), alert: levelAt((watchOf(body) as { one: Level }).one, t) };
 }
 
 function coords(times: number[], step: Step, scale: PriceScale): Coords {

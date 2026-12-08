@@ -271,8 +271,8 @@ pub enum Until {
         shapes: Vec<MarkerShape>,
         anon: Option<Anon>,
     },
-    /// The price reaches drawing `drawing` on the new bar: an owner's `hline` or `trend`
-    /// drawing of the pair, or one of the session's own level, trend or zone drawings
+    /// The price reaches drawing `drawing` on the new bar: an owner's `hline`, `hray`,
+    /// `trend` or `channel` (either edge) drawing of the pair, or one of the session's own level, trend or zone drawings
     /// ([`marks`]). A session drawing's id is `d<n>`; an id that names an active one wins
     /// over an owner drawing (owner ids are UUID-like, so they do not clash in practice).
     Touch { drawing: String },
@@ -1271,9 +1271,10 @@ impl Engine {
     ///
     /// `None` is a plain step of `max_bars` that still stops when the trade exits. A marker
     /// counts only on the last revealed base bar, computed over the revealed bars; a touch
-    /// is the level of an `hline` or `trend` drawing of the replayed pair, or of a level or
-    /// trend drawing of the session, at the bar's open time inside the bar's range, or
-    /// strictly between the close before and its open (a gap; [`touches`]); a zone of the
+    /// is the level of an `hline`, `hray`, `trend` or `channel` (either edge) drawing of the
+    /// replayed pair, or of a level or trend drawing of the session, at the bar's open time
+    /// inside the bar's range, or strictly between the close before and its open (a gap;
+    /// [`Watch::touch`]); a zone of the
     /// session is touched when the bar's range meets it within its time span ([`zone_touch`],
     /// the candidate's level is the zone's price nearest the bar's open). An
     /// unknown module, parameters it does not take, or a drawing that does not exist, is on
@@ -1337,7 +1338,7 @@ impl Engine {
                         .map_err(EngineError::Replay)?;
                         let watch = Watch::of_drawing(&body).ok_or_else(|| {
                             EngineError::Replay(
-                                "a step can stop at a touch of a horizontal or a trend line only"
+                                "a step can stop at a touch of a line only: hline, hray, trend or channel"
                                     .into(),
                             )
                         })?;
@@ -3078,7 +3079,7 @@ mod tests {
             let msg = replay_err(engine.replay_step_until(touch("box"), 5).await);
             assert_eq!(
                 msg,
-                "a step can stop at a touch of a horizontal or a trend line only"
+                "a step can stop at a touch of a line only: hline, hray, trend or channel"
             );
             let msg = replay_err(engine.replay_step_until(touch("eth"), 5).await);
             assert_eq!(msg, "drawing eth is on another pair");

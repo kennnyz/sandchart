@@ -33,7 +33,7 @@ import {
   type UpdateInfo,
 } from "./types";
 import { channelOffset } from "../alertLevel";
-import { type MockUpdate, mockFires, mockLevelOf, mockValidateAlert } from "./mockAlerts";
+import { type MockUpdate, mockValidateAlert, mockWatchFires, mockWatchOf } from "./mockAlerts";
 import { type MockModulesOptions, createMockModules, moduleOffProblem } from "./mockModules";
 import { type MockSettingsOptions, createMockSettings } from "./mockSettings";
 import {
@@ -865,7 +865,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     const byId = new Map(out.map((d) => [d.id, d]));
     const gone = [...alerts.values()].filter((a) => {
       const d = a.kind.kind === "drawing" ? byId.get(a.kind.drawingId) : undefined;
-      return d !== undefined && (!mockLevelOf(d.body) || pairKey(a.instrument) !== pairKey(d.instrument));
+      return d !== undefined && (!mockWatchOf(d.body) || pairKey(a.instrument) !== pairKey(d.instrument));
     });
     for (const a of gone) alerts.delete(a.id);
     if (gone.length > 0) keepAlerts();
@@ -921,7 +921,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
       const d = drawings.get(a.kind.drawingId);
       if (!d) throw problem(`drawing ${a.kind.drawingId} does not exist`);
       if (pairKey(d.instrument) !== pairKey(a.instrument)) throw problem(`drawing ${a.kind.drawingId} is on another pair`);
-      if (!mockLevelOf(d.body)) throw problem("an alert can follow only a horizontal or a trend line");
+      if (!mockWatchOf(d.body)) throw problem("an alert can follow only a line: hline, hray, trend or channel");
     }
     const others = [...alerts.values()].filter((o) => o.id !== a.id);
     if (others.length >= MAX_ALERTS) throw problem(`at most ${MAX_ALERTS} alerts can be kept; delete some fired ones first`);
@@ -953,8 +953,8 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     for (const a of armed) {
       if (prev.t < (armedAt.get(a.id) ?? 0)) continue;
       const body = a.kind.kind === "price" ? null : drawings.get(a.kind.drawingId)?.body;
-      const level = a.kind.kind === "price" ? { kind: "flat" as const, p: a.kind.price } : body ? mockLevelOf(body) : null;
-      const price = level ? mockFires(a.direction, level, prev, cur, true) : null;
+      const watch = a.kind.kind === "price" ? { one: { kind: "flat" as const, p: a.kind.price } } : body ? mockWatchOf(body) : null;
+      const price = watch ? mockWatchFires(a.direction, watch, prev, cur, true) : null;
       if (price === null) continue;
       const f: Alert = { ...a, active: false, triggeredAt: cur.t, triggeredPrice: price };
       alerts.set(a.id, f);

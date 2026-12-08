@@ -8,6 +8,7 @@ import type {
   PositionOutcome,
   TimeframeCode,
 } from "../backend/types";
+import { watchOf } from "../alertLevel";
 import { toProblem } from "../backend/types";
 import type { DrawingCommand, MenuAction, MenuEdit, StyleAction, StyleEdit, TextEdit, TextResult } from "../chart/drawings/layer";
 import { toolById, toolsOf, type ToolGroup, type ToolId } from "../chart/drawings/registry";
@@ -82,7 +83,8 @@ const SLOT_KEYS: Partial<Record<ToolGroup, SettingKey>> = {
 };
 
 const sameId = (a: InstrumentId, b: InstrumentId) => a.source === b.source && a.symbol === b.symbol;
-const isLine = (d: Drawing) => d.body.kind === "hline" || d.body.kind === "trend";
+/** Whether an alert can follow the drawing. */
+const isLine = (d: Drawing) => watchOf(d.body) !== null;
 
 /**
  * Keeps the chart's drawings and the backend in step: loads the instrument's drawings,
@@ -117,7 +119,7 @@ export class DrawingController {
   hidden = false;
   /** Why the last store or load failed; null once a store succeeds or another instrument opens. */
   error: DrawingError | null = null;
-  /** The shown pair's horizontal and trend lines, by id: what a line alert follows. */
+  /** The shown pair's drawings an alert can follow, by id. */
   private lines = new Map<string, Drawing>();
   /** Ids of the shown pair's drawings hidden one by one (stored `hidden`). */
   private hiddenIds = new Set<string>();

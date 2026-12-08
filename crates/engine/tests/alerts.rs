@@ -479,7 +479,8 @@ async fn a_line_alert_follows_its_drawing_and_goes_with_it() {
         .await
         .unwrap_err();
     assert!(
-        err.to_string().contains("horizontal or a trend line"),
+        err.to_string()
+            .contains("only a line: hline, hray, trend or channel"),
         "{err}"
     );
     let err = e

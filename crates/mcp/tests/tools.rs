@@ -861,7 +861,10 @@ async fn alerts_are_set_listed_and_deleted() {
                     "kind": { "kind": "drawing", "drawingId": "box" }, "direction": "cross" }),
         )
         .await;
-    assert_eq!(e, "an alert can follow only a horizontal or a trend line");
+    assert_eq!(
+        e,
+        "an alert can follow only a line: hline, hray, trend or channel"
+    );
 
     let list = h.call("list_alerts", json!({})).await;
     let ids: Vec<&str> = list["alerts"]

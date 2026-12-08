@@ -305,7 +305,7 @@ export function App() {
             <AlertsPanel store={alerts} drawings={drawings} replaying={replaying} offSources={offSources} onOpen={openPair} />
           </div>
         )}
-        <AlertToast store={alerts} />
+        <AlertToast store={alerts} drawings={drawings} />
       </div>
       <StatusBar
         source={sourceName(current?.source ?? "binance")}

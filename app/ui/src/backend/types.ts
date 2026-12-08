@@ -495,7 +495,7 @@ export interface FollowStatus {
 export const AGENT_CANDLES_DIFFER = "cannot show the agent's session: its candles differ from this cache";
 
 // Alerts (dto.rs, sandchart_core::alert). Prices are ticks at `priceScale`; times are ms.
-/** A fixed price, or an `hline` / `trend` drawing of the same pair. */
+/** A fixed price, or a line drawing of the same pair (`watchOf` in alertLevel.ts says which). */
 export type AlertKind = { kind: "price"; price: number } | { kind: "drawing"; drawingId: string };
 /** `above`: from below the level to it or above; `below` the mirror; `cross` either. */
 export type AlertDirection = "above" | "below" | "cross";
@@ -690,7 +690,7 @@ export interface Backend {
   getAlerts(): Promise<Alert[]>;
   /**
    * Arms an alert (insert or replace by id): active from now on. Rejects past 100 active alerts,
-   * 30 pairs with active alerts, or a line alert on anything but an hline or trend line of the pair.
+   * 30 pairs with active alerts, or a line alert on anything but an hline, hray, trend or channel of the pair.
    */
   setAlert(a: AlertInput): Promise<Alert>;
   /** Arms a fired alert again. */

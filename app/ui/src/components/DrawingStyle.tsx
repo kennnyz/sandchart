@@ -8,9 +8,11 @@ import type { DrawingPatch } from "../chart/drawings/state";
 import { FIB_LEVELS } from "../chart/drawings/tools/fib";
 import { t } from "../i18n";
 
-/** The alert of a line drawing (hline, trend); absent for other kinds. */
+/** The alert of a drawing an alert can follow; absent for other kinds. */
 export interface LineAlert {
   current: Alert | undefined;
+  /** A channel: the directions name its edges. */
+  edges: boolean;
   onSet(direction: AlertDirection): void;
   onRemove(): void;
 }
@@ -149,7 +151,7 @@ function AlertSection({ alert }: { alert: LineAlert }) {
         >
           {DIRECTIONS.map((d) => (
             <option key={d} value={d}>
-              {t(`alerts.dir.${d}`)}
+              {t(alert.edges ? `drawingStyle.edge.${d}` : `alerts.dir.${d}`)}
             </option>
           ))}
         </select>

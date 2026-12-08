@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import fixture from "../../../../crates/core/tests/fixtures/alerts.json";
-import { type MockLevel, type MockUpdate, mockFires, mockLevelAt, mockValidateAlert } from "./mockAlerts";
-import type { AlertDirection, AlertKind } from "./types";
+import { type MockLevel, type MockUpdate, mockFires, mockLevelAt, mockValidateAlert, mockWatchFires, mockWatchOf } from "./mockAlerts";
+import type { AlertDirection, AlertKind, DrawingBody } from "./types";
 
 describe("mock alerts (TEST-ONLY copy of sandchart_core::alert)", () => {
   it("puts every fixture level where Rust does", () => {
@@ -14,6 +14,16 @@ describe("mock alerts (TEST-ONLY copy of sandchart_core::alert)", () => {
     for (const c of fixture.fires) {
       const got = mockFires(c.direction as AlertDirection, c.level as MockLevel, c.prev as MockUpdate, c.cur as MockUpdate, c.sameStream);
       expect(got, c.name).toBe(c.fired);
+    }
+  });
+
+  it("watches what Rust watches and fires on the same edges", () => {
+    expect(fixture.watches.length).toBeGreaterThanOrEqual(8);
+    for (const c of fixture.watches) expect(mockWatchOf(c.body as DrawingBody), c.name).toEqual(c.watch);
+    expect(fixture.watchFires.length).toBeGreaterThanOrEqual(7);
+    for (const c of fixture.watchFires) {
+      const w = mockWatchOf(c.body as DrawingBody)!;
+      expect(mockWatchFires(c.direction as AlertDirection, w, c.prev as MockUpdate, c.cur as MockUpdate, c.sameStream), c.name).toBe(c.fired);
     }
   });
 

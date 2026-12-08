@@ -2,11 +2,11 @@
 // lets the browser mock and the e2e tests fire alerts. `mockAlerts.test.ts` runs it against
 // `crates/core/tests/fixtures/alerts.json`, the cases the Rust tests run, so the two cannot drift.
 
-import { levelAt as mockLevelAt, type Level as MockLevel } from "../alertLevel";
+import { levelAt as mockLevelAt, type Level as MockLevel, type Watch } from "../alertLevel";
 import type { AlertDirection, AlertInput } from "./types";
 
 // The level rule is shared with the UI, which shows a line alert's level now (the fixture runs it here too).
-export { levelAt as mockLevelAt, levelOf as mockLevelOf, type Level as MockLevel } from "../alertLevel";
+export { levelAt as mockLevelAt, watchOf as mockWatchOf, type Level as MockLevel } from "../alertLevel";
 
 /** One live update: when it arrived, its bar, and that bar's high, low and close so far. */
 export interface MockUpdate {
@@ -46,6 +46,15 @@ export function mockFires(
   if (up && direction !== "below") return Math.max(cur.close, now);
   if (down && direction !== "above") return Math.min(cur.close, now);
   return null;
+}
+
+/** `mockFires` on the edge `direction` picks (both for cross, the upper edge first), as `Watch::fires`. */
+export function mockWatchFires(direction: AlertDirection, watch: Watch, prev: MockUpdate, cur: MockUpdate, sameStream: boolean): number | null {
+  if ("one" in watch) return mockFires(direction, watch.one, prev, cur, sameStream);
+  const { lower, upper } = watch.edges;
+  if (direction === "above") return mockFires("above", upper, prev, cur, sameStream);
+  if (direction === "below") return mockFires("below", lower, prev, cur, sameStream);
+  return mockFires("cross", upper, prev, cur, sameStream) ?? mockFires("cross", lower, prev, cur, sameStream);
 }
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;

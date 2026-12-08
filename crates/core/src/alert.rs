@@ -19,7 +19,7 @@ use crate::model::{Candle, InstrumentId};
 pub enum AlertKind {
     /// A fixed price in ticks.
     Price { price: i64 },
-    /// An `hline` or `trend` drawing of the same instrument.
+    /// A line drawing of the same instrument (see [`Watch::of_drawing`]).
     Drawing { drawing_id: String },
 }
 
