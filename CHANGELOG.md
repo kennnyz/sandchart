@@ -23,6 +23,9 @@
 ### Fixed
 
 - Live charts reconnect within seconds after the network returns (a VPN that drops, for example), instead of staying frozen until the timeframe is switched.
+- Replay on a higher timeframe no longer shows the oldest bar as whole when the loaded candles start inside it: that bar is left out instead of showing a wrong open, range and volume.
+- When the exchange changes a pair's price or quantity step, the pair's cached candles are deleted and loaded again, instead of mixing old and new ticks in one chart. Drawings and alerts are kept.
+- A `.replay` file of a 3d session opens again: Binance counts each pair's 3-day candles from that pair's first day, not from 1970, and the file reader now accepts that grid.
 
 ### Security
 
