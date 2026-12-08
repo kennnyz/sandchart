@@ -71,6 +71,13 @@ test("an_unknown_last_pair_falls_back_to_the_watchlist", async ({ page }) => {
   await expect(legend(page)).toHaveAttribute("data-symbol", "BTCUSDT");
 });
 
+test("a_failed_lookup_of_the_last_pair_still_opens_the_watchlist_first", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("sandchart.mock.settings", JSON.stringify({ "chart.lastInstrument": "mock/ETHUSDT" })));
+  await page.goto("/?mockLatency=10&mockSearchError=1");
+  await expect(legend(page)).toHaveAttribute("data-symbol", "BTCUSDT");
+  await expect(legend(page)).toHaveAttribute("data-time", /^\d+$/);
+});
+
 async function debugType(page: Page): Promise<string> {
   return page.evaluate(() => (window as unknown as { __sandchartDebug: { chartType: string } }).__sandchartDebug.chartType);
 }

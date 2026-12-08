@@ -191,7 +191,17 @@ export function App() {
       if (!alive) return;
       setWatchlistState(ids);
       const last = settings.get("chart.restoreLast") ? parseLastInstrument(settings.get("chart.lastInstrument")) : null;
-      if (last && (await backend.searchInstruments(last.symbol)).some((i) => sameId(i.id, last))) {
+      // A failed lookup is an unknown pair: the watchlist's first opens instead.
+      const known =
+        last !== null &&
+        (await backend.searchInstruments(last.symbol).then(
+          (found) => found.some((i) => sameId(i.id, last)),
+          (e: unknown) => {
+            console.error("looking up the last pair failed", e);
+            return false;
+          },
+        ));
+      if (last && known) {
         if (alive) setCurrent((c) => c ?? last);
         return;
       }

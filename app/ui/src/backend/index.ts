@@ -106,6 +106,7 @@ function browserMock(): Backend {
     instrumentsAfterMs: num("mockSyncDelay"),
     indicators: (q.get("mockIndicators") ?? "").split(",").filter(Boolean),
     indicatorError: q.get("mockIndicatorError") === "1",
+    searchError: q.get("mockSearchError") === "1",
     indicatorSaveError: q.get("mockIndicatorSaveError") === "1",
     drawingSaveError: q.get("mockDrawingSaveError") === "1",
     indicatorLoadFailures: num("mockIndicatorLoadFailures"),

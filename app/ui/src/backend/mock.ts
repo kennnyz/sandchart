@@ -130,6 +130,8 @@ export interface MockOptions {
   indicators?: string[];
   /** Every indicator compute answers `{ err: "mock: out of fuel" }`. */
   indicatorError?: boolean;
+  /** Pair search fails (TEST-ONLY): the startup must still open a chart. */
+  searchError?: boolean;
   /** Every `setChartIndicators` rejects with "mock: cannot save". */
   indicatorSaveError?: boolean;
   /** Every `saveDrawing` and `deleteDrawing` rejects with "mock: cannot save the drawing". */
@@ -1435,6 +1437,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
   return {
     async searchInstruments(q) {
       await delay();
+      if (opts.searchError) throw new Error("mock: search failed");
       // The pairs of a module that is off are not offered.
       if (!ready || modules.off(SYMBOLS[0]!.id.source)) return [];
       const needle = q.trim().toUpperCase();
