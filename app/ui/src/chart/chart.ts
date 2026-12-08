@@ -1177,8 +1177,7 @@ export class Chart {
     if (o.brand) paintBrand(ctx, k, this.theme, base.width, base.height, o.brand.right);
     // The layers above keep what they hit-test against; the next frame draws them on screen again.
     this.invalidate();
-    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
-    if (!blob) throw new Error("the image could not be encoded");
+    const blob = pngOf(canvas);
     if (debug) {
       debug.snapshotText = texts.join("\n");
       debug.snapshotSize = [canvas.width, canvas.height];
@@ -1581,3 +1580,15 @@ export class Chart {
   }
 }
 
+/**
+ * The canvas as a PNG, encoded at once. Chromium's `toBlob` (WebView2) encodes in the page's idle
+ * time and, with a frame pending, waited about 7 s; this blocks for tens of milliseconds instead.
+ */
+function pngOf(canvas: HTMLCanvasElement): Blob {
+  const url = canvas.toDataURL("image/png");
+  if (!url.startsWith("data:image/png;base64,")) throw new Error("the image could not be encoded");
+  const text = atob(url.slice(url.indexOf(",") + 1));
+  const bytes = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+  return new Blob([bytes], { type: "image/png" });
+}
