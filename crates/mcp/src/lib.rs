@@ -565,8 +565,9 @@ impl Sandchart {
 
     #[tool(
         description = "Saves a drawing (new, or replacing the one with the same id) with the \
-                       app's rules. Kinds: trend, hline, rect, fib, position, brush, note. The \
-                       app shows it when it next loads the pair.",
+                       app's rules. Kinds: trend (a ray or an extended line with its extend \
+                       flags), hline, hray, vline, channel, rect, fib, position, brush, note, \
+                       text. The app shows it when it next loads the pair.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     async fn save_drawing(&self, Parameters(p): Parameters<DrawingInput>) -> ToolResult {

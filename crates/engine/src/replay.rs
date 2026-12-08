@@ -18,8 +18,8 @@ use crate::chart::fetch_window;
 use crate::{Engine, EngineError, PAGE, Shared, blocking, lock};
 use sandchart_core::agent::Anon;
 use sandchart_core::aggregate::aggregate;
-use sandchart_core::alert::{Level, Watch, zone_touch};
-use sandchart_core::drawing::Anchor;
+use sandchart_core::alert::{Watch, zone_touch};
+use sandchart_core::drawing::{Anchor, DrawingBody};
 use sandchart_core::marks::{self, MarkBody, MarksView, Shape, ViewIndicator};
 use sandchart_core::orders::{Account, Cancelled, OrderSide, PendingOrder, PositionView};
 use sandchart_core::replay::{
@@ -1972,17 +1972,18 @@ impl Engine {
         Ok(state)
     }
 
-    /// The levels of the replayed pair's `hline` and `trend` drawings, by drawing id, read
-    /// the way alerts and touch steps read them. Other kinds are left out.
-    pub async fn replay_drawing_levels(&self) -> Result<Vec<(String, Level)>, EngineError> {
+    /// The replayed pair's drawings an alert can follow (see [`Watch::of_drawing`]), by
+    /// drawing id, at the session's price scale. Other kinds are left out.
+    pub async fn replay_line_drawings(&self) -> Result<Vec<(String, DrawingBody)>, EngineError> {
         let (pair, scale) =
             self.with_session(|s| Ok((s.instrument.id.clone(), s.instrument.price_scale)))?;
         blocking(&self.shared.store, move |s| {
             let mut out = Vec::new();
             for d in s.drawings(&pair)? {
-                let level = drawing_body(s, &pair, scale, &d.id)?.ok();
-                if let Some(level) = level.as_ref().and_then(Level::of_drawing) {
-                    out.push((d.id, level));
+                if let Ok(body) = drawing_body(s, &pair, scale, &d.id)?
+                    && Watch::of_drawing(&body).is_some()
+                {
+                    out.push((d.id, body));
                 }
             }
             Ok(out)

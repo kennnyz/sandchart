@@ -7,7 +7,8 @@
 //! `priceScale` with a `<field>Decimal` next to each, and times are Unix milliseconds.
 
 use sandchart_core::agent::{Anon, INDEX_SCALE, Round};
-use sandchart_core::alert::Level;
+use sandchart_core::alert::Watch;
+use sandchart_core::drawing::DrawingBody;
 use sandchart_core::marks::{Shape, ViewDrawing, ViewIndicator};
 use sandchart_core::position::Side;
 use sandchart_core::replay::{ExitReason, Trade};
@@ -586,20 +587,35 @@ impl View {
         }
     }
 
-    /// A drawing's level at the cut, with its kind; `None` off the line, and for a trend
-    /// line with an anchor at or after the cut (on a bar not revealed yet): it was drawn
-    /// knowing later bars.
-    pub fn level(&self, id: &str, level: &Level, cut: i64) -> Option<Value> {
-        let kind = match level {
-            Level::Flat { .. } => "hline",
-            Level::Line { a, b, .. } if a.t.max(b.t) >= cut => return None,
-            Level::Line { .. } => "trend",
+    /// A line drawing's level at the cut with its kind, or a channel's `upper` and `lower`
+    /// edges; `None` off the line, and for a drawing with any anchor at or after the cut
+    /// (on a bar not revealed yet), a channel's third point included: it was drawn knowing
+    /// later bars.
+    pub fn level(&self, id: &str, body: &DrawingBody, cut: i64) -> Option<Value> {
+        let (kind, latest) = match body {
+            DrawingBody::Hline { .. } => ("hline", i64::MIN),
+            DrawingBody::Hray { a } => ("hray", a.t),
+            DrawingBody::Trend { a, b, .. } => ("trend", a.t.max(b.t)),
+            DrawingBody::Channel { a, b, c, .. } => ("channel", a.t.max(b.t).max(c.t)),
+            _ => return None,
         };
-        let p = level.at(cut)?;
+        if latest >= cut {
+            return None;
+        }
         let mut m = Map::new();
         m.insert("id".into(), id.into());
         m.insert("kind".into(), kind.into());
-        self.put_price(&mut m, "level", Some(p));
+        match Watch::of_drawing(body)? {
+            Watch::One(level) => self.put_price(&mut m, "level", Some(level.at(cut)?)),
+            Watch::Edges { lower, upper } => {
+                let (lo, hi) = (lower.at(cut), upper.at(cut));
+                if lo.is_none() && hi.is_none() {
+                    return None;
+                }
+                self.put_price(&mut m, "upper", hi);
+                self.put_price(&mut m, "lower", lo);
+            }
+        }
         Some(Value::Object(m))
     }
 

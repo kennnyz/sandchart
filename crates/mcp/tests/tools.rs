@@ -594,6 +594,40 @@ async fn drawings_are_saved_listed_and_deleted_with_the_apps_rules() {
         )
         .await;
     assert_eq!(e, "line width 9 is not in 1..=4");
+    let pt = |t: i64, p: i64| json!({ "t": T0 + t * H, "p": p });
+    let refused = [
+        (
+            json!({ "kind": "channel", "a": pt(0, 100), "b": pt(2, 120), "c": pt(1, 110),
+                    "extendLeft": false, "extendRight": false, "mid": false }),
+            "the third point of a channel must be off its base line",
+        ),
+        (
+            json!({ "kind": "channel", "a": pt(1, 100), "b": pt(1, 120), "c": pt(0, 110),
+                    "extendLeft": false, "extendRight": false, "mid": false }),
+            "the base line of a channel needs two different times",
+        ),
+        (
+            json!({ "kind": "text", "a": pt(0, 1), "text": "a\tb", "size": 1 }),
+            "a text may hold line breaks but no other control characters",
+        ),
+        (
+            json!({ "kind": "text", "a": pt(0, 1), "text": "", "size": 1 }),
+            "a text needs 1 to 500 bytes, not 0",
+        ),
+        (
+            json!({ "kind": "text", "a": pt(0, 1), "text": "x", "size": 3 }),
+            "text size 3 is not in 0..=2",
+        ),
+    ];
+    for (body, msg) in refused {
+        let e = h
+            .fail(
+                "save_drawing",
+                json!({ "symbol": "BTCUSDT", "priceScale": 2, "body": body }),
+            )
+            .await;
+        assert_eq!(e, msg);
+    }
     let e = h
         .fail(
             "save_drawing",
@@ -1109,6 +1143,27 @@ async fn every_price_of_a_drawing_comes_with_its_decimal_and_saves_back_as_it_is
                     "entry": { "t": T0, "p": 10_000, "pDecimal": "100.00" },
                     "stop": 9_900, "stopDecimal": "99.00", "take": 10_250, "takeDecimal": "102.50",
                     "endT": T0 + 5 * H }),
+        ),
+        (
+            json!({ "kind": "hray", "a": pt(0, 10_000) }),
+            json!({ "kind": "hray", "a": { "t": T0, "p": 10_000, "pDecimal": "100.00" } }),
+        ),
+        (
+            json!({ "kind": "vline", "t": T0 + H }),
+            json!({ "kind": "vline", "t": T0 + H }),
+        ),
+        (
+            json!({ "kind": "channel", "a": pt(0, 10_000), "b": pt(2, 10_200), "c": pt(1, 10_250),
+                    "extendLeft": false, "extendRight": true, "mid": true }),
+            json!({ "kind": "channel", "a": { "t": T0, "p": 10_000, "pDecimal": "100.00" },
+                    "b": { "t": T0 + 2 * H, "p": 10_200, "pDecimal": "102.00" },
+                    "c": { "t": T0 + H, "p": 10_250, "pDecimal": "102.50" },
+                    "extendLeft": false, "extendRight": true, "mid": true }),
+        ),
+        (
+            json!({ "kind": "text", "a": pt(0, 10_000), "text": "Range\nhigh", "size": 2 }),
+            json!({ "kind": "text", "a": { "t": T0, "p": 10_000, "pDecimal": "100.00" },
+                    "text": "Range\nhigh", "size": 2 }),
         ),
         (
             json!({ "kind": "brush", "points": [pt(0, 5), pt(1, -7)] }),

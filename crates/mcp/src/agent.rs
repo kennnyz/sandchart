@@ -797,10 +797,10 @@ impl ReplayAgent {
         let trades: Vec<Value> = closed_trades(&st).map(|t| s.view.trade(t)).collect();
         let levels: Vec<Value> = self
             .engine
-            .replay_drawing_levels()
+            .replay_line_drawings()
             .await?
             .iter()
-            .filter_map(|(id, level)| s.view.level(id, level, st.cut))
+            .filter_map(|(id, body)| s.view.level(id, body, st.cut))
             .collect();
         let mut out = json!({
             "state": s.view.state(&st, close),

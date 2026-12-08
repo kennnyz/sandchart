@@ -192,7 +192,7 @@ pub fn candle(c: &Candle, i: &Instrument) -> Value {
 fn body(b: &DrawingBody, scale: u8) -> Value {
     let mut v = json!(b);
     add_decimals(&mut v, &["p", "stop", "take"], scale);
-    for k in ["a", "b", "entry"] {
+    for k in ["a", "b", "c", "entry"] {
         if let Some(point) = v.get_mut(k) {
             add_decimals(point, &["p"], scale);
         }
