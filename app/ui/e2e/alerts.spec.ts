@@ -724,3 +724,40 @@ test("a_linear_line_on_the_log_scale_offers_the_switch_once", async ({ page }) =
   await expect.poll(async () => (await second()).log).toBeUndefined();
   await expect(pop.getByTestId("dstyle-log-hint")).toHaveCount(0);
 });
+
+test("a_log_line_on_the_linear_scale_offers_the_switch_once_and_the_popover_stays_on_screen", async ({ page }) => {
+  const plot = await openChart(page);
+  const cx = Math.round(plot.left + plot.width / 2);
+  // Near the bottom: the popover opens above the line and must grow upwards with the hint.
+  const y = Math.round(plot.top + plot.height * 0.8);
+  type Body = { log?: boolean };
+  const bodies = async () => ((await storedDrawings(page)) as unknown as { body: Body }[]).map((d) => d.body);
+  await page.keyboard.press("Alt+KeyT");
+  await page.mouse.click(cx - 100, y + 40);
+  await page.mouse.click(cx, y - 40);
+  await expect.poll(async () => (await bodies()).length).toBe(1);
+  await page.mouse.dblclick(cx - 50, y);
+  const pop = page.getByTestId("drawing-style");
+  await expect(pop.getByTestId("dstyle-log-hint")).toHaveCount(0);
+  // Made a log line on the linear scale, it bends here: the mirrored hint.
+  await pop.getByTestId("dstyle-straight-log").click();
+  await expect.poll(async () => (await bodies())[0]!.log).toBe(true);
+  const hint = pop.getByTestId("dstyle-log-hint");
+  await expect(hint).toBeVisible();
+  await expect(hint).toContainText("straight on the log scale");
+  // Taller now, it is placed again: still clear of the point it opened at, Delete in view.
+  await expect
+    .poll(async () => {
+      const box = (await pop.boundingBox())!;
+      return box.y + box.height <= y - 11 || box.y >= y + 11;
+    })
+    .toBe(true);
+  await expect(pop.getByText("Delete")).toBeInViewport();
+  await pop.getByTestId("dstyle-log-hint-apply").click();
+  await expect.poll(async () => (await bodies())[0]!.log).toBeUndefined();
+  await expect(hint).toHaveCount(0);
+  // Answered once, it stays away.
+  await pop.getByTestId("dstyle-straight-log").click();
+  await expect.poll(async () => (await bodies())[0]!.log).toBe(true);
+  await expect(hint).toHaveCount(0);
+});

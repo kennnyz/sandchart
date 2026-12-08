@@ -32,7 +32,7 @@ export interface DrawingStyleProps {
   onEditText(): void;
   /** The chart is on the log price scale. */
   logScale: boolean;
-  /** The hint on a linear sloped line on the log scale is still to be shown. */
+  /** The hint on a sloped line that bends on this price scale is still to be shown. */
   logHint: boolean;
   /** The hint was answered: it is not shown again. */
   onLogHint(): void;
@@ -143,7 +143,8 @@ function withLog(body: Sloped, log: boolean): Sloped {
 
 /**
  * Where a sloped line is straight: on the linear or on the log price scale (ADR 0015). Under it the
- * level an active alert watches now, and on the log scale a one-time hint for a linear line.
+ * level an active alert watches now, and a one-time hint for a line that bends on this scale
+ * (a linear line on the log scale, a log line on the linear one).
  */
 function LineMode(p: { body: Sloped; onBody(b: DrawingBody): void; levelNow: string | null; logScale: boolean; hint: boolean; onHint(): void }) {
   const { body } = p;
@@ -176,19 +177,19 @@ function LineMode(p: { body: Sloped; onBody(b: DrawingBody): void; levelNow: str
           {t("drawingStyle.levelNow", { price: p.levelNow })}
         </div>
       )}
-      {p.logScale && p.hint && !body.log && !flat && canLog && (
+      {p.hint && !!body.log !== p.logScale && !flat && (!p.logScale || canLog) && (
         <div className="dstyle-note dstyle-log-hint" data-testid="dstyle-log-hint">
-          <span>{t("drawingStyle.logHint")}</span>
+          <span>{t(p.logScale ? "drawingStyle.logHint" : "drawingStyle.linearHint")}</span>
           <div className="dstyle-log-hint-actions">
             <button
               className="text-button"
               data-testid="dstyle-log-hint-apply"
               onClick={() => {
-                p.onBody(withLog(body, true));
+                p.onBody(withLog(body, p.logScale));
                 p.onHint();
               }}
             >
-              {t("drawingStyle.logHintApply")}
+              {t(p.logScale ? "drawingStyle.logHintApply" : "drawingStyle.linearHintApply")}
             </button>
             <button className="text-button" data-testid="dstyle-log-hint-dismiss" onClick={p.onHint}>
               {t("drawingStyle.logHintDismiss")}

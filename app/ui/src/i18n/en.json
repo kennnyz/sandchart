@@ -216,6 +216,8 @@
   "drawingStyle.levelNow": "The alert watches {price} now",
   "drawingStyle.logHint": "This line is straight on the linear scale, so it bends here, and its alert follows the bend.",
   "drawingStyle.logHintApply": "Make it straight on log",
+  "drawingStyle.linearHint": "This line is straight on the log scale, so it bends here, and its alert follows the bend.",
+  "drawingStyle.linearHintApply": "Make it straight on linear",
   "drawingStyle.logHintDismiss": "Keep it",
   "drawingStyle.extendLeft": "Extend left",
   "drawingStyle.extendRight": "Extend right",
