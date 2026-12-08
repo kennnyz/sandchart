@@ -1063,6 +1063,7 @@ export function ChartView({
           priceScale={priceScale}
           hostHeight={hostHeight}
           below={showNotice ? NOTICE_HEIGHT : 0}
+          volumeHidden={volumeMode === "hidden"}
           volume={
             volumeMode === "pane" && (
               <span>

@@ -165,6 +165,7 @@
   "indicators.show": "Показать",
   "indicators.settings": "Настройки",
   "indicators.repaints": "Перерисовывается: прошлые значения могут измениться",
+  "indicators.volumeHidden": "Объём скрыт (Alt+V)",
   "indicators.failed": "{name} остановлен: {error}",
   "indicators.invalidFile": "{error}",
   "indicators.sandboxNote": "Индикаторы работают в песочнице: без доступа к файлам и сети.",

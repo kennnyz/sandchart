@@ -315,6 +315,68 @@ describe("volume modes", () => {
     drawOverlay(f, over.ctx, { x: 100, y: 510 + 10 + 60, index: 10 }, buf);
     expect(over.text().split("\n").some((op) => op.startsWith("fillText(125,"))).toBe(true);
   });
+
+  describe("a volume MA", () => {
+    // Half the largest volume on screen (499 ticks) at quantity scale 2.
+    const layer: IndicatorLayer = {
+      instance: "v",
+      meta: {
+        id: "builtin.volume_ma",
+        name: "Volume MA",
+        version: "0.2.0",
+        description: "",
+        params: [],
+        series: [{ id: "ma", label: "MA", kind: "line", pane: "own", color: 1 }],
+      },
+      colors: {},
+      computed: { firstTime: 0, lastTime: 0, series: [{ id: "ma", data: { values: new Float64Array(300).fill(2.495) } }], log: "" },
+      error: null,
+      repaints: false,
+    };
+    const frameWith = (ctx: CanvasRenderingContext2D, volume: "overlay" | "pane" | "hidden"): FrameInput => ({
+      ...defaultFrame(ctx, 4),
+      indicators: {
+        layers: [layer],
+        offsets: [0],
+        tickMul: 1,
+        priceH: volume === "pane" ? 510 : 600,
+        volume: volume === "pane" ? { top: 510, height: 90 } : null,
+        panes: [],
+      },
+      volume,
+      qtyScale: 2,
+    });
+    /** Device rows of the MA line's points. */
+    const rows = (text: string) =>
+      new Set(
+        text
+          .split("\n")
+          .filter((op) => /^(moveTo|lineTo)\(/.test(op))
+          .map((op) => op.slice(op.indexOf(",") + 1, -1)),
+      );
+    const stroked = (text: string) => text.split("\n").includes(`strokeStyle=${dark.indicatorPalette[1]}`);
+
+    it("sits halfway up the volume over the price", () => {
+      const { ctx, text } = fullRecorder();
+      draw(frameWith(ctx, "overlay"), new RenderBuffers());
+      // Bars from row 600 up 90 px; half of them is row 555, 1110 device px at dpr 2.
+      expect(stroked(text())).toBe(true);
+      expect(rows(text()).has("1110")).toBe(true);
+    });
+
+    it("sits halfway up the bars of the volume pane", () => {
+      const { ctx, text } = fullRecorder();
+      draw(frameWith(ctx, "pane"), new RenderBuffers());
+      // Bars from row 600 up 80 px (90 less the gap); half of them is row 560.
+      expect(rows(text()).has("1120")).toBe(true);
+    });
+
+    it("is not drawn while the volume is hidden", () => {
+      const { ctx, text } = fullRecorder();
+      draw(frameWith(ctx, "hidden"), new RenderBuffers());
+      expect(stroked(text())).toBe(false);
+    });
+  });
 });
 
 describe("countdown", () => {

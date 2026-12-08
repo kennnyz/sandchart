@@ -165,6 +165,7 @@
   "indicators.show": "Show",
   "indicators.settings": "Settings",
   "indicators.repaints": "Repaints: past values can change",
+  "indicators.volumeHidden": "Volume is hidden (Alt+V)",
   "indicators.failed": "{name} stopped: {error}",
   "indicators.invalidFile": "{error}",
   "indicators.sandboxNote": "Indicators run in a sandbox: no files, no network.",

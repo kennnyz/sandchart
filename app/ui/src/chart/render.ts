@@ -1,6 +1,15 @@
 import type { TimeframeCode } from "../backend/types";
 import { formatCrosshairTime, formatPrice, formatTimeLabel } from "./format";
-import { drawMarkers, drawPanes, drawPriceBands, drawPriceSeries, formatPaneValue, type IndicatorFrame, type PaneFrame } from "./renderIndicators";
+import {
+  drawMarkers,
+  drawPanes,
+  drawPriceBands,
+  drawPriceSeries,
+  drawVolumeSeries,
+  formatPaneValue,
+  type IndicatorFrame,
+  type PaneFrame,
+} from "./renderIndicators";
 import type { PriceScale } from "./scale";
 import { MONO_FAMILY, PRICE_AXIS_WIDTH, SANS_FAMILY, TIME_AXIS_HEIGHT, type ChartTheme } from "./theme";
 import { collectColumns, emptyColumns } from "./types/columns";
@@ -206,7 +215,11 @@ export function draw(f: FrameInput, buf: RenderBuffers): void {
   const mode = f.volume ?? "overlay";
   const volumePane = mode === "pane" ? (ind?.volume ?? null) : null;
   if (hasBars) {
-    if (mode === "overlay") drawVolume(f, s, cols, priceH, overlayVolumeHeight(priceH), plotW, first, last, px);
+    if (mode === "overlay") {
+      const vh = overlayVolumeHeight(priceH);
+      const vMax = drawVolume(f, s, cols, priceH, vh, plotW, first, last, px);
+      if (layers) drawVolumeSeries(f, ind, first, last, plotW, priceH, vh, vMax);
+    }
     if (!cols) f.type.paint(f, plotW, priceH, first, last, px);
     else f.type.paintDense(f, f.shown === s ? cols : collectColumns(f.shown, first, last, view, plotW, buf.shownCols), priceH, px);
   }
@@ -240,7 +253,9 @@ export function draw(f: FrameInput, buf: RenderBuffers): void {
       ctx.rect(0, Math.round(volumePane.top * dpr) + px, pw, Math.round(volumePane.height * dpr) - px);
       ctx.clip();
       const bottom = volumePane.top + volumePane.height;
-      buf.volumeMax = drawVolume(f, s, cols, bottom, volumePane.height - VOLUME_PANE_GAP, plotW, first, last, px);
+      const vh = volumePane.height - VOLUME_PANE_GAP;
+      buf.volumeMax = drawVolume(f, s, cols, bottom, vh, plotW, first, last, px);
+      if (layers) drawVolumeSeries(f, ind, first, last, plotW, bottom, vh, buf.volumeMax);
       ctx.restore();
     }
   }
