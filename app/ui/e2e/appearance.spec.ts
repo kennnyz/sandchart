@@ -1,6 +1,5 @@
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+import { shot } from "./shot";
 
 // Chart appearance (design 03): memory of the last chart, chart types, volume, candle colours,
 // the countdown, images of the chart, the chart menu, the compact top bar and keyboard input.
@@ -17,18 +16,6 @@ function legend(page: Page) {
 /** The settings the mock has stored (the engine's table, in the app). */
 async function storedSettings(page: Page): Promise<Record<string, unknown>> {
   return page.evaluate(() => JSON.parse(localStorage.getItem("sandchart.mock.settings") ?? "{}") as Record<string, unknown>);
-}
-
-/** A screenshot in the report and, with SANDCHART_SHOTS_DIR set, in that directory. */
-export async function shot(page: Page, info: TestInfo, name: string): Promise<void> {
-  await page.evaluate(() => document.fonts.ready.then(() => new Promise((r) => requestAnimationFrame(() => r(null)))));
-  const body = await page.screenshot();
-  await info.attach(name, { body, contentType: "image/png" });
-  const dir = process.env.SANDCHART_SHOTS_DIR;
-  if (dir) {
-    mkdirSync(dir, { recursive: true });
-    await page.screenshot({ path: join(dir, `${info.project.name}-${name}.png`) });
-  }
 }
 
 test("the_last_pair_timeframe_and_log_scale_open_again", async ({ page }) => {

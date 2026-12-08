@@ -1168,7 +1168,9 @@ button:disabled {
 .settings {
   top: 72px;
   width: 760px;
-  height: min(520px, calc(100vh - 120px));
+  /* Grows with the window, so every section fits on a usual screen; a fixed height
+     keeps the window still when the section changes. */
+  height: min(720px, calc(100vh - 120px));
   max-height: none;
 }
 .settings-main {
@@ -1204,6 +1206,13 @@ button:disabled {
   min-width: 0;
   overflow-y: auto;
   padding: 4px 8px 12px;
+  /* A shade at an edge with more to scroll: the covers move with the content and
+     hide the shades once an end is reached. */
+  background:
+    linear-gradient(var(--panel) 30%, transparent) top / 100% 24px no-repeat local,
+    linear-gradient(transparent, var(--panel) 70%) bottom / 100% 24px no-repeat local,
+    linear-gradient(color-mix(in srgb, var(--fg) 16%, transparent), transparent) top / 100% 16px no-repeat scroll,
+    linear-gradient(transparent, color-mix(in srgb, var(--fg) 16%, transparent)) bottom / 100% 16px no-repeat scroll;
 }
 .settings-fields {
   margin: 0;
