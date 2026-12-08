@@ -95,6 +95,12 @@ pub const SETTINGS: &[SettingDef] = &[
         kind: Kind::Bool,
         default: "true",
     },
+    // Its volume in percent; the system volume applies on top.
+    SettingDef {
+        key: "alerts.volume",
+        kind: Kind::Int { min: 0, max: 100 },
+        default: "70",
+    },
     SettingDef {
         key: "updates.auto",
         kind: Kind::Bool,

@@ -11,6 +11,7 @@
     {"key": "toolbar.positionsTool", "kind": {"enum": ["long", "short"]}, "default": "long"},
     {"key": "toolbar.notesTool", "kind": {"enum": ["text", "arrow", "note", "brush"]}, "default": "text"},
     {"key": "alerts.sound", "kind": "bool", "default": true},
+    {"key": "alerts.volume", "kind": {"int": {"min": 0, "max": 100}}, "default": 70},
     {"key": "updates.auto", "kind": "bool", "default": true},
     {"key": "meta.legacyImported", "kind": "bool", "default": false}
   ],
@@ -47,6 +48,8 @@
     {"name": "positions slot on the short", "key": "toolbar.positionsTool", "value": "short"},
     {"name": "notes slot on the brush", "key": "toolbar.notesTool", "value": "brush"},
     {"name": "no alert sound", "key": "alerts.sound", "value": false},
+    {"name": "alert volume at its loudest", "key": "alerts.volume", "value": 100},
+    {"name": "alert volume over 100", "key": "alerts.volume", "value": 101, "error": "the setting \"alerts.volume\" must be a whole number from 0 to 100"},
     {"name": "alert sound as a number", "key": "alerts.sound", "value": 1, "error": "the setting \"alerts.sound\" must be true or false"},
     {"name": "no automatic check", "key": "updates.auto", "value": false},
     {"name": "automatic check as text", "key": "updates.auto", "value": "0", "error": "the setting \"updates.auto\" must be true or false"},

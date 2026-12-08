@@ -77,7 +77,7 @@ A channel's two edges are the base line and the parallel through its third point
 
 ## Sound
 
-A fired alert plays a short two-tone sound in the app, at most once in two seconds: several alerts that fire together sound once. Turn it off in **Settings → Chart → Alerts → Play a sound**. The sound plays while the app is open, also in the background; your system volume applies. The operating system's notification stays silent, so Do Not Disturb silences only that. On Linux the sound needs GStreamer's `wavparse` plugin (in `gst-plugins-good`, installed by most desktops); without it the alert still shows its message and notification.
+A fired alert plays a short two-tone sound in the app, at most once in two seconds: several alerts that fire together sound once. Turn it off in **Settings → Chart → Alerts → Play a sound**, and set its **Volume** there (70 % at first); **Test sound** plays it at that volume. The sound plays while the app is open, also in the background; your system volume applies on top. The operating system's notification stays silent, so Do Not Disturb silences only that. On Linux the sound needs GStreamer's `wavparse` plugin (in `gst-plugins-good`, installed by most desktops); without it the alert still shows its message and notification.
 
 ## Only while the app runs
 

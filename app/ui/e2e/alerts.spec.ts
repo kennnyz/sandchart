@@ -598,15 +598,26 @@ test("a_fired_alert_plays_the_sound_once_in_two_seconds_unless_it_is_off", async
   await expect.poll(async () => (await sounds()).length).toBe(1);
   const [s] = await sounds();
   expect(s!.src).toMatch(/alert.*\.wav$/);
-  expect(s!.volume).toBe(1);
+  // The default volume is 70 %.
+  expect(s!.volume).toBeCloseTo(0.7);
 
-  // Off in the settings: the next alert is silent.
+  // The volume in the settings, and Test sound plays at it.
   await page.keyboard.press("ControlOrMeta+Comma");
   await page.getByTestId("settings-tab-chart").click();
+  const slider = page.getByTestId("settings-alerts-volume");
+  await expect(slider).toHaveValue("70");
+  await slider.fill("40");
+  await page.waitForTimeout(2100);
+  await page.getByTestId("settings-test-sound").click();
+  await expect.poll(async () => (await sounds()).length).toBe(2);
+  expect((await sounds())[1]!.volume).toBeCloseTo(0.4);
+
+  // Off in the settings: the next alert is silent, and the volume cannot be changed.
   const sw = page.getByTestId("settings-alerts-sound");
   await expect(sw).toHaveAttribute("aria-checked", "true");
   await sw.click();
   await expect(sw).toHaveAttribute("aria-checked", "false");
+  await expect(slider).toBeDisabled();
   await page.keyboard.press("Escape");
   await page.waitForTimeout(2100);
   await page.getByTestId("alert-rearm").first().click();
@@ -614,5 +625,5 @@ test("a_fired_alert_plays_the_sound_once_in_two_seconds_unless_it_is_off", async
   await feed(page, price - 300, price - 100, price - 100);
   await feed(page, price - 300, price + 150, price + 120);
   await expect.poll(async () => (await alerts(page)).every((a) => !a.active)).toBe(true);
-  expect(await sounds()).toHaveLength(1);
+  expect(await sounds()).toHaveLength(2);
 });

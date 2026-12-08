@@ -6,6 +6,7 @@ import { toProblem } from "../backend/types";
 import { hasRing, restoreFocus } from "../focus";
 import { t } from "../i18n";
 import { shortcutSections } from "../shortcuts";
+import { playAlertSound } from "../sound";
 import { settings, settingsLoadError, startSettings } from "../state/appSettings";
 import type { DrawingStore } from "../state/drawings";
 import type { ModuleStore } from "../state/modules";
@@ -144,6 +145,7 @@ function Chart({ drawings, replay }: Pick<SettingsProps, "drawings" | "replay">)
   useSyncExternalStore(replay.subscribe, replay.version);
   const qtyMode = useSetting(settings, "replay.qtyMode");
   const sound = useSetting(settings, "alerts.sound");
+  const volume = useSetting(settings, "alerts.volume");
   return (
     <>
       <div className="ind-section">{t("settings.group.drawings")}</div>
@@ -180,6 +182,25 @@ function Chart({ drawings, replay }: Pick<SettingsProps, "drawings" | "replay">)
         on={sound}
         onChange={(on) => void settings.set("alerts.sound", on)}
       />
+      <Row label={t("settings.alertsVolume")}>
+        <span className="settings-volume">
+          <input
+            type="range"
+            min={0}
+            max={100}
+            step={5}
+            value={volume}
+            disabled={!sound}
+            aria-label={t("settings.alertsVolume")}
+            data-testid="settings-alerts-volume"
+            onChange={(e) => void settings.set("alerts.volume", Number(e.target.value))}
+          />
+          <span className="mono">{volume}</span>
+          <button type="button" className="text-button" data-testid="settings-test-sound" onClick={() => playAlertSound(volume / 100)}>
+            {t("settings.testSound")}
+          </button>
+        </span>
+      </Row>
     </>
   );
 }

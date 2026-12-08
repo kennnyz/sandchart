@@ -1189,6 +1189,19 @@ button:disabled {
   border-radius: 6px;
   text-align: left;
 }
+.settings-volume {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.settings-volume input {
+  width: 110px;
+}
+.settings-volume .mono {
+  min-width: 3ch;
+  text-align: right;
+  color: var(--muted);
+}
 button.settings-row:hover {
   background: var(--fg-5);
 }

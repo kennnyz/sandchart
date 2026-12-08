@@ -22,6 +22,7 @@ export interface SettingTypes {
   "replay.qtyMode": "qty" | "quote";
   "replay.resultsCollapsed": boolean;
   "alerts.sound": boolean;
+  "alerts.volume": number;
   "updates.auto": boolean;
   "toolbar.linesTool": "trend" | "ray" | "extended" | "hline" | "hray" | "vline" | "channel";
   "toolbar.positionsTool": "long" | "short";
@@ -50,6 +51,7 @@ export const SETTINGS: readonly SettingDef[] = [
   { key: "toolbar.positionsTool", kind: { enum: ["long", "short"] }, default: "long" },
   { key: "toolbar.notesTool", kind: { enum: ["text", "arrow", "note", "brush"] }, default: "text" },
   { key: "alerts.sound", kind: "bool", default: true },
+  { key: "alerts.volume", kind: { int: { min: 0, max: 100 } }, default: 70 },
   { key: "updates.auto", kind: "bool", default: true },
   { key: LEGACY_IMPORTED, kind: "bool", default: false },
 ];
@@ -63,6 +65,7 @@ export const DEFAULTS: SettingTypes = {
   "replay.qtyMode": "qty",
   "replay.resultsCollapsed": false,
   "alerts.sound": true,
+  "alerts.volume": 70,
   "updates.auto": true,
   "toolbar.linesTool": "trend",
   "toolbar.positionsTool": "long",

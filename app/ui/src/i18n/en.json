@@ -453,6 +453,8 @@
   "settings.group.alerts": "Alerts",
   "settings.alertsSound": "Play a sound",
   "settings.alertsSound.hint": "When an alert fires, while the app is open",
+  "settings.alertsVolume": "Volume",
+  "settings.testSound": "Test sound",
   "settings.group.updates": "Updates",
   "settings.applied": "Changes apply at once.",
   "settings.theme": "Theme",

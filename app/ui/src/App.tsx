@@ -53,7 +53,7 @@ export function App() {
   const [drawings] = useState(() => drawingStore(backend, settings));
   const [updates] = useState(() => updateStore(backend, settings));
   const [replay] = useState(() => replayStore(backend, settings));
-  const [alerts] = useState(() => alertStore(backend, () => settings.get("alerts.sound") && playAlertSound()));
+  const [alerts] = useState(() => alertStore(backend, () => settings.get("alerts.sound") && playAlertSound(settings.get("alerts.volume") / 100)));
   useEffect(() => alerts.state.start(), [alerts]);
   const [modules] = useState(() => moduleStore(backend));
   useEffect(() => modules.state.start(), [modules]);

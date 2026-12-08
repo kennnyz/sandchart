@@ -453,6 +453,8 @@
   "settings.group.alerts": "Алерты",
   "settings.alertsSound": "Играть звук",
   "settings.alertsSound.hint": "Когда срабатывает алерт, пока приложение открыто",
+  "settings.alertsVolume": "Громкость",
+  "settings.testSound": "Проверить звук",
   "settings.group.updates": "Обновления",
   "settings.applied": "Изменения применяются сразу.",
   "settings.theme": "Тема",
