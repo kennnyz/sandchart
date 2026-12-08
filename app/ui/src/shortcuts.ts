@@ -1,5 +1,6 @@
 import { ALERT_CODE, isMac, MAGNET_CODE, RULER_CODE, typing, type KeyLike } from "./chart/drawings/keys";
 import { TOOLS } from "./chart/drawings/registry";
+import { CHART_TYPES, type ChartTypeId } from "./chart/types/registry";
 import { t } from "./i18n";
 import { altShortcutLabel, deleteKeyLabel, enterKeyLabel, shortcutLabel } from "./labels";
 import { REPLAY_KEYS } from "./state/replay";
@@ -33,6 +34,11 @@ export function shortcutSections(): ShortcutSection[] {
         { keys: shortcutLabel(","), label: t("settings.title") },
         { keys: "?", label: t("shortcuts.help") },
       ],
+    },
+    {
+      id: "chart",
+      title: t("shortcuts.chart"),
+      rows: CHART_TYPES.map((ct) => ({ keys: altShortcutLabel(ct.code.replace(/^Digit/, "")), label: t(ct.labelKey) })),
     },
     {
       id: "tools",
@@ -73,6 +79,12 @@ export function shortcutSections(): ShortcutSection[] {
       rows: [{ keys: altShortcutLabel(letter(ALERT_CODE)), label: t("shortcuts.priceAlert") }],
     },
   ];
+}
+
+/** Alt and a digit outside a text field: the chart type of that digit. */
+export function chartTypeKey(e: KeyLike): ChartTypeId | null {
+  if (!e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || typing(e.target)) return null;
+  return CHART_TYPES.find((ct) => ct.code === e.code)?.id ?? null;
 }
 
 /** ⌘, on macOS and Ctrl+, elsewhere opens the settings, also from a text field. */

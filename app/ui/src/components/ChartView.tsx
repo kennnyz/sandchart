@@ -8,7 +8,7 @@ import { priceMenuEntries } from "../chart/plus";
 import { HorizontalLevelIcon } from "../icons";
 import type { PriceScaleMode } from "../chart/scale";
 import type { ChartTheme } from "../chart/theme";
-import type { ChartTypeId } from "../chart/types/registry";
+import { chartType as chartTypeDef, type ChartTypeId } from "../chart/types/registry";
 import { t, useLanguage } from "../i18n";
 import { clip, type MarksHover } from "../chart/marks";
 import { agentStatusText, altShortcutLabel, bannerText, deleteKeyLabel, enterKeyLabel, moduleTitle, sourceName } from "../labels";
@@ -39,6 +39,9 @@ export interface ChartViewProps {
   theme: ChartTheme;
   priceMode: PriceScaleMode;
   chartType: ChartTypeId;
+  /** The Heikin Ashi notice was dismissed once; `onHeikinNoticeSeen` dismisses it. */
+  heikinNoticeSeen: boolean;
+  onHeikinNoticeSeen: () => void;
   connection: ConnectionState;
   indicators: IndicatorStore;
   drawings: DrawingStore;
@@ -50,6 +53,8 @@ export interface ChartViewProps {
 }
 
 const NO_VALUES = new Map<string, Map<string, number>>();
+/** Height of the notice line under the legend (CSS px, as `.chart-notice` lays it out). */
+const NOTICE_HEIGHT = 30;
 
 /** A menu of the chart itself: the "+" at the crosshair price, or a right click on an alert level; `n` counts the openings. */
 type ChartMenu = ({ kind: "price" } & PriceMenuAt) | ({ kind: "alert" } & AlertMenuAt);
@@ -251,6 +256,8 @@ export function ChartView({
   theme,
   priceMode,
   chartType,
+  heikinNoticeSeen,
+  onHeikinNoticeSeen,
   connection,
   indicators,
   drawings,
@@ -721,6 +728,9 @@ export function ChartView({
   }, [parts, connection]);
 
   const sourceLabel = sourceName(source);
+  // A synthetic type names itself next to the timeframe, and once says what it means.
+  const typeDef = chartTypeDef(chartType);
+  const showNotice = typeDef.synthetic && !heikinNoticeSeen;
   const count = chart?.count ?? 0;
   const index = hover ?? (count > 0 ? count - 1 : null);
   const candle = chart && index !== null ? chart.candle(index) : null;
@@ -847,13 +857,23 @@ export function ChartView({
       >
         <Legend
           symbol={symbol}
-          subtitle={`${tfLabel(tf)} · ${sourceLabel}`}
+          subtitle={`${tfLabel(tf)} · ${sourceLabel}${typeDef.synthetic ? ` · ${t(typeDef.labelKey)}` : ""}`}
           dataSymbol={state?.instrument?.id.symbol ?? ""}
           candle={loading ? null : candle}
           prevClose={loading ? null : (prev?.close ?? null)}
           priceScale={state?.instrument?.priceScale ?? 0}
           qtyScale={state?.instrument?.qtyScale ?? 0}
           theme={theme}
+          notice={
+            showNotice && (
+              <div className="chart-notice" data-testid="heikin-notice">
+                <span>{t("chartType.heikin.notice")}</span>
+                <button type="button" className="text-button" data-testid="heikin-notice-dismiss" onClick={onHeikinNoticeSeen}>
+                  {t("chartType.heikin.dismiss")}
+                </button>
+              </div>
+            )
+          }
         />
         <IndicatorLegend
           state={ind}
@@ -861,6 +881,7 @@ export function ChartView({
           theme={theme}
           priceScale={priceScale}
           hostHeight={hostHeight}
+          below={showNotice ? NOTICE_HEIGHT : 0}
           onSettings={openSettings}
         />
         {settingsFor && settingsInfo && settings && (

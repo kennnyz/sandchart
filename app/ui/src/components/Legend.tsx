@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { LiveCandle } from "../backend/types";
 import { formatChange, formatPrice } from "../chart/format";
 import { MONO_FAMILY, type ChartTheme } from "../chart/theme";
@@ -15,6 +16,8 @@ export interface LegendProps {
   priceScale: number;
   qtyScale: number;
   theme: ChartTheme;
+  /** A line under the values that takes clicks (the Heikin Ashi notice). */
+  notice?: ReactNode;
 }
 
 function trimZeros(s: string): string {
@@ -22,7 +25,7 @@ function trimZeros(s: string): string {
 }
 
 /** Symbol, timeframe and O H L C V of the candle under the crosshair (or the last one). */
-export function Legend({ symbol, subtitle, dataSymbol, candle, prevClose, priceScale, qtyScale, theme }: LegendProps) {
+export function Legend({ symbol, subtitle, dataSymbol, candle, prevClose, priceScale, qtyScale, theme, notice }: LegendProps) {
   const label = { color: theme.muted };
   const value = { color: theme.fg, marginRight: 10 };
   let change = null;
@@ -71,6 +74,7 @@ export function Legend({ symbol, subtitle, dataSymbol, candle, prevClose, priceS
           <span style={value}>{trimZeros(formatPrice(candle.volume, qtyScale))}</span>
         </div>
       )}
+      {notice}
     </div>
   );
 }

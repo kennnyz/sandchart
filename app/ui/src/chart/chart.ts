@@ -1028,6 +1028,7 @@ export class Chart {
       debug.indicatorLastTimes = this.ind.layers.flatMap((l) => (l.computed ? [l.computed.lastTime] : []));
       debug.autoScale = this.autoScale;
       debug.priceRange = [scale.min, scale.max];
+      debug.chartType = this.type.id;
     }
   }
 

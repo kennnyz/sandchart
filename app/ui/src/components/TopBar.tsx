@@ -4,11 +4,15 @@ import { t } from "../i18n";
 import type { ReplayPhase } from "../state/replay";
 import { shortcutLabel, sourceName } from "../labels";
 import { TimeframePicker } from "./TimeframePicker";
+import { ChartTypeButton } from "./ChartTypeButton";
+import type { ChartTypeId } from "../chart/types/registry";
 
 export interface TopBarProps {
   current: InstrumentId | null;
   tf: TimeframeCode;
   onTf: (tf: TimeframeCode) => void;
+  chartType: ChartTypeId;
+  onChartType: (id: ChartTypeId) => void;
   logScale: boolean;
   onLogScale: (on: boolean) => void;
   connection: ConnectionState;
@@ -57,6 +61,7 @@ export function TopBar(p: TopBarProps) {
         <ChevronDown size={14} />
       </button>
       <TimeframePicker value={p.tf} onChange={p.onTf} />
+      <ChartTypeButton value={p.chartType} onChange={p.onChartType} />
       <div className="divider" />
       <button
         className="log-switch"

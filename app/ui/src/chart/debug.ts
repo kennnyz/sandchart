@@ -96,6 +96,8 @@ export interface ChartDebug {
   priceHeight: number;
   /** Note rows the results panel has rendered since the debug hook was enabled. */
   noteRowRenders: number;
+  /** The chart type of the last base frame. */
+  chartType: string;
   /** Note markers at the last base frame, in CSS px of the chart. */
   noteMarkers: { x: number; y: number; focused: boolean }[];
 }
@@ -122,6 +124,7 @@ export function enableChartDebug(): void {
     marksLegend: null,
     priceHeight: 0,
     noteMarkers: [],
+    chartType: "candles",
     drawingsPainted: 0,
     selectedDrawing: null,
     hoveredDrawing: null,

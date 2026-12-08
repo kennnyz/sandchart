@@ -18,6 +18,8 @@ export interface IndicatorLegendProps {
   theme: ChartTheme;
   priceScale: number;
   hostHeight: number;
+  /** Extra room above the price rows, for a line the main legend shows under its values. */
+  below?: number;
   onSettings: (instance: string, row: HTMLElement) => void;
 }
 
@@ -143,7 +145,7 @@ export function IndicatorLegend(props: IndicatorLegendProps) {
   return (
     <>
       {(priceRows.length > 0 || error !== null) && (
-        <div className="ind-legend" data-pane="price" style={{ top: PRICE_ROWS_TOP }}>
+        <div className="ind-legend" data-pane="price" style={{ top: PRICE_ROWS_TOP + (props.below ?? 0) }}>
           {priceRows.map((inst) => (
             <Row key={inst.instance} {...props} inst={inst} action={action} />
           ))}

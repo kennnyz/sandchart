@@ -1367,6 +1367,31 @@ button.settings-row:hover {
 }
 
 /* Legend rows sit on the chart; only the rows themselves take the pointer. */
+/* Chart appearance (design 03). */
+.chart-type-button {
+  min-width: 40px;
+  color: var(--fg);
+}
+.chart-notice {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  height: 26px;
+  padding: 0 2px 0 8px;
+  border: 1px solid var(--fg-8);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--fg);
+  font-family: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 12px;
+  width: max-content;
+}
+.chart-notice .text-button {
+  color: var(--fg);
+  font-weight: 600;
+}
 .ind-legend {
   position: absolute;
   z-index: 1;

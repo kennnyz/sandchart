@@ -6,7 +6,7 @@ import { ChartView, Loading } from "./components/ChartView";
 import { DrawingToolbar } from "./components/DrawingToolbar";
 import { IndicatorsDialog } from "./components/IndicatorsDialog";
 import { Settings, type SettingsSection } from "./components/Settings";
-import { helpKey, settingsKey } from "./shortcuts";
+import { chartTypeKey, helpKey, settingsKey } from "./shortcuts";
 import { markPointerFocus } from "./focus";
 import { StatusBar } from "./components/StatusBar";
 import { tfLabel } from "./components/TimeframePicker";
@@ -40,6 +40,7 @@ export function App() {
   const [tf, setTf] = useState<TimeframeCode>(() => (settings.get("chart.restoreLast") ? settings.get("chart.lastTimeframe") : "1h"));
   const logScale = useSetting(settings, "chart.logScale");
   const chartType = useSetting(settings, "chart.type");
+  const heikinNoticeSeen = useSetting(settings, "chart.heikinNoticeSeen");
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const [watchlist, setWatchlistState] = useState<InstrumentId[]>([]);
   const [savedVersion, setSavedVersion] = useState(0);
@@ -225,6 +226,18 @@ export function App() {
   }, []);
   const closeSettings = useCallback(() => setSettingsSection(null), []);
 
+  // Alt+1..5 picks a chart type (by the physical key: on macOS Alt changes the typed character).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const id = chartTypeKey(e);
+      if (!id) return;
+      e.preventDefault();
+      void settings.set("chart.type", id);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   // ⌘K / Ctrl+K opens the search from anywhere.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -255,6 +268,8 @@ export function App() {
         current={current}
         tf={tf}
         onTf={setTf}
+        chartType={chartType}
+        onChartType={(id) => void settings.set("chart.type", id)}
         logScale={logScale}
         onLogScale={(on) => void settings.set("chart.logScale", on)}
         connection={connection}
@@ -296,6 +311,8 @@ export function App() {
               theme={theme}
               priceMode={logScale ? "log" : "linear"}
               chartType={chartType}
+              heikinNoticeSeen={heikinNoticeSeen}
+              onHeikinNoticeSeen={() => void settings.set("chart.heikinNoticeSeen", true)}
               connection={connection}
               indicators={indicators}
               drawings={drawings}
