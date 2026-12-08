@@ -198,6 +198,12 @@ interface Edit {
  * placement, selection and edits. Generic over the tool registry: no per-kind code.
  * Pointer coordinates are CSS px of the price plot; the chart calls in only for it.
  */
+/** A log line or channel with a point at zero or below: the engine refuses it. */
+function logBelowZero(b: DrawingBody): boolean {
+  if ((b.kind !== "trend" && b.kind !== "channel") || !b.log) return false;
+  return (b.kind === "channel" ? [b.a, b.b, b.c] : [b.a, b.b]).some((a) => a.p <= 0);
+}
+
 export class DrawingLayer {
   readonly state: DrawingState;
   /** Mapping of the last base frame; null until the first one with bars. */
@@ -844,10 +850,12 @@ export class DrawingLayer {
       const m = mover(c, x - e.x0, y - e.y0);
       for (const item of e.items) {
         const tool = toolFor(item.body0.kind)!;
-        item.body =
+        const next =
           e.part === "body"
             ? tool.moveBy(item.body0, m)
             : tool.moveHandle(item.body0, e.part, this.anchorAt(x, y, cmd), shift);
+        // A log line cannot reach zero (on the linear scale it could): it stops where it was.
+        if (!logBelowZero(next)) item.body = next;
       }
       this.host.invalidateOverlay();
       return;
