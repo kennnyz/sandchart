@@ -1077,6 +1077,22 @@ test("drag limit moves it", async ({ page }) => {
   expect((await debug(page)).replayFills).toBe(2);
 });
 
+test("a dropped limit stays where it was dropped and its × works before the engine answers", async ({ page }) => {
+  // Slow answers: the drop and the × go out before the first one comes back.
+  const plot = await openChart(page, "?mockLatency=400");
+  await startAt(page, plot, plot.width * 0.4);
+  await buyWithLimit(page, plot);
+  await nextFrame(page);
+  const order = (await linesOf(page, "order"))[0]!;
+  await dragTo(page, order.grab!, order.y + 30);
+  await nextFrame(page);
+  const dropped = (await linesOf(page, "order"))[0]!;
+  expect(dropped.y).toBeCloseTo(order.y + 30, 0);
+  await page.mouse.click(plot.left + dropped.close!.x, plot.top + dropped.close!.y);
+  await expect.poll(async () => (await linesOf(page, "order")).length, { timeout: 5000 }).toBe(0);
+  await expect(page.getByTestId("replay-error")).toHaveCount(0);
+});
+
 test("raising the stop cancels a limit below it", async ({ page }) => {
   const plot = await openChart(page);
   await startAt(page, plot, plot.width * 0.4);

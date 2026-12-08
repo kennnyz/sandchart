@@ -220,7 +220,7 @@ export class Chart {
   private marksHoverKey = "";
   private noteClickCb: ((time: number) => void) | null = null;
   private replayOn = false;
-  private replayActionCb: ((a: ReplayAction) => void) | null = null;
+  private replayActionCb: ((a: ReplayAction) => Promise<boolean>) | null = null;
   /** While a replay start is picked: called with the open time of the clicked bar. */
   private pickCb: ((time: number) => void) | null = null;
   /** Active price alerts of the pair, on the base layer; a press on one selects it. */
@@ -742,7 +742,7 @@ export class Chart {
   }
 
   /** A replay line's × was pressed, or a line was dragged and dropped: what the session is asked to do. */
-  onReplayAction(cb: ((a: ReplayAction) => void) | null): void {
+  onReplayAction(cb: ((a: ReplayAction) => Promise<boolean>) | null): void {
     this.replayActionCb = cb;
   }
 
@@ -1417,7 +1417,8 @@ export class Chart {
     if (kind === "replay") {
       // A cancelled pointer leaves the lines as they were.
       const action = e.type === "pointercancel" ? (this.replay.endDrag(), null) : this.replay.endDrag();
-      if (action) this.replayActionCb?.(action);
+      // A dropped level stays drawn there until the engine answers; refused, it goes back.
+      if (action) void this.replayActionCb?.(action).then((taken) => this.replay.settle(taken) && this.invalidate());
       this.invalidate();
     }
     if (kind === "alert") {

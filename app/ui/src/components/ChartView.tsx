@@ -227,18 +227,23 @@ function lineText(v: ReplayView): LineText {
   };
 }
 
-/** A replay line's × or drag, sent as the session's command. */
-function replayAction(r: ReplayController, a: ReplayAction): Promise<void> {
+/** A replay line's × or drag, sent as the session's command; true when the session took it. */
+async function replayAction(r: ReplayController, a: ReplayAction): Promise<boolean> {
   switch (a.kind) {
     case "close":
-      return r.closeTrade();
+      await r.closeTrade();
+      break;
     case "cancel":
-      return r.cancelOrder(a.id);
+      await r.cancelOrder(a.id);
+      break;
     case "modify":
-      return r.modifyOrder(a.id, { price: a.price });
+      await r.modifyOrder(a.id, { price: a.price });
+      break;
     case "protect":
-      return r.protect(a);
+      await r.protect(a);
+      break;
   }
+  return r.error === null;
 }
 
 /** «Buy limit #3 cancelled: below the stop». */
@@ -506,7 +511,7 @@ export function ChartView({
   }, [chart, replayView, rp.readOnly, rp.finished, lang]);
   useEffect(() => {
     if (!chart) return;
-    chart.onReplayAction((a) => void replayAction(rp, a));
+    chart.onReplayAction((a) => replayAction(rp, a));
     return () => chart.onReplayAction(null);
   }, [chart, rp]);
   // Stable, so the notes list's rows do not render again with every change of the replay.
