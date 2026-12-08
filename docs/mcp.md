@@ -198,12 +198,16 @@ Saves a drawing with the same rules as the app ([Drawing tools](drawings.md)): a
 | `kind` | Fields |
 | --- | --- |
 | `hline` | `p` |
-| `trend` | `a`, `b` (points `{ "t": ms, "p": ticks }`), `extendLeft`, `extendRight` |
+| `hray` | `a` (a point `{ "t": ms, "p": ticks }`): a level from `a` on to the right |
+| `vline` | `t` |
+| `trend` | `a`, `b` (points), `extendLeft`, `extendRight`. A ray is a trend with one extend flag, an extended line one with both. |
+| `channel` | `a`, `b` (the base line, two different times), `c` (a point of the parallel, off the base line), `extendLeft`, `extendRight`, `mid` (the dashed middle line) |
 | `rect` | `a`, `b`, `extendRight` |
 | `fib` | `a`, `b`, `levels` (1 to 16 numbers in −5..5, e.g. `[0, 0.382, 0.5, 0.618, 1]`) |
 | `position` | `side` (`long` or `short`), `entry` (a point), `stop`, `take`, `endT` |
 | `brush` | `points` (2 to 500 points) |
 | `note` | `t`, `text` (1 to 2000 bytes) |
+| `text` | `a`, `text` (1 to 500 bytes, at most 8 lines, no control characters but line breaks), `size` (0 small, 1 medium, 2 large) |
 
 ```json
 { "symbol": "BTCUSDT", "priceScale": 2,
@@ -211,7 +215,7 @@ Saves a drawing with the same rules as the app ([Drawing tools](drawings.md)): a
             "extendLeft": false, "extendRight": true } }
 ```
 
-An open chart shows the new drawing the next time it loads that pair (switch pairs or timeframes, or restart). Replacing a drawing that alerts follow with one that is not an `hline` or a `trend`, or that is on another pair, deletes those alerts in the same write.
+An open chart shows the new drawing the next time it loads that pair (switch pairs or timeframes, or restart). Replacing a drawing that alerts follow with one an alert cannot follow (anything but an `hline`, `hray`, `trend` or `channel`), or that is on another pair, deletes those alerts in the same write.
 
 ### delete_drawing
 
@@ -288,7 +292,7 @@ A fired alert has `active: false`, `triggeredAt` and `triggeredPrice` (with `tri
 
 ### set_alert
 
-Arms an alert ([Alerts](alerts.md)): a price alert, or an alert on an `hline` or `trend` drawing of the same pair. It fires once, when the price crosses the level in its direction (`above`, `below` or `cross`); wicks and gaps count. **Alerts fire only while the Sandchart app is running**: the app picks a new one up within a few seconds and shows an OS notification when it fires.
+Arms an alert ([Alerts](alerts.md)): a price alert, or an alert on an `hline`, `hray`, `trend` or `channel` drawing of the same pair (on a channel `above` watches the upper edge, `below` the lower one, `cross` both). It fires once, when the price crosses the level in its direction (`above`, `below` or `cross`); wicks and gaps count. **Alerts fire only while the Sandchart app is running**: the app picks a new one up within a few seconds and shows an OS notification when it fires.
 
 | Input | |
 | --- | --- |
@@ -502,7 +506,8 @@ The session's state, the last revealed bars of a timeframe with the values of th
     { "module": "builtin.ema", "series": [] },
     { "module": "builtin.setups", "series": [ { "id": "setups", "markers": [ { "bar": "bar 14, Mon 21:00 UTC", "shape": "up", "text": "PB" } ] } ] }
   ],
-  "levels": [ { "id": "hline-1", "kind": "hline", "level": "103.5000" } ],
+  "levels": [ { "id": "hline-1", "kind": "hline", "level": "103.5000" },
+              { "id": "ch-1", "kind": "channel", "upper": "104.2000", "lower": "101.9000" } ],
   "drawings": [
     { "id": "d1", "kind": "level", "label": "support", "level": "99.0000", "since": 9 }
   ],
@@ -517,7 +522,7 @@ The session's state, the last revealed bars of a timeframe with the values of th
 - **`indicators`** lists every module asked for in this call, with its marker series only: `{ "id": ..., "markers": [ { "bar": ..., "shape": "up", "text": "PB" } ] }`.
 - **`drawings`** lists the session's active drawings as `replay_draw` returns them, a level or trend with its `level` at the cut. `since` is the bar each was drawn on, as a number when anonymized (as a Unix ms open time otherwise). Notes are not listed; `state.marks` counts the drawings, notes and indicators.
 - **`activeIndicators`** lists the session's indicators that are on, with their parameters as stored. One that cannot be computed has `"error": "this indicator could not be computed; switch it off with replay_indicator_off"` and no values in `ind`; the status still answers.
-- **`levels`** lists the pair's horizontal lines and trend lines at the cut (the owner's, not the session's), with the ids that `until` takes in a `touch`.
+- **`levels`** lists the pair's horizontal lines and rays, trend lines and channels at the cut (the owner's, not the session's), with the ids that `until` takes in a `touch`. A line has `level`; a channel has `upper` and `lower`, its edges at the cut.
 - **`trades`** lists the closed trades, newest last, at most the last 20, shaped as in `replay_end` (the open one is `state.openTrade`; `state.closedTrades` counts them all). `reason` is `take`, `stop` or `manual`.
 - **`omittedBars`**: with `newOnly`, when more new bars were revealed than `lastBars` shows, how many older new bars were left out. Absent otherwise.
 
@@ -734,9 +739,9 @@ An agent that steps one bar at a time spends most of its turns on bars with noth
   - `SW` (sweep): the low is below the lowest low of the previous `lookback` bars and the close is back above that low.
 
   A bar with both gets one marker, `PB+SW`. Markers are long-side only and never repaint. Its parameters: `ema` (EMA period, 5 to 400, default 50), `lookback` (3 to 200, default 20), `pullback` and `sweep` (each on by default).
-- **the price touches a drawing**: `{ "touch": { "drawing": "<id>" } }` stops where a bar reaches the level of that horizontal line or trend line, by the same rule as [alerts](alerts.md): the level at the bar's open lies within the bar's range, or the bar opened beyond it from a close on the other side (a gap). A bar after one that closed exactly on the level counts only when its own range reaches it. Take the id from `levels` in `replay_status`. The id can also be one of the session's own drawings (`d1`, from `replay_draw`): a level or trend line is touched by the same rule, and a **zone** is touched by a bar that trades in it, that is, its low is at or below the zone's top and its high at or above its bottom. A gap over a zone does not count, and a bar that touches one reports the zone price nearest its open as the level. A zone that does not extend right is touched only on the bars of its time span. A drawing that was erased or never made answers `drawing d30 does not exist`. A step stopped this way says what held in `candidate`: `{ "bar": "bar 12, Mon 19:00 UTC", "drawing": "d1", "level": "99.0000" }`.
+- **the price touches a drawing**: `{ "touch": { "drawing": "<id>" } }` stops where a bar reaches the level of that horizontal line or ray, trend line, or either edge of that channel (the upper edge first when a bar reaches both), by the same rule as [alerts](alerts.md): the level at the bar's open lies within the bar's range, or the bar opened beyond it from a close on the other side (a gap). A bar after one that closed exactly on the level counts only when its own range reaches it. Take the id from `levels` in `replay_status`. The id can also be one of the session's own drawings (`d1`, from `replay_draw`): a level or trend line is touched by the same rule, and a **zone** is touched by a bar that trades in it, that is, its low is at or below the zone's top and its high at or above its bottom. A gap over a zone does not count, and a bar that touches one reports the zone price nearest its open as the level. A zone that does not extend right is touched only on the bars of its time span. A drawing that was erased or never made answers `drawing d30 does not exist`. A step stopped this way says what held in `candidate`: `{ "bar": "bar 12, Mon 19:00 UTC", "drawing": "d1", "level": "99.0000" }`.
 
-A step also stops when the open trade exits, and at the `bars` cap (default 1, at most 5000), so a trade is never skipped over and a step never runs on without end. A touch on an owner's drawing that is not a horizontal or trend line is refused: `a step can stop at a touch of a line only: hline, hray, trend or channel`.
+A step also stops when the open trade exits, and at the `bars` cap (default 1, at most 5000), so a trade is never skipped over and a step never runs on without end. A touch on an owner's `hline`, `hray`, `trend` or `channel` (either edge) counts; on any other kind it is refused: `a step can stop at a touch of a line only: hline, hray, trend or channel`.
 
 ### Limits of the mode
 
@@ -759,7 +764,7 @@ Every answer is built from the **revealed bars only**: the state, the bar summar
 That is a guarantee of this mode, not of the machine:
 
 - **An agent that also has a shell or file access can read the SQLite file**, and the cache holds later bars (`replay_begin` stores the span up to now). Give a session agent no shell, no file tools and no other MCP servers; [Running an agent](#running-an-agent) shows how.
-- **Horizontal lines you drew are shown** in `levels`, even if you drew them knowing later bars, since a line without a time cannot be placed on the timeline. **Trend lines with an anchor at or after the cut are left out**, and appear once the cut has passed their last anchor.
+- **Horizontal lines you drew are shown** in `levels`, even if you drew them knowing later bars, since a line without a time cannot be placed on the timeline. **Trend lines, horizontal rays and channels with an anchor at or after the cut are left out** (a channel's third point included), and appear once the cut has passed their last anchor.
 - **The agent's notes and labels are its own words.** They are stored in the session's row and in a saved file, and shown to whoever watches, exactly as written. A note is never shown back to the agent. The server cannot tell what a note says: the agent is told to mark prices as levels instead of quoting numbers, but a note can still hold any text.
 - **The agent can tell where the loaded history before the start begins.** A session reveals up to 500 bars before the start (fewer on a young pair), and the agent can read back to the oldest of them. Where that history begins depends on the pair, not on the date, but a pair whose history is short is easier to guess.
 - **An anonymized session has no calendar months.** A `1M` base is refused at `replay_begin` and a `1M` timeframe in `replay_status`, because month lengths with the weekdays of the labels would date the span (a week is a fixed length, and is shown).

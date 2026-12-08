@@ -1,6 +1,6 @@
 # Alerts
 
-An alert tells you when the price reaches a level: a price you pick, or a horizontal or trend line you drew. When it fires, Sandchart shows a notification of your operating system and a message at the top of the window, and marks the alert in the alerts panel. This page covers the kinds of alerts, how to set them, exactly when they fire, and the limits.
+An alert tells you when the price reaches a level: a price you pick, or a line you drew (a horizontal line or ray, a trend line, or an edge of a channel). When it fires, Sandchart plays a short sound, shows a notification of your operating system and a message at the top of the window, and marks the alert in the alerts panel. This page covers the kinds of alerts, how to set them, exactly when they fire, and the limits.
 
 - [Kinds](#kinds)
 - [Set an alert](#set-an-alert)
@@ -8,6 +8,8 @@ An alert tells you when the price reaches a level: a price you pick, or a horizo
 - [The alerts panel](#the-alerts-panel)
 - [When an alert fires](#when-an-alert-fires)
 - [Trend lines](#trend-lines)
+- [Channels and horizontal rays](#channels-and-horizontal-rays)
+- [Sound](#sound)
 - [Only while the app runs](#only-while-the-app-runs)
 - [Limits](#limits)
 - [Privacy](#privacy)
@@ -17,7 +19,7 @@ An alert tells you when the price reaches a level: a price you pick, or a horizo
 | Kind | Watches |
 | --- | --- |
 | Price alert | A fixed price of a pair. |
-| Line alert | A horizontal line or a trend line on the chart: right-click it and pick **Add alert** (a cross either way, at once), or set it with a direction in its style popover. Move the line and the alert follows it. Delete the line and its alert is deleted too; a question asks first, because undo brings back the line but not its alert. A line hidden from its context menu keeps its alert. |
+| Line alert | A horizontal line or ray, a trend line (also a ray or an extended line) or a parallel channel on the chart: right-click it and pick **Add alert** (a cross either way, at once), or set it with a direction in its style popover. Move the line and the alert follows it. Delete the line and its alert is deleted too; a question asks first, because undo brings back the line but not its alert. A line hidden from its context menu keeps its alert. |
 
 Each alert has a direction:
 
@@ -27,13 +29,13 @@ Each alert has a direction:
 | Above | comes from below the level up to it or past it |
 | Below | comes from above the level down to it or past it |
 
-Rectangles, Fibonacci levels and the other drawings have no alerts.
+On a channel the directions name its edges: **Upper edge** (Above, on the upper line), **Lower edge** (Below, on the lower line) and **Either edge** (Cross, on both lines). Vertical lines, rectangles, Fibonacci levels, text labels and the other drawings have no alerts.
 
 ## Set an alert
 
 - **Price alert:** point at a price on the chart and press **Alt+A** (⌥A on a Mac). The alert is set at the price under the crosshair, direction Cross, on the pair the chart shows. Not during a [replay](replay.md): its prices are from the past.
 - **From the + on the price axis:** while the mouse is over the price plot, a small round **+** sits at the left edge of the crosshair's price label. Move along the row to it and click: a menu opens at that price with **Add alert on <pair> at <price>** (the same alert as Alt+A) and **Draw horizontal line at <price>** (a line at exactly that price, without an alert). The click neither pans the chart nor places a drawing of the tool you have picked. Arrow keys move between the items, Enter picks one, Esc or a click outside closes the menu. In a replay the menu offers Buy and Sell instead of the alert (see [Replay](replay.md#controls)).
-- **Line alert:** double-click a horizontal or trend line (or select it and press Enter) to open its style. In the **Alert** row pick the direction and press **Set**. While it is set, the same row changes its direction (which arms it again) or **Remove**s it.
+- **Line alert:** double-click a line or a channel (or select it and press Enter) to open its style. In the **Alert** row pick the direction and press **Set**. While it is set, the same row changes its direction (which arms it again) or **Remove**s it.
 
 The first alert you create may make your operating system ask whether Sandchart may show notifications. Allow it to get notifications outside the window; the message in the window and the panel work either way.
 
@@ -43,7 +45,7 @@ Every active price alert of the pair on the chart shows as a thin dashed amber l
 
 ## The alerts panel
 
-The panel under the watchlist lists every alert, newest first: the pair, the direction, the level and the state, **Active** or when and at what price it fired. A click on an alert opens its pair on the chart. A line alert of the pair on the chart shows the line's price now (a trend line's where it is at this moment, and it follows the line when you move it); one of another pair, or of a trend line that does not reach the present, shows **Line**. On the chart, a line with an active alert carries a bell tag: a horizontal line's on its price label, a trend line's at its right end or where it meets the price axis.
+The panel under the watchlist lists every alert, newest first: the pair, the direction, the level and the state, **Active** or when and at what price it fired. A click on an alert opens its pair on the chart. A line alert of the pair on the chart shows the line's price now (a trend line's where it is at this moment, and it follows the line when you move it); one of another pair, or of a trend line that does not reach the present, shows **Line**. A channel's alert shows the price of the edge it watches, or **Channel** for either edge. On the chart, a line with an active alert carries a bell tag: a horizontal line's or ray's on its price label, a trend line's at its right end or where it meets the price axis, a channel's on its upper edge.
 
 - An alert that fired is highlighted until you look at it: click it, or close its message.
 - The arrow button arms a fired alert again. It then waits for the next time the price reaches the level.
@@ -69,6 +71,14 @@ While a pair is open in a [replay](replay.md), its alerts are not checked, and t
 
 A trend line's level at a moment is read off the line between its two points, in the pair's price steps. Past its points the line has a level only on the sides it is extended to (**Extend left**, **Extend right** in its style). A trend line that is not extended to the right stops having a level after its right point, so its alert can no longer fire there. The level is taken at the moment the update arrives; a spike earlier in the same second or two is compared with that level.
 
+## Channels and horizontal rays
+
+A channel's two edges are the base line and the parallel through its third point, both with the channel's extend flags; the parallel lies a fixed number of price steps from the base. Which one is the upper edge follows from where the third point is. The middle line has no alert. A horizontal ray has a level only from its point on: before that moment its alert cannot fire, as a trend line that is not extended to the left.
+
+## Sound
+
+A fired alert plays a short two-tone sound in the app, at most once in two seconds: several alerts that fire together sound once. Turn it off in **Settings → Chart → Alerts → Play a sound**. The sound plays while the app is open, also in the background; your system volume applies. The operating system's notification stays silent, so Do Not Disturb silences only that. On Linux the sound needs GStreamer's `wavparse` plugin (in `gst-plugins-good`, installed by most desktops); without it the alert still shows its message and notification.
+
 ## Only while the app runs
 
 Alerts are checked inside the app. **While Sandchart is closed nothing is checked and nothing fires.** When the app starts again, its alerts start again from the current price; a level crossed while it was closed does not fire. A computer that sleeps checks nothing until it wakes up; then the first new price is compared with the last one before, so a level crossed meanwhile fires then. Keep the app open (it can be in the background) to be alerted.
@@ -80,7 +90,6 @@ Alerts an AI agent sets or deletes through the [MCP server](mcp.md) follow the s
 - At most **100 alerts active** at once and **500 alerts kept** in all. Delete fired alerts you no longer need.
 - At most **30 pairs** with active alerts. Each such pair needs a live connection to the exchange; the pair on the chart shares the chart's connection.
 - At most 32 live connections in all, the chart's included. An alert on a new pair is refused when all of them are in use.
-- No sound in this version.
 
 An alert that is refused shows the reason in a strip above the chart until you close it (×) or the next change of an alert succeeds.
 

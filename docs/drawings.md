@@ -1,6 +1,6 @@
 # Drawing tools
 
-Sandchart can draw on the chart: trend lines, horizontal levels, rectangles, Fibonacci retracements, long and short positions, a brush, notes on bars and a ruler. This page covers every tool, how to place and edit it, the shortcuts, and where drawings are kept.
+Sandchart can draw on the chart: trend lines, rays and extended lines, horizontal levels and rays, vertical lines, parallel channels, rectangles, Fibonacci retracements, long and short positions, a brush, text labels, notes on bars and a ruler. This page covers every tool, how to place and edit it, the shortcuts, and where drawings are kept.
 
 - [The tools](#the-tools)
 - [Placing and editing](#placing-and-editing)
@@ -15,17 +15,23 @@ Sandchart can draw on the chart: trend lines, horizontal levels, rectangles, Fib
 
 ## The tools
 
-The tools rail is on the left of the chart. Click a tool, or press its shortcut (Alt, ⌥ on macOS, plus a letter), then click on the chart. A tool is put down after one drawing, except the brush.
+The tools rail is on the left of the chart, in groups: lines, Fibonacci, zones, positions and annotations. Each group shows the tool you used last in it; click it to pick that tool, or hold it (or right-click it, or click the small corner triangle) to open the list of the group's tools with their shortcuts. The group keeps your last pick between sessions. Or press a tool's shortcut (Alt, ⌥ on macOS, plus a letter), then click on the chart. A tool is put down after one drawing, except the brush.
 
 | Tool | Shortcut | How to place it |
 | --- | --- | --- |
 | Trend line | Alt+T | Click the two ends, or press on the first end, drag and release on the second. In the style popover it can extend to the left, to the right, or both. |
+| Ray | Alt+Y | A trend line that runs on past its second point to the edge of the chart (to the left when you draw it leftwards). It is a trend line with one extend flag: the style popover can change it. |
+| Extended line | Alt+E | A trend line that runs to both edges. |
 | Horizontal line | Alt+H | One click. It runs across the whole chart and its price is tagged on the price axis. Or click the round + at the crosshair's price label and pick **Draw horizontal line at <price>**: the line lands at exactly that price. |
+| Horizontal ray | Alt+J | One click. A level from that point on to the right edge, its price tagged on the axis. |
+| Vertical line | Alt+I | One click. It snaps to the open of the bar under the click and its time is tagged on the time axis. |
+| Parallel channel | Alt+K | Click the two ends of the base line, then a point of the parallel line (it follows the pointer until the third click). The band between them is tinted, with a dashed middle line. The style popover extends it left or right and turns the middle line off. |
 | Rectangle | Alt+B | Click two opposite corners, or drag from one to the other. It can extend to the right edge. |
 | Fibonacci retracement | Alt+F | Click where the move starts, then where it ends. Level 0 is at the end of the move, level 1 at its start. The levels are 0, 0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.272 and 1.618, each labelled with its price; turn any of them off in the style popover. |
 | Long position | Alt+L | One click at the entry. The stop starts 1.5 % below the entry, the take at 3 R above it, and the position runs for 20 bars. Drag the stop, take and end handles to change them. |
 | Short position | Alt+S | The same, mirrored: the stop above the entry, the take below. |
 | Brush | Alt+P | Press and draw. The stroke is simplified to at most 500 points when you release. The brush stays picked for the next stroke until Esc or another tool. |
+| Text | Alt+X | Click where the label goes and type it (up to 8 lines and 500 bytes); save with ⌘Enter (Ctrl+Enter). It sits on a small pill in its color, its top left corner at the click. Double-click it to change the text; the style popover sets the size (S, M, L) and has **Edit…** too. An empty text is no label. |
 | Note | Alt+N | Click a bar. A marker appears above the bar's high and an editor opens; write the text (up to 2000 bytes) and save with ⌘Enter (Ctrl+Enter). Hover the marker to read the first line. An empty text deletes the note. |
 | Ruler | Alt+R | Not stored. See [Shift, magnet and ruler](#shift-magnet-and-ruler). |
 
@@ -35,7 +41,7 @@ A position's zones are gray; only its numbers are colored: the take and stop dis
 
 - **Select** a drawing by clicking it. Its handles show. A click on empty space deselects it.
 - **Move** it by dragging its body. **Reshape** it by dragging a handle.
-- **Handles**: a trend line has one on each end and one in the middle, which moves the whole line. A rectangle has one on each corner and one in the middle of each edge; an edge handle moves only that side. A Fibonacci retracement has its two ends, a position its stop, take, entry and end. A brush stroke shows a marker on each end while it is selected, but has no handles: it only moves. A horizontal line has one in the middle.
+- **Handles**: a trend line has one on each end and one in the middle, which moves the whole line. A rectangle has one on each corner and one in the middle of each edge; an edge handle moves only that side. A Fibonacci retracement has its two ends, a position its stop, take, entry and end. A brush stroke shows a marker on each end while it is selected, but has no handles: it only moves. A horizontal line has one in the middle, a horizontal ray and a text label one at their point, a vertical line one halfway up. A channel has its two base ends, one on the parallel above each of them (they move only the parallel, keeping its slope) and one in the middle of the base, which moves the whole channel.
 - **Delete** the selection with Delete or Backspace. When a line among it has an [alert](alerts.md), a question asks first, since the alert is deleted with the line and undo brings back only the line: **Delete** goes on, **Cancel** or Esc keeps them.
 - **Esc** drops a half-placed drawing and the tool, closes a popover, and deselects.
 - **Undo** with ⌘Z (Ctrl+Z), **redo** with ⇧⌘Z (Ctrl+Shift+Z). Every change counts: placing, moving, reshaping, deleting, and each change in the style popover. The history lasts for the session, up to 200 steps, and starts over when you open another pair.
@@ -60,21 +66,21 @@ Right-click a drawing (or Ctrl-click it on macOS) to open its menu. When it is p
 | --- | --- |
 | Lock / Unlock | Lock them, or unlock them when all are locked. |
 | Hide | Hide them until you show them again (see [Hide and show](#hide-and-show)). |
-| Add alert / Remove alert | Only for one horizontal or trend line. **Add alert** sets an [alert](alerts.md) on the line at once, on a cross either way; change its direction in Settings. **Remove alert** deletes the line's alert and keeps the line. |
+| Add alert / Remove alert | Only for one horizontal line or ray, trend line or channel. **Add alert** sets an [alert](alerts.md) on the line at once, on a cross either way; change its direction in Settings. **Remove alert** deletes the line's alert and keeps the line. |
 | Remove (Delete) | Delete them (asking first when one has an alert). |
-| Settings… (Enter) | The style popover, or the text editor of a note. Only for one drawing. |
+| Settings… (Enter) | The style popover (a text label's too), or the text editor of a note. Only for one drawing. |
 
 Arrow keys move between the items, Enter picks one, Esc or a click outside closes the menu. Each item is one undo step. The web view's own menu never opens over the app; in a text field you still get the usual edit menu.
 
 ## Style, lock and delete
 
-Double-click a drawing, or select it and press Enter, to open its style popover. (On a note this opens the text editor instead.) Every change applies at once and is one undo step.
+Double-click a drawing, or select it and press Enter, to open its style popover. (On a note or a text label this opens the text editor instead; a label's style is in its context menu, **Settings…**.) Every change applies at once and is one undo step.
 
 - **Color**: one of eight colors, the same palette the indicators use.
-- **Width**: 1 to 4 px.
-- **Dashed**: a dashed line instead of a solid one.
-- **Options of the tool**: extend left and right on a trend line, extend right on a rectangle, the levels of a Fibonacci retracement (at least one stays on).
-- **Alert** (horizontal and trend lines): set an alert on the line, crossing it either way, above or below; see [Alerts](alerts.md). The alert is not part of the undo history.
+- **Width**: 1 to 4 px (not on a text label).
+- **Dashed**: a dashed line instead of a solid one (not on a text label).
+- **Options of the tool**: extend left and right on a trend line, ray or extended line, extend right on a rectangle, extend left, right and the middle line on a channel, the levels of a Fibonacci retracement (at least one stays on), the size of a text label and **Edit…** for its text.
+- **Alert** (horizontal lines and rays, trend lines, channels): set an alert on the line, crossing it either way, above or below; on a channel either edge, the upper edge or the lower edge. See [Alerts](alerts.md). The alert is not part of the undo history.
 - **Locked**: a locked drawing can still be selected, styled and deleted, but not moved or reshaped. Use it for levels you do not want to nudge by accident. Selected or hovered, it shows a small lock by its handle, and a drag on it says **Locked** for a moment instead of moving it.
 - **Delete** removes the drawing, and its alert with it (a line with an alert asks first).
 
@@ -104,7 +110,8 @@ The eye button at the bottom of the tools rail opens a menu. While drawings are 
 
 | Keys | What |
 | --- | --- |
-| Alt+T, H, B, F, L, S, P, N | Pick the trend line, horizontal line, rectangle, Fibonacci, long, short, brush or note tool (press again to put it down) |
+| Alt+T, Y, E, H, J, I, K | Pick the trend line, ray, extended line, horizontal line, horizontal ray, vertical line or parallel channel (press again to put it down) |
+| Alt+F, B, L, S, X, N, P | Pick the Fibonacci retracement, rectangle, long, short, text, note or brush tool |
 | Alt+R | Arm the ruler for the next drag |
 | Alt+M | Magnet on or off |
 | ⌘ / Ctrl held | Snap the point to the bar under the pointer while placing or dragging a handle; with a tool picked, a ring shows where |
@@ -112,11 +119,11 @@ The eye button at the bottom of the tools rail opens a menu. While drawings are 
 | ⌘-click / Ctrl-click | Add a drawing to the selection or take it out |
 | Right click | Context menu of the drawing or the selection; on a price alert's level, its menu (see [Alerts](alerts.md#on-the-chart)) |
 | Shift held | Horizontal point with a tool or a handle; ruler with no tool |
-| Enter, double-click | Style popover, or the text editor of a note |
+| Enter, double-click | Style popover, or the text editor of a note or a text label |
 | Delete, Backspace | Delete the selection (every selected drawing) |
 | ⌘Z / Ctrl+Z | Undo |
 | ⇧⌘Z / Ctrl+Shift+Z | Redo |
-| ⌘Enter / Ctrl+Enter | Save a note |
+| ⌘Enter / Ctrl+Enter | Save a note or a text label |
 | Esc | Cancel, close, deselect |
 | ? | The list of every keyboard shortcut of the app |
 
@@ -129,7 +136,7 @@ Drawings are saved in the same local SQLite file as the candle cache, in your us
 - A drawing belongs to a pair (for example BTCUSDT on Binance) and shows on **every timeframe** of that pair: a level drawn on 1h is on 15m and 1d too.
 - Points are kept as a time and a price, never as a bar number, so drawings stay where they are when older history loads.
 - A pair holds at most 2000 drawings.
-- A drawing that cannot be shown is left out but stays saved and still counts toward the 2000: one written by a newer Sandchart version with a kind this one does not know, or one whose prices no longer fit after the exchange changed the pair's tick size. A newer version (or the old tick size) shows it again.
+- A drawing that cannot be shown is left out but stays saved and still counts toward the 2000: one written by a newer Sandchart version with a kind this one does not know (a channel or a text label in 0.7, for example), or one whose prices no longer fit after the exchange changed the pair's tick size. A newer version (or the old tick size) shows it again.
 - If a drawing cannot be saved, a warning strip appears above the chart and the chart reloads what is stored, so it never shows a drawing that is not saved. If the drawings cannot be loaded either, the strip says so and the chart shows none until a later change is stored or the pair is opened again.
 
 ## Position outcomes
