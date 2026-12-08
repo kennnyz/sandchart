@@ -81,6 +81,7 @@ Double-click a drawing, or select it and press Enter, to open its style popover.
 - **Width**: 1 to 4 px (not on a text label).
 - **Dashed**: a dashed line instead of a solid one (not on a text label).
 - **Options of the tool**: extend left and right on a trend line, ray or extended line, extend right on a rectangle, extend left, right and the middle line on a channel, the levels of a Fibonacci retracement (at least one stays on), the size of a text label and **Edit…** for its text.
+- **Straight on** (trend lines, rays, extended lines, channels): **Linear** or **Log**, the price scale the line is straight on. A new line takes the chart's scale at the time you draw it. On the other scale it curves, and its alert follows the curve; see [Lines on the log scale](alerts.md#lines-on-the-log-scale).
 - **Alert** (horizontal lines and rays, trend lines, channels): set an alert on the line, crossing it either way, above or below; on a channel either edge, the upper edge or the lower edge. See [Alerts](alerts.md). The alert is not part of the undo history.
 - **Locked**: a locked drawing can still be selected, styled and deleted, but not moved or reshaped. Use it for levels you do not want to nudge by accident. Selected or hovered, it shows a small lock by its handle, and a drag on it says **Locked** for a moment instead of moving it.
 - **Delete** removes the drawing, and its alert with it (a line with an alert asks first).

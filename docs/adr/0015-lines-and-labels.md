@@ -13,11 +13,14 @@ Release 0.8 adds a ray, an extended line, a horizontal ray, a vertical line, a p
 3. **The toolbar has groups.** A tool names its group in the registry. A group shows its last-used tool and opens a list; the last-used tool of a group with more than one tool is a setting `toolbar.<group>Tool`, not shown in the settings window.
 4. **One function decides what an alert can follow.** `Watch::of_drawing` returns one level or the two edges of a channel; the store and the engine ask it, the UI asks its TypeScript copy `watchOf`, checked on the same fixture. On a channel, `above` watches the upper edge, `below` the lower edge, `cross` both (the upper first). A horizontal ray is a line that starts at its anchor. A replay step's touch takes the same watch. An agent sees a horizontal ray or a channel only when every anchor, `c` included, is before the cut.
 5. **The alert sound is ours.** A short WAV made by `scripts/make_alert_sound.py` plays in the webview, at most once in two seconds, under the settings `alerts.sound` and `alerts.volume`. The OS notification stays silent as before.
+6. **A sloped line remembers its scale, and its alert follows the line as drawn.** `trend` and `channel` carry `log` (written only when true); a new line takes it from the chart's price scale. The level of a log line is the power of its anchors' ratio (ADR 0007, amendment), computed in Rust with `libm`; the UI's copy uses `Math.log` and `Math.exp` and may be a tick off. The chart draws every sloped line along its level (`tickLine`): a straight segment when the line's mode matches the scale, the timeframe is not 1M and the visible bars have no gap, else a polyline of at most one point per 2 px. A linear line on the log scale bends and a log line on the linear scale curves, and in all four cases the alert watches what is drawn. The style popover switches a line between **Linear** and **Log**; on the log scale a linear sloped line gets a one-time hint (`hints.logLine`) with that switch. An agent's lines stay linear: its marks have no such field, and old `.replay` files and their hash do not change.
 
 ## Alternatives considered
 
 - **Ray and extended line as their own kinds.** More bodies and alert cases for no new behaviour.
 - **A flat toolbar.** Fifteen tools do not fit a 640 px tall window.
+- **Draw a straight line and warn that the alert follows the price.** The picture would keep lying on the log scale; the owner draws sloped lines there and sets alerts on them.
+- **The same bits in Rust and in TypeScript** (a power from + - * / only, ported line for line, checked on a generated reference file). Only the engine decides when an alert fires, so a one-tick difference in the UI's label is not worth two hand-written series and their porting rules.
 - **A channel width as a stored number.** The third point is what the user placed and moves; the offset is derived from it in one place.
 - **The OS notification sound or a native audio crate.** Silent under Do Not Disturb, or new native dependencies.
 
@@ -26,3 +29,7 @@ Release 0.8 adds a ray, an extended line, a horizontal ray, a vertical line, a p
 - No migration. 0.8 still cannot be downgraded to 0.7 because of migration 0008 (ADR 0012).
 - A new line kind that can carry an alert is one branch in `Watch::of_drawing` and its TypeScript copy, with cases in `alerts.json`.
 - The sound depends on the webview's audio: on Linux GStreamer's `wavparse`.
+- Lines drawn before 0.8 stay linear, so on the log scale they now bend where the alert always was. Nothing converts them silently; the hint offers it.
+- Across a gap in the data and on 1M bars a sloped line has a kink: its level counts time, the screen counts bars.
+- Dragging a line moves its anchors by the same pixels; a line whose mode differs from the scale changes its shape while it moves.
+- A downgrade to an earlier 0.8 build drops `log` on the next save, and a log line's alert becomes linear.

@@ -200,8 +200,8 @@ Saves a drawing with the same rules as the app ([Drawing tools](drawings.md)): a
 | `hline` | `p` |
 | `hray` | `a` (a point `{ "t": ms, "p": ticks }`): a level from `a` on to the right |
 | `vline` | `t` |
-| `trend` | `a`, `b` (points), `extendLeft`, `extendRight`. A ray is a trend with one extend flag, an extended line one with both. |
-| `channel` | `a`, `b` (the base line, two different times), `c` (a point of the parallel, off the base line), `extendLeft`, `extendRight`, `mid` (the dashed middle line) |
+| `trend` | `a`, `b` (points), `extendLeft`, `extendRight`, and `log: true` for a line straight on the log scale (its level goes by proportions; every price above zero). A ray is a trend with one extend flag, an extended line one with both. |
+| `channel` | `a`, `b` (the base line, two different times), `c` (a point of the parallel, off the base line), `extendLeft`, `extendRight`, `mid` (the dashed middle line), and `log: true` as on a trend (its width is then a ratio) |
 | `rect` | `a`, `b`, `extendRight` |
 | `fib` | `a`, `b`, `levels` (1 to 16 numbers in −5..5, e.g. `[0, 0.382, 0.5, 0.618, 1]`) |
 | `position` | `side` (`long` or `short`), `entry` (a point), `stop`, `take`, `endT` |

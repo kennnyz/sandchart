@@ -9,6 +9,7 @@ An alert tells you when the price reaches a level: a price you pick, or a line y
 - [When an alert fires](#when-an-alert-fires)
 - [Trend lines](#trend-lines)
 - [Channels and horizontal rays](#channels-and-horizontal-rays)
+- [Lines on the log scale](#lines-on-the-log-scale)
 - [Sound](#sound)
 - [Only while the app runs](#only-while-the-app-runs)
 - [Limits](#limits)
@@ -74,6 +75,14 @@ A trend line's level at a moment is read off the line between its two points, in
 ## Channels and horizontal rays
 
 A channel's two edges are the base line and the parallel through its third point, both with the channel's extend flags; the parallel lies a fixed number of price steps from the base. Which one is the upper edge follows from where the third point is. The middle line has no alert. A horizontal ray has a level only from its point on: before that moment its alert cannot fire, as a trend line that is not extended to the left.
+
+## Lines on the log scale
+
+A sloped line (trend line, ray, extended line, channel) is straight on one price scale: the one it was drawn on. A line drawn with **Log** on keeps its level in proportions: halfway between 20 000 and 100 000 it is at 44 721, not 60 000, and one more such stretch to the right it reaches 500 000. Its alert fires where the line is drawn on the log scale. On the linear scale the same line curves, and the alert follows the curve. A log channel keeps its width as a ratio: its edges are the same distance apart on the log scale.
+
+A line drawn on the linear scale (and every line from before 0.8) is linear: on the log scale it bends, and its alert follows the bend. Its style popover has **Straight on: Linear / Log** to change that; the line keeps its points and only the path between them changes. With an active alert the popover shows the level the alert watches now. The first time you open a linear sloped line on the log scale, the popover offers to make it straight there.
+
+Across a gap in the data (an exchange's maintenance) and on monthly bars a sloped line shows a kink: its level counts time, while the chart counts bars. The alert follows the kink as drawn. The level of a log line is computed by the app's engine; the price shown in the popover and the panel may be one price step off it.
 
 ## Sound
 

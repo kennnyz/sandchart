@@ -30,3 +30,10 @@ Release 0.5 lets a trader be told when the price reaches a level: a price, a hor
 - A spike that starts and ends between two updates of a longer bar is still missed; the next update shows only its high or low if that bar's extreme changed.
 - A trend line's level is evaluated at the time an update arrives; a wick earlier in the same interval is compared with the level at that later time, which differs only by the line's slope over a second or two.
 - The schema goes to version 4. 0.4 refuses the newer file, as with every migration.
+
+## Amendment (2026-12-08, ADR 0015): log lines
+
+Decision 1 now reads: A trend line (and a channel) is either linear or log. A linear line's level at time t is linear interpolation in price ticks between its anchors, as before. A log line's level is `p0 * (p1 / p0)^((t - t0) / (t1 - t0))`, rounded half away from zero to a tick; at an anchor it is the anchor's price exactly. The engine computes it with `libm`, a pure software library, so an alert and a replay step give the same tick on every platform. The UI computes it with `Math.log` and `Math.exp` only to draw the line and label its level, and may be one tick off the engine. A line drawn on the log scale is a log line; lines saved before 0.8 and lines drawn by an agent are linear. A log line has no level (the time is off the line) when an anchor price is zero or less, when the exponent is past ln(2^53), and when the result is below one tick or above the safe integer limit. A log channel keeps its width as a price ratio, not as a tick offset.
+
+Decision 2 keeps hand-written cases. The log cases of `alerts.json` are computed with a high-precision tool (Python's `decimal`), none near a half tick; the Rust test matches them exactly, the browser mock's test within one tick.
+
