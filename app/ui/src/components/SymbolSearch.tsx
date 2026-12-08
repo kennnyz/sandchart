@@ -2,7 +2,7 @@ import { Search } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { Backend, Instrument } from "../backend/types";
 import { t } from "../i18n";
-import { sourceName } from "../labels";
+import { moduleTitle, sourceName } from "../labels";
 
 export type SearchMode = "open" | "add";
 
@@ -10,6 +10,9 @@ export interface SymbolSearchProps {
   backend: Backend;
   /** What ↵ and a click do; ⇧ does the other one. "add" when opened from the watchlist. */
   mode: SearchMode;
+  /** The module to turn on when no module with pairs is on: there is nothing to find. */
+  offModule: string | null;
+  onModuleSettings: () => void;
   onOpen: (i: Instrument) => void;
   onAdd: (i: Instrument) => void;
   onClose: () => void;
@@ -33,7 +36,7 @@ function Highlight({ text, query }: { text: string; query: string }) {
  * Search dialog. From ⌘K or the symbol button ↵ opens the pair and ⇧↵ adds it to the
  * watchlist; from the watchlist's add button the two are swapped.
  */
-export function SymbolSearch({ backend, mode, onOpen, onAdd, onClose }: SymbolSearchProps) {
+export function SymbolSearch({ backend, mode, offModule, onModuleSettings, onOpen, onAdd, onClose }: SymbolSearchProps) {
   const kindFor = (shift: boolean): SearchMode => (shift ? (mode === "add" ? "open" : "add") : mode);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<{ query: string; items: Instrument[] } | null>(null);
@@ -140,11 +143,28 @@ export function SymbolSearch({ backend, mode, onOpen, onAdd, onClose }: SymbolSe
               <span className="enter mono">{i === selected ? "↵" : ""}</span>
             </div>
           ))}
-          {current && current.length === 0 && <div className="search-none">{t("search.none", { q: query })}</div>}
+          {offModule ? (
+            <div className="search-none search-off" data-testid="search-off">
+              <span>{t("search.moduleOff", { name: moduleTitle(offModule) })}</span>
+              <button
+                type="button"
+                className="text-button bordered"
+                data-testid="search-off-settings"
+                onClick={() => {
+                  onClose();
+                  onModuleSettings();
+                }}
+              >
+                {t("banner.openSettings")}
+              </button>
+            </div>
+          ) : (
+            current && current.length === 0 && <div className="search-none">{t("search.none", { q: query })}</div>
+          )}
         </div>
         <div className="search-footer mono">
           <span>{t(mode === "add" ? "search.footerAdd" : "search.footer")}</span>
-          <span>{t("search.count", { n: items.length })}</span>
+          {!offModule && <span>{t("search.count", { n: items.length })}</span>}
         </div>
       </div>
     </div>

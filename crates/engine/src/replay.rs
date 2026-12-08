@@ -1201,7 +1201,7 @@ impl Engine {
         candles.extend(rest);
         let session = Session {
             id: next_session_id(),
-            live: self.provider(&id.source).is_some(),
+            live: self.provider(&id.source).provider().is_some(),
             account: default_account(instrument.price_scale),
             instrument,
             base,
@@ -1526,7 +1526,7 @@ impl Engine {
         })
         .await?;
         closed_by(&mut cached, base, now);
-        let Some(provider) = self.provider(&inst.id.source) else {
+        let Some(provider) = self.provider(&inst.id.source).provider() else {
             return Ok(cached);
         };
         if cached.first().is_some_and(|c| c.open_time == from) {
@@ -1733,7 +1733,7 @@ impl Engine {
         })
         .await?;
         cached.retain(|c| base.close_time(c.open_time) <= end);
-        let Some(provider) = self.provider(&snap.instrument.id.source) else {
+        let Some(provider) = self.provider(&snap.instrument.id.source).provider() else {
             return Ok(cached);
         };
         // The stored series is contiguous, so only the window's ends can be missing.

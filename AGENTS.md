@@ -32,6 +32,8 @@ Sandchart is a desktop chart app: a Rust core (candles, providers, SQLite cache)
 | `app/ui/src/state/replay.ts`, `app/ui/src/components/ReplayBar.tsx`, `app/ui/src/components/ChartView.tsx` (follow mode) | Watching an agent in the replay UI: `follow`, `disconnect`, `setFollowSpeed`, `agentEvent` and `agentStatus` in the controller, the **Watch agent** button on the picking bar, the read-only bar and the status banner. `backend/mock.ts` has a TEST-ONLY copy for the browser mock. User guide: `docs/replay.md#watching-an-agent`. |
 | `crates/core/src/marks.rs`, `crates/store/migrations/0007_agent_session_marks.*.sql` | Session marks (ADR 0010): `Mark` events made at a cut (draw a level, trend or zone, erase, note, indicator on and off), their limits and messages (`check`, `check_all`), `view` (what is on the chart at a cut) and the JSON of a mark, carried in the `.replay` file as version 3 and in the row's `marks` column. In the engine `replay_mark` takes a mark at the cut (async, it assigns the ids), `ReplayState.marks` and `marks_version` carry the view, a follower shows the marks up to its shown cut, and a paced follow holds on a note for `FOLLOW_NOTE_DWELL`; `alert::zone_touch` is the rule of `until.touch` on a zone. In the MCP server the six tools are `replay_indicators`, `replay_indicator_on`, `replay_indicator_off`, `replay_draw`, `replay_erase` and `replay_note` (`crates/mcp/src/agent.rs`, `agent_wire.rs`); `docs/mcp.md` has two ready prompts. |
 | `crates/mcp` | The `sandchart-mcp` MCP server (ADR 0006): stdio only, on `rmcp`. `lib.rs` holds the tools (`#[tool_router]` on `Sandchart`), `wire.rs` their inputs (serde + `schemars`, camelCase, `deny_unknown_fields`) and the JSON they return. It opens the app's data folder with `Engine::open_secondary`. Tests in `tests/tools.rs` drive it through an rmcp client over an in-memory pipe against a wiremock Binance. User guide: `docs/mcp.md`. |
+| `crates/core/src/settings.rs`, `crates/core/tests/fixtures/settings.json`, `crates/store/migrations/0008_settings.*.sql` | Settings (ADR 0012): the table `SETTINGS` of typed keys with their kinds and defaults, `check`, the reserved prefixes `module.` and `meta.` (`is_reserved`, `module_enabled_key`). Stored as JSON in the table `settings`; only values the user chose are stored. In the engine `settings`, `set_setting` and `import_legacy_settings`; in the UI `src/state/settings.ts` (the one store) and `components/Settings.tsx` (the dialog); `backend/mockSettings.ts` is the TEST-ONLY copy of the table, checked against the fixture. Add a case to the fixture for every key and rule. |
+| `crates/core/src/module.rs`, `crates/data/src/modules.rs`, `crates/data/src/net.rs`, `crates/engine/src/modules.rs` | Modules (ADR 0012): `ModuleDef` (id, revision, switch, hosts, sources) in core; the registry `REGISTRY` and `providers` (what a module builds) in data; `Net` and `HostGate`, the only way out to the network; in the engine `Modules` (which are on, their providers, the gate), `Engine::provider` answering `Access::{Provider, CacheOnly, Off}`, `set_module_enabled`, `clear_module_data` and `run_modules` (follows a switch made by another process). The snapshot `crates/data/tests/fixtures/modules.json` is read by `crates/data/tests/modules.rs` and by `app/ui/src/backend/mockModules.test.ts`. In the UI `src/state/modules.ts`, `components/ModuleRow.tsx`; `backend/mockModules.ts` is the TEST-ONLY copy of the registry. |
 | `deny.toml` | cargo-deny licence and ban policy. |
 | `docs/adr` | Architecture decision records. |
 
@@ -94,10 +96,23 @@ If the workflow fails, delete the tag and any draft release, fix the problem, an
 
 1. Create `crates/data/src/<name>/mod.rs` and implement `Provider` (see `crates/data/src/lib.rs`): `source()` returns the id used in `InstrumentId::source`; implement `instruments`, `history` and `live`; implement `day_changes` if the source has quotes. Re-export the type from `crates/data/src/lib.rs`.
 2. Convert prices and volumes to integer ticks with `parse_scaled` and the instrument's `price_scale` / `qty_scale`. Never go through `f64`. Reject values outside `±(2^53 - 1)` with an error.
-3. Register it: add the provider to the `Vec<Arc<dyn Provider>>` passed to `Engine::open` in `app/src-tauri/src/main.rs`.
+3. Take a `Net` (`crates/data/src/net.rs`) in the constructor and make every request and WebSocket connect through it. A provider belongs to a module: follow "Add a module" below to declare its hosts and register it. Nothing changes in the engine, the Tauri shell or the MCP server.
 4. Add the display name as `source.<id>` to `app/ui/src/i18n/en.json` and `ru.json`.
 5. Tests, the same way as `crates/data/tests/binance_rest.rs` and `binance_ws.rs`: recorded fixtures in `crates/data/tests/fixtures/`, a wiremock server for REST, a local WebSocket server for live data. No test may touch the real network.
-6. List every new outgoing host in the "Privacy and network" section of `README.md`.
+6. List every new outgoing host in the "Privacy and network" section of `README.md`, under the module's name; `crates/data/tests/modules.rs` fails until the section equals the registry.
+
+## Add a module
+
+Read ADR 0012 first. A module is a static description plus the code it switches; its code is always compiled in.
+
+1. Declare `pub const MODULE: ModuleDef` next to the code (see `crates/data/src/binance/mod.rs`): an `id` that is never reused, `rev: 1`, `switch: Switch::OptIn` (a test pins the modules that are not opt-in to `binance` and `updates`), every host with its scheme, port, role and purpose, and the `sources` its providers answer for.
+2. Add it to `REGISTRY` in `crates/data/src/modules.rs` and build its providers in `providers`, each over `Net::new(gate.clone(), …)`.
+3. Update the snapshot `crates/data/tests/fixtures/modules.json` by hand: the module and the hosts of its revision. Adding a host later raises `rev` and adds the new revision's hosts to the snapshot; never edit the hosts of an old revision.
+4. Mirror it in `MOCK_REGISTRY` in `app/ui/src/backend/mockModules.ts`; its test compares the copy with the snapshot.
+5. Add `module.<id>.title`, `module.<id>.desc`, `module.<id>.off` (what the user is without while it is off) and any new `host.purpose.<purpose>` to `en.json` and `ru.json`; the same test checks both languages.
+6. Add the module and its hosts to "Privacy and network" in `README.md`.
+7. The first opt-in module also brings what ADR 0012 left for it (decision 12): the consent dialog and `module.<id>.consentRev`.
+8. Tests: a request of the module while it is off must not happen (see `crates/engine/tests/modules.rs` and `crates/mcp/tests/tools.rs`).
 
 ## Add a built-in indicator
 
@@ -141,6 +156,8 @@ Read ADR 0006 and `docs/mcp.md` first. A tool is a thin wrapper: the work is in 
 - UI strings go through `t(key)`. Add every key to both `en.json` and `ru.json`; the i18n test checks parity.
 - Allowed dependency licences: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0. A new exception in `deny.toml` needs a reason in a comment.
 - Candles stay monochrome; colour only in numbers and in indicator series (8-slot palette). Interface icons come from Lucide. Chart-tool icons that Lucide lacks are drawn in `app/ui/src/icons.tsx` on Lucide's 24 px grid with the same stroke, never copied from other products.
+- Every outgoing connection goes through `sandchart_data::net::Net`, which asks the `HostGate` before a request, a redirect and a WebSocket connect. `clippy.toml` disallows HTTP clients and sockets elsewhere; an `#[allow]` needs a reason in a comment. A caller of `Engine::provider` handles `Access::Off` and `CacheOnly`: a module that is off answers from the cache or with `EngineError::ModuleOff`, never with a request.
+- A preference is a key in `SETTINGS` (`crates/core/src/settings.rs`), read through the settings store. Do not add `localStorage` keys; `sandchart.boot` (theme and language for the first frame) is the only one.
 - No exchange API keys, no accounts, no telemetry. The only outgoing hosts are the ones in `README.md`. The update check is the only non-market request; its hosts are in the same list.
 - GitHub Actions are pinned to a full commit SHA with the version in a comment.
 - Do not copy code, icons or texts from other chart products.

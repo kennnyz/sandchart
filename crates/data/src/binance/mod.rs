@@ -15,36 +15,76 @@ use std::{
 
 use async_trait::async_trait;
 use futures::stream::BoxStream;
+use sandchart_core::module::{Host, ModuleDef, Role, Scheme, Switch};
 use sandchart_core::{Candle, Instrument, Timeframe};
 use tokio::time::{self, Instant};
 use url::Url;
 
+use crate::net::{Endpoint, HostGate, Net};
 use crate::{DayChange, LiveCandle, Provider, ProviderError};
 
 const SOURCE: &str = "binance";
 /// Binance serves the same public market data from several hosts (Spot API docs:
-/// "General API Information" and "Market Data Only"). The first is the market-data-only
-/// host Binance recommends for public data; the others are the main API's base
-/// endpoints, `api1`-`api4` last as the docs call them less stable. They are tried in
-/// turn when a network cuts or freezes the first (Russian ISPs freeze `binance.vision`
-/// after ~16 KB of a response while the main API works).
-const REST_HOSTS: [&str; 7] = [
-    "https://data-api.binance.vision",
-    "https://api.binance.com",
-    "https://api-gcp.binance.com",
-    "https://api1.binance.com",
-    "https://api2.binance.com",
-    "https://api3.binance.com",
-    "https://api4.binance.com",
+/// "General API Information" and "Market Data Only"). REST: the first is the
+/// market-data-only host Binance recommends for public data; the others are the main
+/// API's base endpoints, `api1`-`api4` last as the docs call them less stable. They are
+/// tried in turn when a network cuts or freezes the first (Russian ISPs freeze
+/// `binance.vision` after ~16 KB of a response while the main API works). Market streams:
+/// the market-data-only host, then the main stream host on both ports the docs list (some
+/// networks only let 443 through). The order within a scheme is the order they are tried.
+const HOSTS: [Host; 10] = [
+    host(Scheme::Https, "data-api.binance.vision", 443, Role::Primary),
+    host(Scheme::Https, "api.binance.com", 443, Role::Fallback),
+    host(Scheme::Https, "api-gcp.binance.com", 443, Role::Fallback),
+    host(Scheme::Https, "api1.binance.com", 443, Role::Fallback),
+    host(Scheme::Https, "api2.binance.com", 443, Role::Fallback),
+    host(Scheme::Https, "api3.binance.com", 443, Role::Fallback),
+    host(Scheme::Https, "api4.binance.com", 443, Role::Fallback),
+    host(
+        Scheme::Wss,
+        "data-stream.binance.vision",
+        443,
+        Role::Primary,
+    ),
+    host(Scheme::Wss, "stream.binance.com", 9443, Role::Fallback),
+    host(Scheme::Wss, "stream.binance.com", 443, Role::Fallback),
 ];
-/// Market streams: the market-data-only host, then the main stream host on both ports
-/// the docs list (some networks only let 443 through).
-const WS_HOSTS: [&str; 3] = [
-    "wss://data-stream.binance.vision",
-    "wss://stream.binance.com:9443",
-    "wss://stream.binance.com:443",
-];
-const TIMEOUT: Duration = Duration::from_secs(10);
+
+const fn host(scheme: Scheme, name: &'static str, port: u16, role: Role) -> Host {
+    let purpose = match scheme {
+        Scheme::Wss | Scheme::Ws => "live_candles",
+        Scheme::Https | Scheme::Http => "market_data",
+    };
+    Host {
+        scheme,
+        name,
+        port,
+        role,
+        purpose,
+    }
+}
+
+/// Binance spot as a module (ADR 0012): on until the user turns it off.
+pub const MODULE: ModuleDef = ModuleDef {
+    id: "binance",
+    rev: 1,
+    switch: Switch::DefaultOn,
+    hosts: &HOSTS,
+    sources: &[SOURCE],
+};
+
+/// The base URLs of the module's hosts of one kind, in the order they are tried.
+fn base_urls(websocket: bool) -> Vec<Url> {
+    HOSTS
+        .iter()
+        .filter(|h| matches!(h.scheme, Scheme::Wss | Scheme::Ws) == websocket)
+        .map(|h| {
+            Url::parse(&format!("{}://{}:{}", h.scheme.as_str(), h.name, h.port))
+                .expect("static URL")
+        })
+        .collect()
+}
+
 /// No byte for this long means a frozen connection: give up on it and try the next host.
 const STALL_TIMEOUT: Duration = Duration::from_secs(10);
 const RECONNECT_INITIAL: Duration = Duration::from_secs(1);
@@ -61,7 +101,7 @@ const CONNECT_RESERVE: usize = 20;
 pub struct Binance {
     rest: Hosts,
     ws: Hosts,
-    http: reqwest::Client,
+    net: Net,
     backoff: ws::Backoff,
     idle: Duration,
 }
@@ -72,14 +112,25 @@ impl Binance {
     }
 
     /// Several equivalent hosts, tried in order; the one that last worked is tried first.
+    /// The provider may contact exactly these hosts.
     ///
     /// # Panics
     /// If either list is empty.
     pub fn with_hosts(rest: Vec<Url>, ws: Vec<Url>) -> Binance {
+        let gate = HostGate::new(rest.iter().chain(&ws).filter_map(Endpoint::of));
+        Binance::with_gate(rest, ws, Arc::new(gate))
+    }
+
+    /// Like [`Binance::with_hosts`] behind a gate that is shared with others, so the
+    /// hosts are contacted only while that gate allows them.
+    ///
+    /// # Panics
+    /// If either list is empty.
+    pub fn with_gate(rest: Vec<Url>, ws: Vec<Url>, gate: Arc<HostGate>) -> Binance {
         Binance {
             rest: Hosts::new(rest),
             ws: Hosts::new(ws),
-            http: http_client(STALL_TIMEOUT),
+            net: Net::new(gate, STALL_TIMEOUT),
             backoff: ws::Backoff::new(RECONNECT_INITIAL, RECONNECT_MAX),
             idle: ws::IDLE_TIMEOUT,
         }
@@ -94,7 +145,7 @@ impl Binance {
     /// Override how long a REST response may send nothing before the host counts as
     /// frozen (default 10 s).
     pub fn with_stall_timeout(mut self, stall: Duration) -> Binance {
-        self.http = http_client(stall);
+        self.net = Net::new(Arc::clone(self.net.gate()), stall);
         self
     }
 
@@ -105,28 +156,16 @@ impl Binance {
         self
     }
 
+    /// Binance's own hosts, behind a gate that holds exactly them.
     pub fn default_hosts() -> Binance {
-        let parse = |hosts: &[&str]| {
-            hosts
-                .iter()
-                .map(|h| Url::parse(h).expect("static URL"))
-                .collect()
-        };
-        Binance::with_hosts(parse(&REST_HOSTS), parse(&WS_HOSTS))
+        Binance::with_hosts(base_urls(false), base_urls(true))
     }
-}
 
-/// A kept connection that sat unused for half the stall timeout is not used again: its
-/// link may have died meanwhile (a VPN that went away), and a request on it would wait out
-/// the whole stall timeout. Requests in a row, as when paging, still share one connection.
-fn http_client(stall: Duration) -> reqwest::Client {
-    reqwest::Client::builder()
-        .timeout(TIMEOUT)
-        .read_timeout(stall)
-        .pool_idle_timeout(stall / 2)
-        .user_agent(concat!("sandchart/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .expect("HTTP client with static configuration must build")
+    /// Binance's own hosts behind a shared gate: they are contacted only while the gate
+    /// allows them, which is while the module is on.
+    pub fn behind(gate: Arc<HostGate>) -> Binance {
+        Binance::with_gate(base_urls(false), base_urls(true), gate)
+    }
 }
 
 /// Equivalent base URLs and the index of the one to try first, shared by every request

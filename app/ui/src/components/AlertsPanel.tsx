@@ -27,10 +27,12 @@ interface RowProps {
   drawings?: DrawingStore;
   /** A replay holds its pair back: the engine does not check this alert until it ends or catches up. */
   paused: boolean;
+  /** The pair's module is off: the alert waits until it is on again. */
+  moduleOff: boolean;
   onOpen(id: InstrumentId): void;
 }
 
-function Row({ a, unseen, selected, store, drawings, paused, onOpen }: RowProps) {
+function Row({ a, unseen, selected, store, drawings, paused, moduleOff, onOpen }: RowProps) {
   const s = store.state;
   const ref = useRef<HTMLDivElement>(null);
   // Picked on the chart: bring it into view in the list.
@@ -38,7 +40,7 @@ function Row({ a, unseen, selected, store, drawings, paused, onOpen }: RowProps)
     if (selected) ref.current?.scrollIntoView({ block: "nearest" });
   }, [selected]);
   const state = a.active
-    ? t(paused ? "alerts.state.paused" : "alerts.state.active")
+    ? t(moduleOff ? "alerts.state.moduleOff" : paused ? "alerts.state.paused" : "alerts.state.active")
     : t("alerts.state.fired", {
         time: a.triggeredAt === null ? "" : formatUtcClock(a.triggeredAt, Date.now()),
         price: a.triggeredPrice === null ? "" : formatPrice(a.triggeredPrice, a.priceScale),
@@ -50,7 +52,7 @@ function Row({ a, unseen, selected, store, drawings, paused, onOpen }: RowProps)
       data-testid="alert-row"
       data-symbol={a.instrument.symbol}
       data-state={a.active ? "active" : "fired"}
-      data-paused={paused && a.active}
+      data-paused={(paused || moduleOff) && a.active}
       data-unseen={unseen}
       data-selected={selected}
       aria-selected={selected}
@@ -112,10 +114,12 @@ export interface AlertsPanelProps {
   drawings?: DrawingStore;
   /** The pair a replay holds back (its alerts are paused), or null. */
   replaying?: InstrumentId | null;
+  /** The sources of the modules that are off: their alerts wait. */
+  offSources?: readonly string[];
   onOpen(id: InstrumentId): void;
 }
 
-export function AlertsPanel({ store, drawings, replaying = null, onOpen }: AlertsPanelProps) {
+export function AlertsPanel({ store, drawings, replaying = null, offSources = [], onOpen }: AlertsPanelProps) {
   useSyncExternalStore(store.subscribe, store.version);
   // A line moved on the chart moves its alert's level here.
   useSyncExternalStore(drawings?.subscribe ?? noSubscribe, drawings?.version ?? noVersion);
@@ -142,6 +146,7 @@ export function AlertsPanel({ store, drawings, replaying = null, onOpen }: Alert
             store={store}
             drawings={drawings}
             paused={replaying !== null && replaying.source === a.instrument.source && replaying.symbol === a.instrument.symbol}
+            moduleOff={offSources.includes(a.instrument.source)}
             onOpen={onOpen}
           />
         ))}

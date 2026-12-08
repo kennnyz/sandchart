@@ -30,6 +30,7 @@ export function shortcutSections(): ShortcutSection[] {
       title: t("shortcuts.general"),
       rows: [
         { keys: shortcutLabel("K"), label: t("shortcuts.search") },
+        { keys: shortcutLabel(","), label: t("settings.title") },
         { keys: "?", label: t("shortcuts.help") },
       ],
     },
@@ -72,6 +73,11 @@ export function shortcutSections(): ShortcutSection[] {
       rows: [{ keys: altShortcutLabel(letter(ALERT_CODE)), label: t("shortcuts.priceAlert") }],
     },
   ];
+}
+
+/** ⌘, on macOS and Ctrl+, elsewhere opens the settings, also from a text field. */
+export function settingsKey(e: KeyLike): boolean {
+  return e.code === "Comma" && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey;
 }
 
 /** "?" (Shift and the / key, by the physical key) outside a text field opens the list. */

@@ -1,0 +1,128 @@
+{
+  "about": "Settings (ADR 0012), written by hand. Read by crates/core/tests/settings.rs and by the browser mock's tests (app/ui/src/backend/mockSettings.test.ts), so the Rust table and the mock's copy cannot drift. `keys` is the whole table; `cases` checks a value of a key and `kinds` a value of a kind, with the whole message when it is refused; `legacy` gives the settings that old localStorage preferences stand for.",
+  "keys": [
+    {"key": "appearance.theme", "kind": {"enum": ["dark", "light"]}, "default": "dark"},
+    {"key": "appearance.language", "kind": {"enum": ["auto", "en", "ru"]}, "default": "auto"},
+    {"key": "layout.watchlistVisible", "kind": "bool", "default": true},
+    {"key": "chart.magnet", "kind": "bool", "default": false},
+    {"key": "replay.qtyMode", "kind": {"enum": ["qty", "quote"]}, "default": "qty"},
+    {"key": "replay.resultsCollapsed", "kind": "bool", "default": false},
+    {"key": "updates.auto", "kind": "bool", "default": true},
+    {"key": "meta.legacyImported", "kind": "bool", "default": false}
+  ],
+  "legacyKeys": [
+    "sandchart.theme",
+    "sandchart.lang",
+    "sandchart.watchlist.visible",
+    "sandchart.drawings.magnet",
+    "sandchart.replay.qtyMode",
+    "sandchart.replay.resultsCollapsed",
+    "sandchart.updates.auto"
+  ],
+  "cases": [
+    {"name": "theme light", "key": "appearance.theme", "value": "light"},
+    {"name": "theme dark", "key": "appearance.theme", "value": "dark"},
+    {"name": "theme of another name", "key": "appearance.theme", "value": "blue", "error": "the setting \"appearance.theme\" must be one of \"dark\", \"light\""},
+    {"name": "theme as a bool", "key": "appearance.theme", "value": true, "error": "the setting \"appearance.theme\" must be one of \"dark\", \"light\""},
+    {"name": "theme in another case", "key": "appearance.theme", "value": "Light", "error": "the setting \"appearance.theme\" must be one of \"dark\", \"light\""},
+    {"name": "language auto", "key": "appearance.language", "value": "auto"},
+    {"name": "language ru", "key": "appearance.language", "value": "ru"},
+    {"name": "language unknown", "key": "appearance.language", "value": "de", "error": "the setting \"appearance.language\" must be one of \"auto\", \"en\", \"ru\""},
+    {"name": "language null", "key": "appearance.language", "value": null, "error": "the setting \"appearance.language\" must be one of \"auto\", \"en\", \"ru\""},
+    {"name": "watchlist hidden", "key": "layout.watchlistVisible", "value": false},
+    {"name": "watchlist as a number", "key": "layout.watchlistVisible", "value": 0, "error": "the setting \"layout.watchlistVisible\" must be true or false"},
+    {"name": "watchlist as a string", "key": "layout.watchlistVisible", "value": "true", "error": "the setting \"layout.watchlistVisible\" must be true or false"},
+    {"name": "magnet on", "key": "chart.magnet", "value": true},
+    {"name": "magnet as a list", "key": "chart.magnet", "value": [true], "error": "the setting \"chart.magnet\" must be true or false"},
+    {"name": "size by quote", "key": "replay.qtyMode", "value": "quote"},
+    {"name": "size by something else", "key": "replay.qtyMode", "value": "base", "error": "the setting \"replay.qtyMode\" must be one of \"qty\", \"quote\""},
+    {"name": "results collapsed", "key": "replay.resultsCollapsed", "value": true},
+    {"name": "results collapsed as an object", "key": "replay.resultsCollapsed", "value": {}, "error": "the setting \"replay.resultsCollapsed\" must be true or false"},
+    {"name": "no automatic check", "key": "updates.auto", "value": false},
+    {"name": "automatic check as text", "key": "updates.auto", "value": "0", "error": "the setting \"updates.auto\" must be true or false"},
+    {"name": "imported", "key": "meta.legacyImported", "value": true},
+    {"name": "unknown key", "key": "appearance.font", "value": "mono", "error": "unknown setting \"appearance.font\""},
+    {"name": "empty key", "key": "", "value": true, "error": "unknown setting \"\""},
+    {"name": "an old localStorage key", "key": "sandchart.theme", "value": "light", "error": "unknown setting \"sandchart.theme\""},
+    {"name": "a module's state is not in the table", "key": "module.binance.enabled", "value": false, "error": "unknown setting \"module.binance.enabled\""}
+  ],
+  "kinds": [
+    {"name": "int at the lower bound", "kind": {"int": {"min": 0, "max": 65535}}, "value": 0},
+    {"name": "int at the upper bound", "kind": {"int": {"min": 0, "max": 65535}}, "value": 65535},
+    {"name": "int over the upper bound", "kind": {"int": {"min": 0, "max": 65535}}, "value": 65536, "error": "the setting \"x.y\" must be a whole number from 0 to 65535"},
+    {"name": "int under a negative bound", "kind": {"int": {"min": -5, "max": 5}}, "value": -6, "error": "the setting \"x.y\" must be a whole number from -5 to 5"},
+    {"name": "int with a fraction", "kind": {"int": {"min": 0, "max": 10}}, "value": 1.5, "error": "the setting \"x.y\" must be a whole number from 0 to 10"},
+    {"name": "int as text", "kind": {"int": {"min": 0, "max": 10}}, "value": "3", "error": "the setting \"x.y\" must be a whole number from 0 to 10"},
+    {"name": "empty text", "kind": {"text": {"maxLen": 5}}, "value": ""},
+    {"name": "text of the longest length", "kind": {"text": {"maxLen": 5}}, "value": "BTC/U"},
+    {"name": "text counted in characters, not bytes", "kind": {"text": {"maxLen": 5}}, "value": "привет", "error": "the setting \"x.y\" must be text of at most 5 characters"},
+    {"name": "five Cyrillic letters fit five", "kind": {"text": {"maxLen": 5}}, "value": "приве"},
+    {"name": "text one too long", "kind": {"text": {"maxLen": 5}}, "value": "BTCUSD", "error": "the setting \"x.y\" must be text of at most 5 characters"},
+    {"name": "text as a number", "kind": {"text": {"maxLen": 5}}, "value": 5, "error": "the setting \"x.y\" must be text of at most 5 characters"},
+    {"name": "color", "kind": "color", "value": "#1A2B3C"},
+    {"name": "color white", "kind": "color", "value": "#FFFFFF"},
+    {"name": "color in lower case", "kind": "color", "value": "#1a2b3c", "error": "the setting \"x.y\" must be a color as #RRGGBB with upper-case letters"},
+    {"name": "color of three digits", "kind": "color", "value": "#FFF", "error": "the setting \"x.y\" must be a color as #RRGGBB with upper-case letters"},
+    {"name": "color without the hash", "kind": "color", "value": "1A2B3C0", "error": "the setting \"x.y\" must be a color as #RRGGBB with upper-case letters"},
+    {"name": "color with alpha", "kind": "color", "value": "#1A2B3C4D", "error": "the setting \"x.y\" must be a color as #RRGGBB with upper-case letters"},
+    {"name": "color with a letter past F", "kind": "color", "value": "#1A2B3G", "error": "the setting \"x.y\" must be a color as #RRGGBB with upper-case letters"},
+    {"name": "color as a number", "kind": "color", "value": 255, "error": "the setting \"x.y\" must be a color as #RRGGBB with upper-case letters"},
+    {"name": "bool", "kind": "bool", "value": true},
+    {"name": "bool null", "kind": "bool", "value": null, "error": "the setting \"x.y\" must be true or false"},
+    {"name": "enum of one", "kind": {"enum": ["only"]}, "value": "other", "error": "the setting \"x.y\" must be one of \"only\""}
+  ],
+  "legacy": [
+    {"name": "nothing stored", "old": {}, "settings": {}},
+    {
+      "name": "everything changed from its default",
+      "old": {
+        "sandchart.theme": "light",
+        "sandchart.lang": "ru",
+        "sandchart.watchlist.visible": "0",
+        "sandchart.drawings.magnet": "1",
+        "sandchart.replay.qtyMode": "quote",
+        "sandchart.replay.resultsCollapsed": "1",
+        "sandchart.updates.auto": "0"
+      },
+      "settings": {
+        "appearance.theme": "light",
+        "appearance.language": "ru",
+        "layout.watchlistVisible": false,
+        "chart.magnet": true,
+        "replay.qtyMode": "quote",
+        "replay.resultsCollapsed": true,
+        "updates.auto": false
+      }
+    },
+    {
+      "name": "values that only repeat the default are not imported, except the magnet's",
+      "old": {
+        "sandchart.theme": "dark",
+        "sandchart.watchlist.visible": "1",
+        "sandchart.drawings.magnet": "0",
+        "sandchart.replay.qtyMode": "qty",
+        "sandchart.replay.resultsCollapsed": "0",
+        "sandchart.updates.auto": "1"
+      },
+      "settings": {"chart.magnet": false}
+    },
+    {
+      "name": "values the old code never wrote are dropped",
+      "old": {
+        "sandchart.theme": "blue",
+        "sandchart.lang": "de",
+        "sandchart.watchlist.visible": "false",
+        "sandchart.drawings.magnet": "true",
+        "sandchart.replay.qtyMode": "",
+        "sandchart.replay.resultsCollapsed": "yes",
+        "sandchart.updates.auto": "off"
+      },
+      "settings": {}
+    },
+    {
+      "name": "other keys are ignored",
+      "old": {"sandchart.lang": "en", "sandchart.mock.watchlist": "[]", "sandchart.boot": "{}", "appearance.theme": "light"},
+      "settings": {"appearance.language": "en"}
+    }
+  ]
+}

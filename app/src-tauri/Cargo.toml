@@ -33,6 +33,7 @@ reqwest = { version = "0.13", default-features = false }
 time = { version = "0.3", features = ["formatting"] }
 # Already in the tree through Tauri; the sync retry delay and the alert events.
 tokio = { version = "1", features = ["sync", "time"] }
+url = "2"
 
 [dev-dependencies]
 # Already in the tree through the updater, which installs this crypto provider in `check()`;

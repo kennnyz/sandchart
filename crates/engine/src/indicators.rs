@@ -575,6 +575,19 @@ impl Shared {
         }
     }
 
+    /// Drops the cached bars when they are of one of `sources`, after their candles were
+    /// deleted. Must not be called while the store is locked.
+    pub(crate) fn drop_bars_of(&self, sources: &[&str]) {
+        let mut state = self.bar_state();
+        if state
+            .cache
+            .as_ref()
+            .is_some_and(|c| sources.contains(&c.key.0.source.as_str()))
+        {
+            state.cache = None;
+        }
+    }
+
     /// Applies a live candle of `(inst, tf)`, closed (already stored) or still forming
     /// (memory only), to the cached bars: the same open time as the last bar replaces
     /// it, a newer one is appended. Must not be called while the store is locked.

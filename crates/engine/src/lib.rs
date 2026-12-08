@@ -8,6 +8,8 @@
 //! * [`Engine::set_alert`] and [`Engine::run_alerts`] keep price and line alerts.
 //! * [`Engine::agent_publish`] writes an agent's session; [`Engine::replay_follow`] and
 //!   [`Engine::run_follow`] show one written by another process.
+//! * [`Engine::settings`] and [`Engine::set_setting`] keep the app's settings.
+//! * [`Engine::modules`] and [`Engine::set_module_enabled`] turn the modules on and off.
 
 mod agent;
 mod alerts;
@@ -16,17 +18,20 @@ mod csv_import;
 mod drawings;
 mod indicators;
 mod live;
+mod modules;
 mod replay;
+mod settings;
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use sandchart_core::module::ModuleDef;
 use sandchart_core::{DecimalError, Instrument, InstrumentId};
 use sandchart_data::{DayChange, Provider, ProviderError};
 use sandchart_indicators::{Limits, Runtime};
 use sandchart_store::{Store, StoreError};
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
 pub use agent::{FOLLOW_CHECK, FOLLOW_NOTE_DWELL, FOLLOW_STALE, FollowEvent};
 pub use alerts::{AlertEvent, MAX_LIVE_STREAMS};
@@ -36,11 +41,13 @@ pub use indicators::{
     InstanceResult, MAX_INDICATOR_BARS, host_params,
 };
 pub use live::{ConnectionState, LiveEvent, LiveHandle};
+pub use modules::{ModuleInfo, ModulesChanged, ProviderBuilder};
 pub use replay::{
     Candidate, FollowStatus, MAX_STEP_UNTIL, Mark, REPLAY_CONTEXT, ReplayState, StepOutcome,
     Stopped, Until,
 };
 pub use sandchart_store::AgentSessionRow;
+pub use settings::{Settings, SettingsChanged};
 
 /// Candles per provider request and per chart page.
 pub const PAGE: u16 = 1000;
@@ -82,6 +89,15 @@ pub enum EngineError {
     /// An alert the UI sent breaks a rule, or cannot be armed.
     #[error("{0}")]
     Alert(String),
+    /// A setting that is unknown, does not fit its kind or is not the UI's to write.
+    #[error("{0}")]
+    Setting(String),
+    /// A module switch or clearing that was refused.
+    #[error("{0}")]
+    Module(String),
+    /// The source belongs to a module that is off: nothing is asked from it.
+    #[error("the module {module:?} is off; turn it on in the settings")]
+    ModuleOff { module: &'static str },
 }
 
 type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
@@ -107,12 +123,13 @@ pub(crate) struct Shared {
     replay: Arc<Mutex<Option<replay::Session>>>,
     /// Armed alerts and the live streams that feed them.
     alerts: Arc<alerts::Hub>,
+    /// The modules that are on and their providers.
+    pub(crate) modules: Arc<modules::Modules>,
     clock: Clock,
 }
 
 pub struct Engine {
     shared: Shared,
-    providers: HashMap<String, Arc<dyn Provider>>,
     clock: Clock,
     indicators: indicators::Service,
     /// A second process has no live stream to bring the newest stored candle up to date: it
@@ -124,6 +141,8 @@ pub struct Engine {
     agent_updates: tokio::sync::Mutex<HashMap<String, i64>>,
     /// The loop that follows an agent's session ([`Engine::run_follow`]).
     follow: agent::FollowHub,
+    /// Changes of the settings ([`Engine::settings_events`]).
+    settings: broadcast::Sender<settings::SettingsChanged>,
     /// Held by a test to stop [`Engine::replay_mark`] between its module check and its append.
     #[cfg(test)]
     pub(crate) mark_gate: tokio::sync::RwLock<()>,
@@ -182,6 +201,10 @@ impl Shared {
     /// Reflects a failed provider call in the connection state. Any other error than a
     /// network one is an answer from the exchange, so it counts as contact.
     pub(crate) fn note_error(&self, err: &ProviderError) {
+        // A request the host gate refused was never sent: it says nothing about the network.
+        if matches!(err, ProviderError::HostNotAllowed { .. }) {
+            return;
+        }
         if matches!(
             err,
             ProviderError::Network(_) | ProviderError::Blocked { .. }
@@ -230,7 +253,57 @@ impl Engine {
     ) -> Result<Engine, EngineError> {
         let runtime = Runtime::new(Limits::default(), cache_dir.map(Path::to_path_buf))
             .map_err(|e| format!("the indicator runtime could not start: {e}"));
-        Self::open_with_runtime(data_dir, providers, clock, runtime, true)
+        Self::open_with_runtime(
+            data_dir,
+            modules::Modules::fixed(providers),
+            clock,
+            runtime,
+            true,
+        )
+    }
+
+    /// Like [`Engine::open`] with the modules of `registry` in place of fixed providers:
+    /// the ones the stored settings and their switches say are on get their providers
+    /// from `build`, behind [`Engine::gate`]. The app opens its engine this way.
+    pub fn open_modules(
+        data_dir: &Path,
+        cache_dir: Option<&Path>,
+        registry: &'static [&'static ModuleDef],
+        build: ProviderBuilder,
+    ) -> Result<Engine, EngineError> {
+        Self::open_registry(data_dir, cache_dir, registry, build, true)
+    }
+
+    /// [`Engine::open_modules`] for a second process next to the app, as
+    /// [`Engine::open_secondary`] is to [`Engine::open`]. It calls
+    /// [`Engine::sync_modules`] before it uses a provider.
+    pub fn open_modules_secondary(
+        data_dir: &Path,
+        cache_dir: Option<&Path>,
+        registry: &'static [&'static ModuleDef],
+        build: ProviderBuilder,
+    ) -> Result<Engine, EngineError> {
+        Self::open_registry(data_dir, cache_dir, registry, build, false)
+    }
+
+    fn open_registry(
+        data_dir: &Path,
+        cache_dir: Option<&Path>,
+        registry: &'static [&'static ModuleDef],
+        build: ProviderBuilder,
+        housekeeping: bool,
+    ) -> Result<Engine, EngineError> {
+        let runtime = Runtime::new(Limits::default(), cache_dir.map(Path::to_path_buf))
+            .map_err(|e| format!("the indicator runtime could not start: {e}"));
+        let engine = Self::open_with_runtime(
+            data_dir,
+            modules::Modules::new(registry, Some(build)),
+            Arc::new(system_now_ms),
+            runtime,
+            housekeeping,
+        )?;
+        engine.load_modules()?;
+        Ok(engine)
     }
 
     /// Like [`Engine::open`] for a second process next to the app on the same data folder,
@@ -258,7 +331,13 @@ impl Engine {
     ) -> Result<Engine, EngineError> {
         let runtime = Runtime::new(Limits::default(), cache_dir.map(Path::to_path_buf))
             .map_err(|e| format!("the indicator runtime could not start: {e}"));
-        Self::open_with_runtime(data_dir, providers, clock, runtime, false)
+        Self::open_with_runtime(
+            data_dir,
+            modules::Modules::fixed(providers),
+            clock,
+            runtime,
+            false,
+        )
     }
 
     /// Opens the engine with an indicator runtime that may have failed to start: then
@@ -266,7 +345,7 @@ impl Engine {
     /// lets the indicator loader delete unused module files and compiled modules.
     fn open_with_runtime(
         data_dir: &Path,
-        providers: Vec<Arc<dyn Provider>>,
+        modules: modules::Modules,
         clock: Clock,
         runtime: Result<Runtime, String>,
         housekeeping: bool,
@@ -291,12 +370,9 @@ impl Engine {
                 bars: Arc::default(),
                 replay: Arc::default(),
                 alerts: Arc::default(),
+                modules: Arc::new(modules),
                 clock: clock.clone(),
             },
-            providers: providers
-                .into_iter()
-                .map(|p| (p.source().to_owned(), p))
-                .collect(),
             clock,
             indicators,
             refresh_newest: !housekeeping,
@@ -304,11 +380,12 @@ impl Engine {
             #[cfg(test)]
             mark_gate: tokio::sync::RwLock::default(),
             follow: agent::FollowHub::default(),
+            settings: broadcast::channel(settings::EVENT_BUFFER).0,
         })
     }
 
-    pub(crate) fn provider(&self, source: &str) -> Option<Arc<dyn Provider>> {
-        self.providers.get(source).cloned()
+    pub(crate) fn provider(&self, source: &str) -> modules::Access {
+        self.shared.modules.access(source)
     }
 
     /// The engine's clock: milliseconds since the Unix epoch.
@@ -318,9 +395,13 @@ impl Engine {
 
     /// Downloads the instrument list of `source` into the store; returns how many were stored.
     pub async fn sync_instruments(&self, source: &str) -> Result<usize, EngineError> {
-        let provider = self
-            .provider(source)
-            .ok_or_else(|| EngineError::UnknownSource(source.to_owned()))?;
+        let provider = match self.provider(source) {
+            modules::Access::Provider(p) => p,
+            modules::Access::Off { module } => return Err(EngineError::ModuleOff { module }),
+            modules::Access::CacheOnly => {
+                return Err(EngineError::UnknownSource(source.to_owned()));
+            }
+        };
         let items = match provider.instruments().await {
             Ok(items) => items,
             Err(e) => {
@@ -336,8 +417,11 @@ impl Engine {
         Ok(n)
     }
 
+    /// Instruments whose symbol contains `query`; the pairs of a module that is off are
+    /// left out.
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<Instrument>, EngineError> {
-        Ok(lock(&self.shared.store).search_instruments(query, limit)?)
+        let off: Vec<&str> = self.shared.modules.off_sources().into_iter().collect();
+        Ok(lock(&self.shared.store).search_instruments(query, limit, &off)?)
     }
 
     pub fn watchlist(&self) -> Result<Vec<InstrumentId>, EngineError> {
@@ -349,7 +433,8 @@ impl Engine {
     }
 
     /// 24 h changes for the whole watchlist: one provider call per source (per 100 symbols).
-    /// `csv` instruments, unknown instruments and sources without a provider are skipped.
+    /// `csv` instruments, unknown instruments, sources without a provider and the ones of
+    /// a module that is off are skipped.
     pub async fn watchlist_quotes(&self) -> Result<Vec<DayChange>, EngineError> {
         let by_source = blocking(&self.shared.store, |s| {
             let mut groups: Vec<(String, Vec<Instrument>)> = Vec::new();
@@ -371,7 +456,7 @@ impl Engine {
 
         let mut out = Vec::new();
         for (source, insts) in by_source {
-            let Some(provider) = self.provider(&source) else {
+            let Some(provider) = self.provider(&source).provider() else {
                 continue;
             };
             for chunk in insts.chunks(QUOTES_CHUNK) {
@@ -388,6 +473,12 @@ impl Engine {
             }
         }
         Ok(out)
+    }
+
+    /// [`Engine::search`] with the pairs of the modules that are off too: for a caller
+    /// that names a pair, whose cached candles still answer.
+    pub fn search_all(&self, query: &str, limit: usize) -> Result<Vec<Instrument>, EngineError> {
+        Ok(lock(&self.shared.store).search_instruments(query, limit, &[])?)
     }
 
     /// Watch channel with the current connection state (status bar, top-bar dot).
@@ -414,7 +505,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let engine = Engine::open_with_runtime(
             dir.path(),
-            vec![],
+            modules::Modules::fixed(vec![]),
             Arc::new(|| 0),
             Err("the indicator runtime could not start: injected".into()),
             true,

@@ -1,6 +1,8 @@
 // Wire types shared with the Rust side (src-tauri/src/dto.rs). Tick values are
 // integers that fit in a JS number (Rust rejects anything beyond 2^53 - 1).
 
+import type { SettingValue } from "../settings";
+
 export interface InstrumentId {
   source: string;
   symbol: string;
@@ -34,7 +36,7 @@ export interface CandleColumns {
 }
 
 /** What kind of trouble a command hit (`ProblemCode` in dto.rs). */
-export type ProblemCode = "network" | "rate_limited" | "blocked" | "unsafe_ticks" | "other";
+export type ProblemCode = "network" | "rate_limited" | "blocked" | "unsafe_ticks" | "module_off" | "other";
 
 /** The error of every command and the warning of a candle page (`ProblemDto`). */
 export interface Problem {
@@ -45,7 +47,7 @@ export interface Problem {
   retryAfterS?: number;
 }
 
-const PROBLEM_CODES: readonly string[] = ["network", "rate_limited", "blocked", "unsafe_ticks", "other"];
+const PROBLEM_CODES: readonly string[] = ["network", "rate_limited", "blocked", "unsafe_ticks", "module_off", "other"];
 
 /** A rejected command as a `Problem`; anything else (a JS error) is `other`. */
 export function toProblem(e: unknown): Problem {
@@ -59,7 +61,10 @@ export function toProblem(e: unknown): Problem {
 export interface Candles extends CandleColumns {
   instrument: Instrument;
   atHistoryStart: boolean;
-  /** Set when the provider failed and cached candles were served instead. */
+  /**
+   * Set when the provider failed and cached candles were served instead; `module_off` when the
+   * pair's module is off and the cache is all there is.
+   */
   warning: Problem | null;
 }
 
@@ -522,6 +527,45 @@ export type UpdateProgress =
   | { kind: "chunk"; downloaded: number }
   | { kind: "installing" };
 
+/** A host a module contacts (`Host` in `sandchart_core::module`). */
+export interface ModuleHost {
+  scheme: "https" | "wss" | "http" | "ws";
+  /** A name that starts with `*.` stands for every host under the rest of it. */
+  name: string;
+  port: number;
+  role: "primary" | "fallback" | "on_demand";
+  /** What it is contacted for; shown as the string `host.purpose.<purpose>`. */
+  purpose: string;
+}
+
+/** A module of the app with its state (`ModuleDto`, ADR 0012). */
+export interface ModuleInfo {
+  id: string;
+  rev: number;
+  /** `fixed`: always on; `default_on`: on until turned off; `opt_in`: off until turned on. */
+  switch: "fixed" | "default_on" | "opt_in";
+  hosts: ModuleHost[];
+  /** The `InstrumentId.source` values the module serves. */
+  sources: string[];
+  enabled: boolean;
+  /** Cached candles of the module's sources. */
+  candles: number;
+}
+
+/** What `getDataInfo` answers. */
+export interface DataInfo {
+  dataDir: string;
+  /** Size of the database file with its write-ahead log. */
+  dbBytes: number;
+}
+
+/** What `getSettings` answers. */
+export interface Settings {
+  values: Record<string, SettingValue>;
+  /** The old `localStorage` preferences were imported and may be removed. */
+  legacyImported: boolean;
+}
+
 export interface Backend {
   searchInstruments(q: string): Promise<Instrument[]>;
   /** Up to 1000 candles ending before `before` (newest when omitted), ascending. */
@@ -649,6 +693,27 @@ export interface Backend {
   onAlertFired(cb: (a: Alert) => void): Promise<() => void>;
   /** Called when alerts were added, changed or removed (also by deleting a drawing). */
   onAlertsChanged(cb: () => void): Promise<() => void>;
+  /** Every setting with its value, defaults filled in. */
+  getSettings(): Promise<Settings>;
+  /** Stores one setting; rejects an unknown key, a value that does not fit and the `module.` and `meta.` keys. */
+  setSetting(key: string, value: SettingValue): Promise<void>;
+  /**
+   * Imports the `localStorage` preferences of 0.7 (`old` holds them by their old keys) and resolves to the
+   * settings after it. Only the first call writes, and it never replaces a stored setting.
+   */
+  importLegacySettings(old: Record<string, string>): Promise<Settings>;
+  /** Called with the settings that changed. Resolves to the function that stops listening. */
+  onSettingsChanged(cb: (changed: Record<string, SettingValue>) => void): Promise<() => void>;
+  /** Every module with its hosts, whether it is on and how many candles it has cached. */
+  getModules(): Promise<ModuleInfo[]>;
+  /** Turns a module on or off at once; rejects a module that is always on and an unknown id. */
+  setModuleEnabled(id: string, enabled: boolean): Promise<void>;
+  /** Deletes the cached candles of a module that is off; resolves to how many went. */
+  clearModuleData(id: string): Promise<number>;
+  /** Where the data is kept and how large the database is. */
+  getDataInfo(): Promise<DataInfo>;
+  /** Called when a module was switched or cleared. Resolves to the function that stops listening. */
+  onModulesChanged(cb: () => void): Promise<() => void>;
   /** The UI's language, for the text of OS notifications. */
   setLanguage(lang: "en" | "ru"): Promise<void>;
   /** A newer version than this one, or null. Also remembers it for `installUpdate`. */

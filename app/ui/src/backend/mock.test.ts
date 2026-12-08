@@ -94,6 +94,21 @@ describe("mock backend", () => {
     expect((await b.searchInstruments("BTC")).map((i) => i.id.symbol)).toContain("BTCUSDT");
   });
 
+  it("has nothing to sync while the module of its pairs is off, and syncs when it is turned on", async () => {
+    vi.useFakeTimers();
+    const b = createMockBackend({ candles: 1, instrumentsAfterMs: 500, modules: { store: { load: () => ({ binance: false }), save: () => {} } } });
+    let synced = 0;
+    await b.onInstrumentsSynced(() => synced++);
+    expect(await b.instrumentsReady()).toBe(true);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(synced).toBe(0);
+    await b.setModuleEnabled("binance", true);
+    expect(synced).toBe(0);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(synced).toBe(1);
+    expect((await b.searchInstruments("BTC")).map((i) => i.id.symbol)).toContain("BTCUSDT");
+  });
+
   describe("indicators", () => {
     const inst = (moduleId: string, params: IndicatorInstance["params"] = []): IndicatorInstance => ({
       instance: `i-${moduleId}`,

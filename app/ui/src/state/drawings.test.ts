@@ -3,7 +3,8 @@ import type { Drawing, DrawingBody, DrawingInput, InstrumentId, PositionBody, Po
 import type { DrawingCommand, MenuAction, MenuEdit, StyleAction, StyleEdit, TextEdit, TextResult } from "../chart/drawings/layer";
 import type { ToolId } from "../chart/drawings/registry";
 import type { DrawingChange } from "../chart/drawings/state";
-import { DrawingController, type DrawingSurface, type MagnetPref } from "./drawings";
+import { DrawingController, type DrawingSurface } from "./drawings";
+import { memorySettings } from "./settings";
 
 const BTC = { source: "mock", symbol: "BTCUSDT" };
 const ETH = { source: "mock", symbol: "ETHUSDT" };
@@ -572,10 +573,9 @@ describe("DrawingController", () => {
   });
 
   it("toggles the magnet, keeps the choice and sets it on every chart it attaches", () => {
-    const saved: boolean[] = [];
-    const pref: MagnetPref = { load: () => true, save: (on) => saved.push(on) };
+    const prefs = memorySettings({ "chart.magnet": true });
     const changed = vi.fn();
-    const c = new DrawingController(fakeBackend([]).backend, changed, pref);
+    const c = new DrawingController(fakeBackend([]).backend, changed, prefs);
     expect(c.magnet).toBe(true);
     const s = fakeSurface();
     c.attach(s.surface);
@@ -583,14 +583,13 @@ describe("DrawingController", () => {
     c.toggleMagnet();
     expect(c.magnet).toBe(false);
     expect(s.magnets).toEqual([true, false]);
-    expect(saved).toEqual([false]);
+    expect(prefs.get("chart.magnet")).toBe(false);
     expect(changed).toHaveBeenCalled();
     // Off by default, and without a chart it is only remembered.
-    const d = new DrawingController(fakeBackend([]).backend, () => {}, { load: () => null, save: (on) => saved.push(on) });
+    const d = new DrawingController(fakeBackend([]).backend, () => {});
     expect(d.magnet).toBe(false);
     d.toggleMagnet();
     expect(d.magnet).toBe(true);
-    expect(saved).toEqual([false, true]);
   });
 
   it("passes the chart's text editor to the popover and its answer back", () => {

@@ -33,6 +33,8 @@ import {
   type UpdateInfo,
 } from "./types";
 import { type MockUpdate, mockFires, mockLevelOf, mockValidateAlert } from "./mockAlerts";
+import { type MockModulesOptions, createMockModules, moduleOffProblem } from "./mockModules";
+import { type MockSettingsOptions, createMockSettings } from "./mockSettings";
 import {
   MOCK_MAX_REPLAY_CANDLES,
   type MockCandle,
@@ -146,6 +148,10 @@ export interface MockOptions {
   drawingStore?: { load(): Drawing[] | null; save(all: Drawing[]): void };
   /** Keeps the alerts across page loads (the browser mock uses localStorage). */
   alertStore?: { load(): Alert[] | null; save(all: Alert[]): void };
+  /** The settings: where they are kept and whether every write fails. */
+  settings?: MockSettingsOptions;
+  /** The modules: where their state is kept, and the extra opt-in module. */
+  modules?: MockModulesOptions;
 }
 
 // The store's alert caps (MAX_ACTIVE_ALERTS, MAX_ALERT_PAIRS, MAX_ALERTS).
@@ -757,6 +763,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     : SYMBOLS.slice(0, 5).map((i) => i.id);
   let watchlist: InstrumentId[] = opts.watchlistStore?.load() ?? initial;
   const live = new Map<(e: LiveEvent) => void, InstrumentId>();
+  const modules = createMockModules({ candles: opts.candles, ...opts.modules });
   let session: MockSession | null = null;
   let savedReplay: string | null = null;
   // ---- Agent sessions: TEST-ONLY copy of the engine's follow loop (agent.rs, ADR 0009). ----
@@ -771,13 +778,19 @@ export function createMockBackend(opts: MockOptions): MockBackend {
   /** The watched session's shown cut is paused (a pause, a seek or a step). */
   let followPaused = false;
   const synced = new Set<() => void>();
-  let ready = !opts.instrumentsAfterMs;
-  if (!ready) {
-    setTimeout(() => {
+  // The list is synced for a module that is on, at start and when it is turned on; with the
+  // module off there is nothing to wait for, as in `Syncs::start` of the Tauri shell.
+  const dataOn = () => modules.off(SYMBOLS[0]!.id.source) === null;
+  let ready = !opts.instrumentsAfterMs || !dataOn();
+  const sync = () => {
+    const done = () => {
       ready = true;
       for (const cb of synced) cb();
-    }, opts.instrumentsAfterMs);
-  }
+    };
+    if (opts.instrumentsAfterMs) setTimeout(done, opts.instrumentsAfterMs);
+    else done();
+  };
+  if (!ready) sync();
 
   let echoInstalled = false;
   let brokenInstalled = opts.indicatorProblems ?? false;
@@ -851,6 +864,13 @@ export function createMockBackend(opts: MockOptions): MockBackend {
   const lastUpdate = new Map<string, MockUpdate>();
   const firedListeners = new Set<(a: Alert) => void>();
   const changedListeners = new Set<() => void>();
+  // A module that goes off ends the live streams of its pairs, and its alerts wait.
+  modules.onSwitch((sources, enabled) => {
+    if (!enabled) {
+      for (const [cb, sub] of [...live]) if (sources.includes(sub.source)) live.delete(cb);
+    } else if (sources.includes(SYMBOLS[0]!.id.source)) sync();
+    for (const cb of changedListeners) cb();
+  });
   const pairKey = (id: InstrumentId) => `${id.source}/${id.symbol}`;
   const keepAlerts = () => {
     opts.alertStore?.save([...alerts.values()]);
@@ -863,6 +883,8 @@ export function createMockBackend(opts: MockOptions): MockBackend {
   function arm(a: Alert): Alert {
     const bad = mockValidateAlert(a);
     if (bad) throw problem(bad);
+    const off = modules.off(a.instrument.source);
+    if (off) throw problem(`the module ${JSON.stringify(off)} is off: turn it on in the settings to set an alert on its pairs`);
     if (!SYMBOLS.some((i) => pairKey(i.id) === pairKey(a.instrument))) {
       throw problem(`unknown instrument ${a.instrument.source}/${a.instrument.symbol}`);
     }
@@ -1410,7 +1432,8 @@ export function createMockBackend(opts: MockOptions): MockBackend {
   return {
     async searchInstruments(q) {
       await delay();
-      if (!ready) return [];
+      // The pairs of a module that is off are not offered.
+      if (!ready || modules.off(SYMBOLS[0]!.id.source)) return [];
       const needle = q.trim().toUpperCase();
       return SYMBOLS.filter((i) => i.id.symbol.includes(needle));
     },
@@ -1428,18 +1451,23 @@ export function createMockBackend(opts: MockOptions): MockBackend {
       const start = Math.max(first, end - PAGE);
 
       const out = column();
-      appendCandles(out, timeOf, start, end);
+      // A module that is off serves its cache, which is everything unless it was cleared.
+      const off = modules.off(id.source);
+      const empty = off !== null && modules.cleared(id.source);
+      if (!empty) appendCandles(out, timeOf, start, end);
       const page: Candles = {
         instrument: { ...instrument, priceScale: opts.priceScale ?? instrument.priceScale },
         ...out,
-        atHistoryStart: start <= first,
-        warning: opts.warning ?? null,
+        atHistoryStart: empty || start <= first,
+        warning: off ? moduleOffProblem(off) : (opts.warning ?? null),
       };
       return page;
     },
 
     async subscribeLive(id, _tf, onEvent) {
       await delayFor(id.symbol);
+      const off = modules.off(id.source);
+      if (off) throw moduleOffProblem(off);
       live.set(onEvent, id);
       return () => {
         live.delete(onEvent);
@@ -1784,7 +1812,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     async getWatchlistQuotes() {
       await delay();
       // Per instrument, so the numbers follow a row when the list is reordered.
-      return watchlist.map((id) => {
+      return watchlist.filter((id) => !modules.off(id.source)).map((id) => {
         const i = SYMBOLS.findIndex((s) => s.id.symbol === id.symbol);
         return { id, last: priceAt(opts.candles, base) + 37 * i, changeBp: [184, -116, 412, 0, -27][i % 5]! };
       });
@@ -1956,6 +1984,10 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     },
 
     async setLanguage() {},
+
+    ...createMockSettings(opts.settings ?? {}),
+
+    ...modules.api,
 
     async getPositionOutcomes(id, tf, positions) {
       await delayFor(id.symbol);

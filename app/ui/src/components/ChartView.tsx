@@ -10,13 +10,14 @@ import type { PriceScaleMode } from "../chart/scale";
 import type { ChartTheme } from "../chart/theme";
 import { t, useLanguage } from "../i18n";
 import { clip, type MarksHover } from "../chart/marks";
-import { agentStatusText, altShortcutLabel, bannerText, deleteKeyLabel, enterKeyLabel, sourceName } from "../labels";
+import { agentStatusText, altShortcutLabel, bannerText, deleteKeyLabel, enterKeyLabel, moduleTitle, sourceName } from "../labels";
 import { ChartSession, type SessionState } from "../state/chartSession";
 import { alertKey } from "../chart/drawings/keys";
 import type { DrawingPatch } from "../chart/drawings/state";
 import type { AlertStore } from "../state/alerts";
 import type { DrawingStore } from "../state/drawings";
 import type { IndicatorStore } from "../state/indicators";
+import type { ModuleStore } from "../state/modules";
 import { MAX_REPLAY_FILE_MIB, type ReplayController, type ReplayStore, type ReplayView } from "../state/replay";
 import { Banner } from "./Banner";
 import { DrawingStyle, type LineAlert } from "./DrawingStyle";
@@ -41,6 +42,9 @@ export interface ChartViewProps {
   drawings: DrawingStore;
   replay: ReplayStore;
   alerts: AlertStore;
+  modules: ModuleStore;
+  /** Opens the settings on the modules. */
+  onModuleSettings: () => void;
 }
 
 const NO_VALUES = new Map<string, Map<string, number>>();
@@ -238,7 +242,20 @@ function PastStrip({ replay: r }: { replay: ReplayController }) {
 }
 
 /** The chart column: banner, canvas with legend and states; a `ChartSession` feeds it. */
-export function ChartView({ backend, id, tf, theme, priceMode, connection, indicators, drawings, replay, alerts }: ChartViewProps) {
+export function ChartView({
+  backend,
+  id,
+  tf,
+  theme,
+  priceMode,
+  connection,
+  indicators,
+  drawings,
+  replay,
+  alerts,
+  modules,
+  onModuleSettings,
+}: ChartViewProps) {
   const lang = useLanguage();
   const hostRef = useRef<HTMLDivElement>(null);
   const [parts, setParts] = useState<{ chart: Chart; session: ChartSession } | null>(null);
@@ -254,6 +271,7 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
   useSyncExternalStore(drawings.subscribe, drawings.version);
   useSyncExternalStore(replay.subscribe, replay.version);
   useSyncExternalStore(alerts.subscribe, alerts.version);
+  useSyncExternalStore(modules.subscribe, modules.version);
   const rp = replay.state;
   /** The chart the props ask for, read when a replay ends. */
   const wanted = useRef({ id, tf });
@@ -320,6 +338,22 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
     if (rp.phase !== "off") void rp.exit(false);
     void parts.session.open({ source, symbol }, tf);
   }, [parts, source, symbol, tf, ind, rp]);
+
+  // The pair's module was turned on or off, or its cache was cleared: the chart loads again,
+  // from the provider or from what the cache still has.
+  const offModule = modules.state.offModule(source);
+  const moduleKey = offModule ? `${offModule.id}:${offModule.candles === 0 ? "empty" : "cached"}` : "";
+  const loadedModuleKey = useRef(moduleKey);
+  useEffect(() => {
+    if (!parts || loadedModuleKey.current === moduleKey) return;
+    loadedModuleKey.current = moduleKey;
+    // A replay shows its own bars; the live chart loads when it ends.
+    if (rp.phase !== "off") return;
+    ind.clear();
+    computedFor.current = null;
+    parts.chart.setIndicators(ind.layers(), 0);
+    void parts.session.open(wanted.current.id, wanted.current.tf);
+  }, [parts, moduleKey, ind, rp]);
 
   // The replay puts its revealed bars on the chart, and the live chart back when it ends.
   useEffect(() => {
@@ -698,7 +732,22 @@ export function ChartView({ backend, id, tf, theme, priceMode, connection, indic
   const range: [number, number] | null = first && lastBar ? [first.time, lastBar.time] : null;
 
   let banner = null;
-  if (problem || connection === "offline") {
+  if (problem?.code === "module_off" || (offModule && !state?.replay)) {
+    banner = (
+      <Banner
+        testId="module-off"
+        tone="info"
+        text={
+          !loading && count === 0
+            ? t("banner.moduleOffEmpty", { source: moduleTitle(offModule?.id ?? source) })
+            : bannerText("module_off", moduleTitle(offModule?.id ?? source), null)
+        }
+        retryAt={null}
+        retryLabel={() => ""}
+        action={{ label: t("banner.openSettings"), testId: "module-off-settings", onAction: onModuleSettings }}
+      />
+    );
+  } else if (problem || connection === "offline") {
     const last = chart && count > 0 ? chart.candle(count - 1) : null;
     banner = (
       <Banner

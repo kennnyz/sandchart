@@ -30,6 +30,8 @@ impl Indicator for Guest {
         candles: Vec<Candle>,
     ) -> Result<Vec<SeriesOut>, String> {
         let _ = candles;
+        // This guest misbehaves on purpose: the host test checks the sandbox refuses it.
+        #[allow(clippy::disallowed_types)]
         match std::net::TcpStream::connect("1.1.1.1:80") {
             Ok(_) => Err("connected".into()),
             Err(e) => Err(format!("{:?}", e.kind())),

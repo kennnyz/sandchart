@@ -17,6 +17,8 @@ export interface WatchlistProps {
   current: InstrumentId | null;
   /** The pair a replay is on: its live quote would give the replay's future away, so it is hidden. */
   replaying: InstrumentId | null;
+  /** The sources of the modules that are off: their rows are dimmed and show no quote. */
+  offSources?: readonly string[];
   onOpen: (id: InstrumentId) => void;
   onChange: (ids: InstrumentId[]) => void;
   onAdd: () => void;
@@ -29,7 +31,7 @@ const keyOf = (id: InstrumentId) => `${id.source}/${id.symbol}`;
 type Drag = { pointerId: number; from: number; to: number; startY: number; moved: boolean };
 
 /** Pairs with their last price and 24 h change; click opens, drag reorders, × removes. */
-export function Watchlist({ backend, ids, savedVersion, current, replaying, onOpen, onChange, onAdd, onHide }: WatchlistProps) {
+export function Watchlist({ backend, ids, savedVersion, current, replaying, offSources = [], onOpen, onChange, onAdd, onHide }: WatchlistProps) {
   const [quotes, setQuotes] = useState<Map<string, DayChange>>(new Map());
   const [scales, setScales] = useState<Map<string, number>>(new Map());
   const [drag, setDrag] = useState<Drag | null>(null);
@@ -49,7 +51,8 @@ export function Watchlist({ backend, ids, savedVersion, current, replaying, onOp
       alive = false;
       clearInterval(timer);
     };
-  }, [backend, savedVersion]);
+    // A module turned on or off changes which pairs have a quote.
+  }, [backend, savedVersion, offSources.join(",")]);
 
   // Quotes come in ticks; the instrument says how many decimals a tick has.
   const missing = ids.filter((id) => !scales.has(keyOf(id)));
@@ -146,7 +149,8 @@ export function Watchlist({ backend, ids, savedVersion, current, replaying, onOp
         {shown.map((id) => {
           const key = keyOf(id);
           const hidden = replaying !== null && keyOf(replaying) === key;
-          const q = hidden ? undefined : quotes.get(key);
+          const off = offSources.includes(id.source);
+          const q = hidden || off ? undefined : quotes.get(key);
           const scale = scales.get(key);
           const index = ids.findIndex((x) => keyOf(x) === key);
           const dragging = drag?.moved === true && drag.from === index;
@@ -157,6 +161,7 @@ export function Watchlist({ backend, ids, savedVersion, current, replaying, onOp
               data-testid="watchlist-row"
               data-symbol={id.symbol}
               data-dragging={dragging}
+              data-off={off}
               aria-current={current !== null && keyOf(current) === key}
               onPointerDown={(e) => onPointerDown(e, index)}
               onPointerMove={onPointerMove}

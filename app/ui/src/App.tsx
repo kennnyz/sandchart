@@ -5,8 +5,8 @@ import { dark, light } from "./chart/theme";
 import { ChartView, Loading } from "./components/ChartView";
 import { DrawingToolbar } from "./components/DrawingToolbar";
 import { IndicatorsDialog } from "./components/IndicatorsDialog";
-import { ShortcutsDialog } from "./components/ShortcutsDialog";
-import { helpKey } from "./shortcuts";
+import { Settings, type SettingsSection } from "./components/Settings";
+import { helpKey, settingsKey } from "./shortcuts";
 import { markPointerFocus } from "./focus";
 import { StatusBar } from "./components/StatusBar";
 import { tfLabel } from "./components/TimeframePicker";
@@ -14,43 +14,26 @@ import { SymbolSearch, type SearchMode } from "./components/SymbolSearch";
 import { TopBar } from "./components/TopBar";
 import { Watchlist } from "./components/Watchlist";
 import { AlertsPanel, AlertToast } from "./components/AlertsPanel";
-import { useLanguage } from "./i18n";
-import { sourceName } from "./labels";
+import { t, useLanguage } from "./i18n";
+import { moduleTitle, sourceName } from "./labels";
 import { alertStore } from "./state/alerts";
+import { moduleStore } from "./state/modules";
+import { settings } from "./state/appSettings";
+import { useSetting } from "./state/settings";
 import { drawingStore } from "./state/drawings";
 import { indicatorStore } from "./state/indicators";
 import { replayStore } from "./state/replay";
 import { updateStore } from "./state/update";
 
 type ThemeName = "dark" | "light";
-const THEME_KEY = "sandchart.theme";
 /** Opened when the watchlist is empty at startup. */
 const DEFAULT_SYMBOL = "BTCUSDT";
-
-function storedTheme(): ThemeName {
-  try {
-    return localStorage.getItem(THEME_KEY) === "light" ? "light" : "dark";
-  } catch {
-    return "dark";
-  }
-}
-
-const WATCHLIST_VISIBLE_KEY = "sandchart.watchlist.visible";
-
-/** The watchlist panel is shown unless the user hid it. */
-function storedWatchlistVisible(): boolean {
-  try {
-    return localStorage.getItem(WATCHLIST_VISIBLE_KEY) !== "0";
-  } catch {
-    return true;
-  }
-}
 
 const sameId = (a: InstrumentId, b: InstrumentId) => a.source === b.source && a.symbol === b.symbol;
 
 export function App() {
   const lang = useLanguage(); // re-render everything when the language changes
-  const [themeName, setThemeName] = useState<ThemeName>(storedTheme);
+  const themeName = useSetting(settings, "appearance.theme");
   const [current, setCurrent] = useState<InstrumentId | null>(null);
   const [tf, setTf] = useState<TimeframeCode>("1h");
   const [logScale, setLogScale] = useState(false);
@@ -59,17 +42,30 @@ export function App() {
   const [savedVersion, setSavedVersion] = useState(0);
   /** The open search dialog and what ↵ does in it; null when closed. */
   const [searchMode, setSearchMode] = useState<SearchMode | null>(null);
-  const [watchlistVisible, setWatchlistVisible] = useState(storedWatchlistVisible);
+  const watchlistVisible = useSetting(settings, "layout.watchlistVisible");
   /** Waiting for the instrument list to open the default pair (first run). */
   const [waitingDefault, setWaitingDefault] = useState(true);
   const [indicators] = useState(() => indicatorStore(backend));
   const [indicatorsOpen, setIndicatorsOpen] = useState(false);
-  const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const [drawings] = useState(() => drawingStore(backend));
-  const [updates] = useState(() => updateStore(backend));
-  const [replay] = useState(() => replayStore(backend));
+  /** The open settings window's section; null when closed. */
+  const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
+  const [drawings] = useState(() => drawingStore(backend, settings));
+  const [updates] = useState(() => updateStore(backend, settings));
+  const [replay] = useState(() => replayStore(backend, settings));
   const [alerts] = useState(() => alertStore(backend));
   useEffect(() => alerts.state.start(), [alerts]);
+  const [modules] = useState(() => moduleStore(backend));
+  useEffect(() => modules.state.start(), [modules]);
+  // The sources of the modules that are off, as a stable key: their pairs show no live data.
+  const offKey = useSyncExternalStore(modules.subscribe, () =>
+    modules.state.list
+      .filter((m) => !m.enabled)
+      .flatMap((m) => m.sources)
+      .join(","),
+  );
+  const offSources = useMemo(() => offKey.split(",").filter(Boolean), [offKey]);
+  // The module to turn on when no module with pairs is on; null when one is.
+  const idleModule = useSyncExternalStore(modules.subscribe, () => modules.state.idleModule()?.id ?? null);
   // OS notifications of fired alerts are written in Rust, in the UI's language.
   useEffect(() => {
     backend.setLanguage(lang).catch((e: unknown) => console.error("setting the language failed", e));
@@ -122,23 +118,8 @@ export function App() {
   // A button clicked with the mouse shows no focus ring; one reached with Tab does.
   useEffect(() => markPointerFocus(), []);
 
-  const showWatchlist = (visible: boolean) => {
-    setWatchlistVisible(visible);
-    try {
-      localStorage.setItem(WATCHLIST_VISIBLE_KEY, visible ? "1" : "0");
-    } catch {
-      // No storage: the choice lasts for this session only.
-    }
-  };
-
-  const changeTheme = (name: ThemeName) => {
-    setThemeName(name);
-    try {
-      localStorage.setItem(THEME_KEY, name);
-    } catch {
-      // No storage: the choice lasts for this session only.
-    }
-  };
+  const showWatchlist = (visible: boolean) => void settings.set("layout.watchlistVisible", visible);
+  const changeTheme = (name: ThemeName) => void settings.set("appearance.theme", name);
 
   // Connection: the current state first, then every change.
   useEffect(() => {
@@ -213,17 +194,19 @@ export function App() {
     if (!watchlist.some((id) => sameId(id, i.id))) saveWatchlist([...watchlist, i.id]);
   };
 
-  // ? lists the keyboard shortcuts.
+  // ⌘, / Ctrl+, opens the settings; ? opens them on the keyboard shortcuts.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!helpKey(e)) return;
+      const section: SettingsSection | null = helpKey(e) ? "shortcuts" : settingsKey(e) ? "appearance" : null;
+      if (!section) return;
       e.preventDefault();
-      setShortcutsOpen(true);
+      // An open window keeps its section on ⌘, and moves to the shortcuts on ?.
+      setSettingsSection((open) => (open && section === "appearance" ? open : section));
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-  const closeShortcuts = useCallback(() => setShortcutsOpen(false), []);
+  const closeSettings = useCallback(() => setSettingsSection(null), []);
 
   // ⌘K / Ctrl+K opens the search from anywhere.
   useEffect(() => {
@@ -247,6 +230,8 @@ export function App() {
   );
 
   const theme = themeName === "dark" ? dark : light;
+  // Nothing is live for the open pair, or for any pair when none is open.
+  const moduleOff = current ? offSources.includes(current.source) : idleModule !== null;
   return (
     <div className="app">
       <TopBar
@@ -256,8 +241,10 @@ export function App() {
         logScale={logScale}
         onLogScale={setLogScale}
         connection={connection}
+        moduleOff={moduleOff}
         theme={themeName}
         onTheme={changeTheme}
+        onSettings={() => setSettingsSection("appearance")}
         onSearch={() => setSearchMode("open")}
         onIndicators={() => setIndicatorsOpen(true)}
         replayPhase={replayPhase}
@@ -272,7 +259,16 @@ export function App() {
       <div className="main">
         <DrawingToolbar store={drawings} />
         <div className="chart-col">
-          {!current && waitingDefault && (
+          {!current && idleModule && (
+            <div className="loading" data-testid="start-module-off">
+              <div className="title">{t("start.moduleOff", { name: moduleTitle(idleModule) })}</div>
+              <div className="detail">{t("start.moduleOff.detail")}</div>
+              <button type="button" className="text-button bordered" data-testid="start-module-off-settings" onClick={() => setSettingsSection("modules")}>
+                {t("banner.openSettings")}
+              </button>
+            </div>
+          )}
+          {!current && !idleModule && waitingDefault && (
             <Loading symbol={DEFAULT_SYMBOL} tf={tfLabel(tf)} source={sourceName("binance")} />
           )}
           {current && (
@@ -287,6 +283,8 @@ export function App() {
               drawings={drawings}
               replay={replay}
               alerts={alerts}
+              modules={modules}
+              onModuleSettings={() => setSettingsSection("modules")}
             />
           )}
         </div>
@@ -298,25 +296,44 @@ export function App() {
               savedVersion={savedVersion}
               current={current}
               replaying={replaying}
+              offSources={offSources}
               onOpen={openPair}
               onChange={saveWatchlist}
               onAdd={() => setSearchMode("add")}
               onHide={() => showWatchlist(false)}
             />
-            <AlertsPanel store={alerts} drawings={drawings} replaying={replaying} onOpen={openPair} />
+            <AlertsPanel store={alerts} drawings={drawings} replaying={replaying} offSources={offSources} onOpen={openPair} />
           </div>
         )}
         <AlertToast store={alerts} />
       </div>
-      <StatusBar source={sourceName(current?.source ?? "binance")} connection={connection} updates={updates} />
+      <StatusBar
+        source={sourceName(current?.source ?? "binance")}
+        connection={connection}
+        moduleOff={moduleOff}
+        updates={updates}
+      />
       {indicatorsOpen && (
         <IndicatorsDialog backend={backend} store={indicators} onClose={() => setIndicatorsOpen(false)} />
       )}
-      {shortcutsOpen && <ShortcutsDialog onClose={closeShortcuts} />}
+      {settingsSection && (
+        <Settings
+          section={settingsSection}
+          onSection={setSettingsSection}
+          onClose={closeSettings}
+          drawings={drawings}
+          replay={replay}
+          updates={updates}
+          modules={modules}
+          backend={backend}
+        />
+      )}
       {searchMode && (
         <SymbolSearch
           backend={backend}
           mode={searchMode}
+          offModule={idleModule}
+          onModuleSettings={() => setSettingsSection("modules")}
           onOpen={(i) => openPair(i.id)}
           onAdd={addToWatchlist}
           onClose={() => setSearchMode(null)}

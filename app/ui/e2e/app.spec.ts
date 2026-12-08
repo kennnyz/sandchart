@@ -24,6 +24,11 @@ async function storedWatchlist(page: Page): Promise<string[]> {
   );
 }
 
+/** The settings the mock has stored (the engine's table, in the app). */
+async function storedSettings(page: Page): Promise<Record<string, unknown>> {
+  return page.evaluate(() => JSON.parse(localStorage.getItem("sandchart.mock.settings") ?? "{}") as Record<string, unknown>);
+}
+
 async function shot(page: Page, info: TestInfo, name: string): Promise<void> {
   // Let fonts and the next frame settle so the capture is the steady state.
   await page.evaluate(() => document.fonts.ready.then(() => new Promise((r) => requestAnimationFrame(() => r(null)))));
@@ -199,20 +204,93 @@ test("theme_toggle_persists", async ({ page }) => {
   await page.reload();
   await expect(legend(page)).toHaveAttribute("data-time", /^\d+$/);
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-  expect(await page.evaluate(() => localStorage.getItem("sandchart.theme"))).toBe("light");
+  expect(await storedSettings(page)).toMatchObject({ "appearance.theme": "light" });
+});
+
+test("a_light_theme_starts_without_a_dark_frame", async ({ page }) => {
+  await openApp(page);
+  await page.getByTestId("theme-button").click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  // The theme of every frame from the page's first script on, until the chart is there.
+  await page.addInitScript(() => {
+    const seen: (string | null)[] = [];
+    (window as unknown as { __themes: typeof seen }).__themes = seen;
+    const frame = () => {
+      seen.push(document.documentElement?.dataset.theme ?? null);
+      if (seen.length < 600) requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  });
+  await page.reload();
+  await expect(legend(page)).toHaveAttribute("data-time", /^\d+$/);
+  const themes = await page.evaluate(() => (window as unknown as { __themes: (string | null)[] }).__themes);
+  // Before the app's script runs there is no theme yet and nothing drawn; after it, never dark.
+  expect(themes.at(-1)).toBe("light");
+  expect(themes).not.toContain("dark");
+});
+
+test("old_preferences_are_imported_once_and_removed", async ({ page }) => {
+  const OLD: Record<string, string> = {
+    "sandchart.theme": "light",
+    "sandchart.lang": "ru",
+    "sandchart.watchlist.visible": "0",
+    "sandchart.drawings.magnet": "1",
+    "sandchart.replay.qtyMode": "quote",
+    "sandchart.replay.resultsCollapsed": "1",
+    "sandchart.updates.auto": "0",
+  };
+  // Only on the first load: a later one must not bring them back.
+  await page.addInitScript((old) => {
+    if (localStorage.getItem("sandchart.mock.settings") !== null) return;
+    for (const [k, v] of Object.entries(old)) localStorage.setItem(k, v);
+  }, OLD);
+  await openApp(page);
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await expect(page.getByTestId("status-bar")).toContainText("подключено");
+  await expect(page.getByTestId("watchlist")).toHaveCount(0);
+  await expect(page.getByTestId("tool-magnet")).toHaveAttribute("aria-pressed", "true");
+  expect(await storedSettings(page)).toEqual({
+    "appearance.theme": "light",
+    "appearance.language": "ru",
+    "layout.watchlistVisible": false,
+    "chart.magnet": true,
+    "replay.qtyMode": "quote",
+    "replay.resultsCollapsed": true,
+    "updates.auto": false,
+    "meta.legacyImported": true,
+  });
+  const left = await page.evaluate((keys) => keys.filter((k) => localStorage.getItem(k) !== null), Object.keys(OLD));
+  expect(left).toEqual([]);
+
+  // A change made now is kept over a reload: nothing is imported a second time.
+  await page.getByTestId("theme-button").click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.reload();
+  await expect(legend(page)).toHaveAttribute("data-time", /^\d+$/);
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(page.getByTestId("status-bar")).toContainText("подключено");
+});
+
+test("a_setting_that_cannot_be_saved_goes_back", async ({ page }) => {
+  await openApp(page, "?mockLatency=10&mockSettingsError=1");
+  await page.getByTestId("theme-button").click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  expect(await storedSettings(page)).not.toHaveProperty("appearance.theme");
 });
 
 test("language_switch", async ({ page }) => {
   await openApp(page);
-  await expect(page.getByTestId("lang-button")).toHaveText("EN");
-  await page.getByTestId("lang-button").click();
-  await expect(page.getByTestId("lang-button")).toHaveText("RU");
+  await expect(page.getByTestId("status-bar")).toContainText("connected");
+  await page.getByTestId("settings-button").click();
+  await page.getByTestId("settings-language").getByRole("radio", { name: "Русский" }).click();
+  await page.keyboard.press("Escape");
   await expect(page.getByTestId("status-bar")).toContainText("подключено");
   await expect(page.getByTestId("watchlist")).toContainText("Список");
   // Legend letters are translated too.
   await expect(legend(page)).toContainText("Макс");
   await page.reload();
-  await expect(page.getByTestId("lang-button")).toHaveText("RU");
+  await expect(legend(page)).toHaveAttribute("data-time", /^\d+$/);
+  await expect(page.getByTestId("status-bar")).toContainText("подключено");
 });
 
 test("empty_watchlist_state", async ({ page }, info) => {
@@ -294,26 +372,30 @@ test("watchlist_can_be_hidden_and_shown", async ({ page }) => {
 test("question_mark_lists_the_keyboard_shortcuts_in_the_ui_language", async ({ page }) => {
   await openApp(page);
   await page.keyboard.press("Shift+Slash");
+  const window = page.getByTestId("settings");
   const sheet = page.getByTestId("shortcuts");
   await expect(sheet).toBeVisible();
-  await expect(sheet).toContainText("Keyboard shortcuts");
+  await expect(page.getByTestId("settings-tab-shortcuts")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("shortcuts-general")).toContainText("Settings");
   await expect(page.getByTestId("shortcuts-tools")).toContainText("Trend line");
   await expect(page.getByTestId("shortcuts-replay")).toContainText("⇧B");
   await expect(page.getByTestId("shortcuts-alerts")).toContainText("Price alert at the crosshair price");
   await page.keyboard.press("Escape");
-  await expect(sheet).toHaveCount(0);
+  await expect(window).toHaveCount(0);
 
   // Not while typing in a field.
   await page.getByTestId("symbol-button").click();
   await page.getByTestId("search").locator("input").press("Shift+Slash");
-  await expect(sheet).toHaveCount(0);
+  await expect(window).toHaveCount(0);
   await page.keyboard.press("Escape");
 
-  await page.getByTestId("lang-button").click();
+  // From another section it moves to the shortcuts, in the UI language.
+  await page.getByTestId("settings-button").click();
+  await page.getByTestId("settings-language").getByRole("radio", { name: "Русский" }).click();
   await page.keyboard.press("Shift+Slash");
-  await expect(sheet).toContainText("Горячие клавиши");
-  await sheet.getByRole("button").click();
-  await expect(sheet).toHaveCount(0);
+  await expect(page.getByTestId("shortcuts-tools")).toContainText("Инструменты рисования");
+  await page.getByTestId("settings-close").click();
+  await expect(window).toHaveCount(0);
 });
 
 test("the_watchlist_remove_button_never_covers_the_24h_change", async ({ page }) => {

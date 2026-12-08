@@ -1,5 +1,5 @@
 //! SQLite cache for instruments, candles, history-start markers, the watchlist, the chart
-//! indicators, drawings and alerts.
+//! indicators, drawings, alerts and the app's settings.
 //!
 //! All prices and volumes are stored as `INTEGER` ticks; floats never touch the database.
 
@@ -248,18 +248,21 @@ impl Store {
     }
 
     /// Case-insensitive symbol search: exact match first, then prefix, then substring;
-    /// ties are ordered by symbol.
+    /// ties are ordered by symbol. Instruments of the sources in `except` are left out.
     pub fn search_instruments(
         &self,
         query: &str,
         limit: usize,
+        except: &[&str],
     ) -> Result<Vec<Instrument>, StoreError> {
         let limit = limit_to_i64(limit)?;
         let q = query.to_lowercase();
+        let except = serde_json::to_string(except)?;
         let mut stmt = self.conn.prepare_cached(
             "SELECT source, symbol, base, quote, price_scale, qty_scale
              FROM instruments
              WHERE instr(lower(symbol), ?1) > 0
+               AND source NOT IN (SELECT value FROM json_each(?3))
              ORDER BY CASE
                         WHEN lower(symbol) = ?1 THEN 0
                         WHEN instr(lower(symbol), ?1) = 1 THEN 1
@@ -268,7 +271,7 @@ impl Store {
                       symbol, source
              LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![q, limit], instrument_from_row)?;
+        let rows = stmt.query_map(params![q, limit, except], instrument_from_row)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -421,6 +424,73 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// How many candles of `sources` are stored, over every pair and timeframe.
+    pub fn candle_count(&self, sources: &[&str]) -> Result<u64, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT COUNT(*) FROM candles WHERE source = ?1")?;
+        let mut total = 0u64;
+        for source in sources {
+            let n: i64 = stmt.query_row(params![source], |row| row.get(0))?;
+            total += u64::try_from(n).unwrap_or(0);
+        }
+        Ok(total)
+    }
+
+    /// Removes every candle and history-start marker of `sources`, atomically, and
+    /// returns how many candles went. Instruments, drawings, alerts and the watchlist stay.
+    pub fn delete_market_data(&mut self, sources: &[&str]) -> Result<u64, StoreError> {
+        let tx = write(&mut self.conn)?;
+        let mut candles = 0usize;
+        for source in sources {
+            candles += tx.execute("DELETE FROM candles WHERE source = ?1", params![source])?;
+            tx.execute(
+                "DELETE FROM history_start WHERE source = ?1",
+                params![source],
+            )?;
+        }
+        tx.commit()?;
+        Ok(candles as u64)
+    }
+
+    /// Every stored setting as `(key, JSON text)`, ordered by key. A key the user never
+    /// set has no row.
+    pub fn settings(&self) -> Result<Vec<(String, String)>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT key, value FROM settings ORDER BY key")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Writes settings as `(key, JSON text)` in one transaction and returns how many of
+    /// `items` were written, in their order. With `keep_existing` a key that already has
+    /// a row is left as it is. `now` is milliseconds since the epoch.
+    pub fn set_settings(
+        &mut self,
+        items: &[(&str, &str)],
+        now: i64,
+        keep_existing: bool,
+    ) -> Result<Vec<bool>, StoreError> {
+        let tx = write(&mut self.conn)?;
+        let mut written = Vec::with_capacity(items.len());
+        {
+            let mut stmt = tx.prepare_cached(if keep_existing {
+                "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (key) DO NOTHING"
+            } else {
+                "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value,
+                                                 updated_at = excluded.updated_at"
+            })?;
+            for (key, value) in items {
+                written.push(stmt.execute(params![key, value, now])? > 0);
+            }
+        }
+        tx.commit()?;
+        Ok(written)
     }
 
     pub fn watchlist(&self) -> Result<Vec<InstrumentId>, StoreError> {
