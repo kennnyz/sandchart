@@ -471,6 +471,7 @@
   "modules.clear.title": "Удалить кэш свечей модуля «{name}»?",
   "modules.clear.text": "Будет удалено свечей: {n}. Список пар, рисунки и алерты останутся. Отменить это нельзя.",
   "modules.clear.cancel": "Отмена",
+  "modules.clear.done": "Удалено свечей: {n}.",
   "modules.failed": "Не удалось изменить модуль: {error}",
   "modules.loadFailed": "Не удалось загрузить модули: {error}",
   "host.purpose.market_data": "Пары, свечи, котировки",

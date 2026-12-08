@@ -156,11 +156,27 @@ test("clears_the_data_of_a_module_that_is_off_after_a_confirmation", async ({ pa
   await page.keyboard.press("Enter");
   await expect(ask).toHaveCount(0);
   await expect(page.getByTestId("module-meta-binance")).toContainText("Candles: 200 000");
+  await expect(clear).toBeFocused();
 
+  // Esc takes the question back, not the whole window.
+  await page.keyboard.press("Enter");
+  await expect(ask).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(ask).toHaveCount(0);
+  await expect(page.getByTestId("settings")).toBeVisible();
+  await expect(clear).toBeFocused();
+  await expect(page.getByTestId("module-meta-binance")).toContainText("Candles: 200 000");
+
+  const status = page.getByTestId("module-status-binance");
+  await expect(status).toHaveText("");
   await clear.click();
   await page.getByTestId("module-clear-ok-binance").click();
   await expect(page.getByTestId("module-meta-binance")).toHaveText("Hosts: 10 · No cached data");
   await expect(clear).toBeDisabled();
+  // The result is announced, and the focus is on the switch, not lost with the button.
+  await expect(status).toHaveText("Candles deleted: 200 000.");
+  await expect(status).toHaveAttribute("aria-live", "polite");
+  await expect(toggle(page, "binance")).toBeFocused();
   // The chart is empty now, and still says why.
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("module-off")).toContainText("The Binance spot module is off. No cached candles for this chart.");

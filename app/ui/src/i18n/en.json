@@ -471,6 +471,7 @@
   "modules.clear.title": "Delete the cached candles of {name}?",
   "modules.clear.text": "Candles to delete: {n}. Your watchlist, drawings and alerts stay. This cannot be undone.",
   "modules.clear.cancel": "Cancel",
+  "modules.clear.done": "Candles deleted: {n}.",
   "modules.failed": "Could not change the module: {error}",
   "modules.loadFailed": "Could not load the modules: {error}",
   "host.purpose.market_data": "Pairs, candles, quotes",

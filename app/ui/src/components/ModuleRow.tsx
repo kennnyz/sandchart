@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ModuleHost, ModuleInfo } from "../backend/types";
 import { t } from "../i18n";
 import { moduleTitle, optional } from "../labels";
@@ -30,6 +30,45 @@ export interface ModuleRowProps {
 export function ModuleRow({ module: m, modules, autoCheck }: ModuleRowProps) {
   const [open, setOpen] = useState(false);
   const [asking, setAsking] = useState(false);
+  /** What the last clearing deleted, for the live region. */
+  const [cleared, setCleared] = useState("");
+  // The question's buttons go away with it: focus moves to a control that stays.
+  const [focusOn, setFocusOn] = useState<{ el: "clear" | "switch" } | null>(null);
+  const clearRef = useRef<HTMLButtonElement>(null);
+  const switchRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (focusOn) (focusOn.el === "clear" ? clearRef : switchRef).current?.focus();
+  }, [focusOn]);
+  useEffect(() => {
+    if (m.enabled) setCleared("");
+  }, [m.enabled]);
+  const cancel = () => {
+    setAsking(false);
+    setFocusOn({ el: "clear" });
+  };
+  // Esc answers the question only. Caught on the window before the settings' own listener,
+  // which would close the whole window.
+  useEffect(() => {
+    if (!asking) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      cancel();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [asking]);
+  const confirm = () => {
+    const n = formatCount(m.candles);
+    setAsking(false);
+    void modules.clear(m.id).then(() => {
+      // Refused: the button is still there.
+      if (modules.error !== null) return setFocusOn({ el: "clear" });
+      setCleared(t("modules.clear.done", { n }));
+      setFocusOn({ el: "switch" });
+    });
+  };
   const title = moduleTitle(m.id);
   const desc = optional(`module.${m.id}.desc`);
   const busy = modules.busy.has(m.id);
@@ -67,6 +106,7 @@ export function ModuleRow({ module: m, modules, autoCheck }: ModuleRowProps) {
         ) : (
           <button
             type="button"
+            ref={switchRef}
             className="settings-switch module-switch"
             role="switch"
             aria-checked={m.enabled}
@@ -110,17 +150,14 @@ export function ModuleRow({ module: m, modules, autoCheck }: ModuleRowProps) {
                   <div className="settings-hint">{t("modules.clear.text", { n: formatCount(m.candles) })}</div>
                 </div>
                 {/* Focus is on Cancel: Enter must not delete by accident. */}
-                <button type="button" className="text-button" autoFocus data-testid={`module-clear-cancel-${m.id}`} onClick={() => setAsking(false)}>
+                <button type="button" className="text-button" autoFocus data-testid={`module-clear-cancel-${m.id}`} onClick={cancel}>
                   {t("modules.clear.cancel")}
                 </button>
                 <button
                   type="button"
                   className="text-button bordered"
                   data-testid={`module-clear-ok-${m.id}`}
-                  onClick={() => {
-                    setAsking(false);
-                    void modules.clear(m.id);
-                  }}
+                  onClick={confirm}
                 >
                   {t("modules.clear")}
                 </button>
@@ -128,6 +165,7 @@ export function ModuleRow({ module: m, modules, autoCheck }: ModuleRowProps) {
             ) : (
               <div className="module-clear">
                 <button
+                  ref={clearRef}
                   type="button"
                   className="text-button bordered"
                   disabled={m.enabled || m.candles === 0 || busy}
@@ -137,6 +175,9 @@ export function ModuleRow({ module: m, modules, autoCheck }: ModuleRowProps) {
                   {t("modules.clear")}
                 </button>
                 {m.enabled && <span className="settings-hint">{t("modules.clear.hint")}</span>}
+                <span className="settings-hint" role="status" aria-live="polite" data-testid={`module-status-${m.id}`}>
+                  {cleared}
+                </span>
               </div>
             ))}
         </div>
