@@ -522,6 +522,40 @@ pub async fn replay_open(
 
 /// The first bytes of every PNG file.
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+/// A chart image is at most this many bytes: the UI's images are far smaller (16 Mpx, mostly flat colour).
+const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
+/// A chart image has at most this many pixels; the UI caps its images at 16 million, this leaves room for rounding.
+const MAX_SNAPSHOT_PIXELS: u64 = 20_000_000;
+
+/// Checks a chart image before it is written or decoded: a PNG within the byte and pixel limits,
+/// its size read from the IHDR chunk that follows the signature.
+fn check_snapshot(bytes: &[u8]) -> Result<(), ProblemDto> {
+    if bytes.len() > MAX_SNAPSHOT_BYTES {
+        return Err(ProblemDto::other(format!(
+            "the image is {} MiB; the limit is {} MiB",
+            bytes.len() / (1024 * 1024),
+            MAX_SNAPSHOT_BYTES / (1024 * 1024)
+        )));
+    }
+    if !bytes.starts_with(PNG_SIGNATURE) || bytes.len() < 24 || &bytes[12..16] != b"IHDR" {
+        return Err(ProblemDto::other("the image is not a PNG file"));
+    }
+    let dim = |at: usize| {
+        u64::from(u32::from_be_bytes([
+            bytes[at],
+            bytes[at + 1],
+            bytes[at + 2],
+            bytes[at + 3],
+        ]))
+    };
+    let (w, h) = (dim(16), dim(20));
+    if w * h > MAX_SNAPSHOT_PIXELS {
+        return Err(ProblemDto::other(format!(
+            "the image is {w} × {h} pixels; the limit is {MAX_SNAPSHOT_PIXELS} pixels"
+        )));
+    }
+    Ok(())
+}
 
 /// A file name the save panel can suggest: letters, digits, `.`, `-` and `_` of `raw`, at most
 /// 100 of them, ending in `.png`; `chart.png` when nothing is left.
@@ -548,9 +582,7 @@ pub async fn snapshot_save(app: AppHandle, request: Request<'_>) -> CmdResult<Op
     let InvokeBody::Raw(bytes) = request.body() else {
         return Err(ProblemDto::other("the image must be sent as raw bytes"));
     };
-    if !bytes.starts_with(PNG_SIGNATURE) {
-        return Err(ProblemDto::other("the image is not a PNG file"));
-    }
+    check_snapshot(bytes)?;
     let name = snapshot_file_name(
         request
             .headers()
@@ -585,9 +617,7 @@ pub async fn snapshot_copy(app: AppHandle, request: Request<'_>) -> CmdResult<()
     let InvokeBody::Raw(bytes) = request.body() else {
         return Err(ProblemDto::other("the image must be sent as raw bytes"));
     };
-    if !bytes.starts_with(PNG_SIGNATURE) {
-        return Err(ProblemDto::other("the image is not a PNG file"));
-    }
+    check_snapshot(bytes)?;
     let bytes = bytes.clone();
     spawn_blocking(move || {
         let image = Image::from_bytes(&bytes).map_err(ProblemDto::other)?;
@@ -793,6 +823,32 @@ mod tests {
         assert!(check_module_size(&[0; 16]).is_ok());
         let err = check_module_size(&vec![0; MAX_MODULE_BYTES + 1]).unwrap_err();
         assert!(err.message.contains("20 MiB"));
+    }
+
+    /// A PNG signature and an IHDR chunk header for `w` × `h`, padded to `len` bytes.
+    fn png_head(w: u32, h: u32, len: usize) -> Vec<u8> {
+        let mut b = PNG_SIGNATURE.to_vec();
+        b.extend_from_slice(&13u32.to_be_bytes());
+        b.extend_from_slice(b"IHDR");
+        b.extend_from_slice(&w.to_be_bytes());
+        b.extend_from_slice(&h.to_be_bytes());
+        b.resize(len.max(b.len()), 0);
+        b
+    }
+
+    #[test]
+    fn snapshots_past_the_limits_are_refused() {
+        assert!(check_snapshot(&png_head(2880, 1800, 1000)).is_ok());
+        let big = check_snapshot(&png_head(100, 100, MAX_SNAPSHOT_BYTES + 1)).unwrap_err();
+        assert!(big.message.contains("32 MiB"), "{}", big.message);
+        let wide = check_snapshot(&png_head(100_000, 100_000, 1000)).unwrap_err();
+        assert!(
+            wide.message.contains("100000 × 100000 pixels"),
+            "{}",
+            wide.message
+        );
+        assert!(check_snapshot(b"GIF89a").is_err());
+        assert!(check_snapshot(PNG_SIGNATURE).is_err());
     }
 
     #[test]
