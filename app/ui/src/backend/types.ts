@@ -644,6 +644,10 @@ export interface Backend {
   /** Checks a `.replay` file and opens it as the session; resolves to the state with every revealed bar. */
   replayOpen(bytes: Uint8Array): Promise<ReplayState>;
   replayExit(): Promise<void>;
+  /** Saves a PNG of the chart under a name the user picks, `name` the proposal; resolves to where, or null when cancelled. */
+  snapshotSave(png: Uint8Array, name: string): Promise<string | null>;
+  /** Puts a PNG of the chart on the clipboard. */
+  snapshotCopy(png: Uint8Array): Promise<void>;
   /** What the session's marks leave on the chart at its cut, with the `marksVersion` it is at; `tf` is the chart's timeframe. */
   replayMarks(tf: TimeframeCode): Promise<{ version: string; view: MarksView }>;
   /** The indicators the session's marks switched on, over its revealed bars of `tf` from `fromTime` on; the instance is the mark id. */

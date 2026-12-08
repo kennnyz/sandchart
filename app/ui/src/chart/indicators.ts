@@ -34,18 +34,33 @@ export function alignOffset(seriesTime: Float64Array, count: number, firstTime: 
   return null;
 }
 
-/** Own panes stacked under the price plot, tops relative to the plot top. */
-export function layoutPanes(plotH: number, ownCount: number): { priceH: number; panes: { top: number; height: number }[] } {
+interface PaneRect {
+  top: number;
+  height: number;
+}
+
+/**
+ * The volume pane (when `volumeH` > 0) and the own indicator panes stacked under the price
+ * plot, tops relative to the plot top. Together they take at most 60 % of the plot: past
+ * that every pane shrinks in the same proportion.
+ */
+export function layoutPanes(
+  plotH: number,
+  ownCount: number,
+  volumeH = 0,
+): { priceH: number; volume: PaneRect | null; panes: PaneRect[] } {
   const h = Math.max(0, plotH);
-  if (ownCount <= 0) return { priceH: h, panes: [] };
-  const height =
-    OWN_PANE_HEIGHT * ownCount > OWN_PANES_MAX_SHARE * h
-      ? Math.floor((OWN_PANES_MAX_SHARE * h) / ownCount)
-      : OWN_PANE_HEIGHT;
-  const priceH = h - height * ownCount;
-  const panes: { top: number; height: number }[] = [];
-  for (let i = 0; i < ownCount; i++) panes.push({ top: priceH + i * height, height });
-  return { priceH, panes };
+  const own = Math.max(0, ownCount);
+  const total = volumeH + OWN_PANE_HEIGHT * own;
+  if (total <= 0) return { priceH: h, volume: null, panes: [] };
+  const max = OWN_PANES_MAX_SHARE * h;
+  const fit = (base: number) => (total > max ? Math.floor((max * base) / total) : base);
+  const vh = volumeH > 0 ? fit(volumeH) : 0;
+  const height = fit(OWN_PANE_HEIGHT);
+  const priceH = h - vh - height * own;
+  const panes: PaneRect[] = [];
+  for (let i = 0; i < own; i++) panes.push({ top: priceH + vh + i * height, height });
+  return { priceH, volume: volumeH > 0 ? { top: priceH, height: vh } : null, panes };
 }
 
 /** True when the layer has anything to draw in an own pane (so it gets one). */

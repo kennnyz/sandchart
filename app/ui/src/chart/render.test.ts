@@ -2,10 +2,11 @@ import { describe, expect, it } from "vitest";
 import type { SeriesSpec } from "../backend/types";
 import { formatPrice } from "./format";
 import type { IndicatorLayer } from "./indicators";
-import { draw, drawOverlay, priceAxisWidth, RenderBuffers, type FrameInput, type Series } from "./render";
+import { draw, drawCountdown, drawOverlay, priceAxisWidth, RenderBuffers, type FrameInput, type Series } from "./render";
 import type { IndicatorFrame } from "./renderIndicators";
 import { PriceScale } from "./scale";
 import { dark } from "./theme";
+import { chartType } from "./types/registry";
 import { xToIndex } from "./viewport";
 
 /** A 2D context that records property writes and method calls, in order. */
@@ -80,6 +81,8 @@ describe("draw order", () => {
         height: 426,
         axisWidth: 72,
         series,
+        shown: series,
+        type: chartType("candles"),
         view: { barWidth: 10, rightIndex: n - 1 },
         scale: new PriceScale(80, 130, 400, "linear"),
         priceDecimals: 0,
@@ -115,13 +118,16 @@ function flatSeries(n: number): Series {
 
 function frame(ctx: CanvasRenderingContext2D): FrameInput {
   const n = 200;
+  const series = flatSeries(n);
   return {
     ctx,
     dpr: 1,
     width: 500,
     height: 426,
     axisWidth: 72,
-    series: flatSeries(n),
+    series,
+    shown: series,
+    type: chartType("candles"),
     view: { barWidth: 10, rightIndex: n - 1 },
     scale: new PriceScale(80, 130, 400, "linear"),
     priceDecimals: 0,
@@ -181,5 +187,163 @@ describe("overlay", () => {
     expect(ops).toContain("call:clearRect");
     expect(ops).not.toContain("call:stroke");
     expect(ops).not.toContain("call:fillText");
+  });
+});
+
+/** A context that records every call with its arguments and every property write, as one string. */
+function fullRecorder(): { ctx: CanvasRenderingContext2D; text: () => string } {
+  const ops: string[] = [];
+  const target: Record<string, unknown> = {};
+  const ctx = new Proxy(target, {
+    get(_, key: string) {
+      if (key in target) return target[key];
+      return (...args: unknown[]) => {
+        ops.push(`${key}(${args.map(String).join(",")})`);
+        return key === "measureText" ? { width: String(args[0]).length * 7 } : undefined;
+      };
+    },
+    set(_, key: string, value: unknown) {
+      ops.push(`${key}=${String(value)}`);
+      target[key] = value;
+      return true;
+    },
+  });
+  return { ctx: ctx as unknown as CanvasRenderingContext2D, text: () => ops.join("\n") };
+}
+
+/** FNV-1a over the UTF-16 units: a short fingerprint of a long call sequence. */
+function fingerprint(s: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16);
+}
+
+/** 300 bars that rise and fall, with volume, so both candle sides and the volume are drawn. */
+function wavySeries(n: number): Series {
+  const s = flatSeries(n);
+  for (let i = 0; i < n; i++) {
+    const mid = 10_000 + Math.round(800 * Math.sin(i / 9) + 37 * ((i * 7) % 11));
+    const open = mid + ((i * 13) % 17) - 8;
+    const close = mid + ((i * 29) % 23) - 11;
+    s.open[i] = open;
+    s.close[i] = close;
+    s.high[i] = Math.max(open, close) + ((i * 5) % 31);
+    s.low[i] = Math.min(open, close) - ((i * 3) % 29);
+    s.volume[i] = 100 + ((i * 37) % 400);
+  }
+  return s;
+}
+
+function defaultFrame(ctx: CanvasRenderingContext2D, barWidth: number): FrameInput {
+  const n = 300;
+  const series = wavySeries(n);
+  return {
+    ctx,
+    dpr: 2,
+    width: 1300,
+    height: 626,
+    axisWidth: 72,
+    series,
+    shown: series,
+    type: chartType("candles"),
+    view: { barWidth, rightIndex: n - 1 },
+    scale: new PriceScale(8_900, 11_200, 600, "linear"),
+    priceDecimals: 1,
+    tf: "1h",
+    historyStart: null,
+    theme: dark,
+    indicators: null,
+  };
+}
+
+describe("default candles", () => {
+  // Recorded before the volume and the chart types moved out of `draw`: the default chart
+  // (candles, volume over the price) must keep every pixel.
+  it("draws the same calls with bars of 4 px", () => {
+    const { ctx, text } = fullRecorder();
+    draw(defaultFrame(ctx, 4), new RenderBuffers());
+    expect(fingerprint(text())).toBe("f3f3b163");
+  });
+
+  it("draws the same calls on the dense path", () => {
+    const { ctx, text } = fullRecorder();
+    draw(defaultFrame(ctx, 0.75), new RenderBuffers());
+    expect(fingerprint(text())).toBe("69ccc5e8");
+  });
+});
+
+describe("volume modes", () => {
+  const volumeFills = (text: string) => text.split("\n").filter((op) => op === `fillStyle=${dark.volumeUp}`).length;
+
+  // The volume colour is also the muted one, so counts are compared with the frame over the price.
+  const overlayFills = (() => {
+    const { ctx, text } = fullRecorder();
+    draw(defaultFrame(ctx, 4), new RenderBuffers());
+    return volumeFills(text());
+  })();
+
+  it("hidden draws no volume", () => {
+    const { ctx, text } = fullRecorder();
+    draw({ ...defaultFrame(ctx, 4), volume: "hidden" }, new RenderBuffers());
+    expect(volumeFills(text())).toBe(overlayFills - 1);
+  });
+
+  it("a pane scales to the largest volume on screen and labels it", () => {
+    const { ctx, text } = fullRecorder();
+    const indicators: IndicatorFrame = {
+      layers: [],
+      offsets: [],
+      tickMul: 1,
+      priceH: 510,
+      volume: { top: 510, height: 90 },
+      panes: [],
+    };
+    const buf = new RenderBuffers();
+    const f: FrameInput = { ...defaultFrame(ctx, 4), indicators, volume: "pane", qtyScale: 0 };
+    draw(f, buf);
+    expect(volumeFills(text())).toBe(overlayFills);
+    expect(buf.volumeMax).toBe(499);
+    const ops = text().split("\n");
+    expect(ops.some((op) => op.startsWith("fillText(499,"))).toBe(true);
+    expect(ops.some((op) => op.startsWith("fillText(250,"))).toBe(true);
+
+    // The crosshair in the pane reads the volume at its row: a quarter of the way up the bars is a quarter of the largest.
+    const over = fullRecorder();
+    drawOverlay(f, over.ctx, { x: 100, y: 510 + 10 + 60, index: 10 }, buf);
+    expect(over.text().split("\n").some((op) => op.startsWith("fillText(125,"))).toBe(true);
+  });
+});
+
+describe("countdown", () => {
+  it("grows the last-price label to two lines and the overlay writes the second", () => {
+    const f = defaultFrame(fullRecorder().ctx, 4);
+    const lastY = f.scale.toY(f.series.close[f.series.count - 1]!);
+    const buf = new RenderBuffers();
+    const base = fullRecorder();
+    draw({ ...f, ctx: base.ctx, countdown: true }, buf);
+    // Under the price: the 14 px line's centre is 16 px below the price row.
+    expect(buf.countdownY).toBeCloseTo(lastY + 16, 6);
+    expect(base.text()).toContain(`fillRect(2456,${Math.round((lastY - 9) * 2)},144,64)`);
+    const over = fullRecorder();
+    drawCountdown(over.ctx, f, buf, "41:07");
+    expect(over.text()).toContain(`fillText(41:07,2472,${Math.round((lastY + 16) * 2 - 14) + 14})`);
+
+    // Without it nothing is left for the overlay.
+    const plain = new RenderBuffers();
+    draw(f, plain);
+    expect(plain.countdownY).toBeNaN();
+  });
+
+  it("opens upwards at the bottom of the price plot", () => {
+    const f = defaultFrame(fullRecorder().ctx, 4);
+    const last = f.series.close[f.series.count - 1]!;
+    // The scale puts the last close 5 px over the bottom.
+    const scale = new PriceScale(last - 5 * (2300 / 600), last - 5 * (2300 / 600) + 2300, 600, "linear");
+    const buf = new RenderBuffers();
+    draw({ ...f, scale, countdown: true }, buf);
+    expect(buf.countdownY).toBeCloseTo(scale.toY(last) - 16, 6);
   });
 });

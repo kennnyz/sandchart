@@ -104,6 +104,13 @@ select:focus-visible {
 .down {
   color: var(--down);
 }
+/* A price's direction: the number colours, or a coloured candle preset's (App sets them). */
+.rise {
+  color: var(--rise, var(--up));
+}
+.fall {
+  color: var(--fall, var(--down));
+}
 
 /* ---- Window regions ---- */
 
@@ -332,6 +339,59 @@ select:focus-visible {
 }
 .spacer {
   flex: 1;
+}
+/* Below 1180 px the top bar would not fit in 1024 px with full labels: Indicators and Replay keep
+   only their icons and the connection only its dot; each says its name in a tooltip. */
+.connection .conn-icon {
+  display: none;
+}
+@media (max-width: 1179px) {
+  .topbar .topbar-label {
+    display: none;
+  }
+  /* A 28 px target with an icon per state: Wifi live, turning arrows while connecting, struck Wifi offline, power off for a module that is off. */
+  .connection {
+    justify-content: center;
+    min-width: 28px;
+    height: 28px;
+    margin-right: 4px;
+    border-radius: 5px;
+  }
+  .connection .dot {
+    display: none;
+  }
+  .connection .conn-icon {
+    display: block;
+  }
+  .connection[data-state="connected"] {
+    color: var(--fg);
+  }
+  .connection[data-state="connecting"],
+  .connection[data-state="reconnecting"] {
+    color: var(--fg);
+    background: var(--fg-8);
+  }
+  .connection[data-state="connecting"] .conn-icon,
+  .connection[data-state="reconnecting"] .conn-icon {
+    animation: conn-spin 1.6s linear infinite;
+  }
+  .connection[data-state="offline"] {
+    color: var(--down);
+    background: var(--fg-8);
+  }
+  .connection[data-state="off"] {
+    color: var(--muted);
+  }
+}
+@keyframes conn-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .connection .conn-icon {
+    animation: none !important;
+  }
 }
 .connection {
   display: flex;
@@ -1108,7 +1168,9 @@ button:disabled {
 .settings {
   top: 72px;
   width: 760px;
-  height: min(520px, calc(100vh - 120px));
+  /* Grows with the window, so every section fits on a usual screen; a fixed height
+     keeps the window still when the section changes. */
+  height: min(720px, calc(100vh - 120px));
   max-height: none;
 }
 .settings-main {
@@ -1144,6 +1206,13 @@ button:disabled {
   min-width: 0;
   overflow-y: auto;
   padding: 4px 8px 12px;
+  /* A shade at an edge with more to scroll: the covers move with the content and
+     hide the shades once an end is reached. */
+  background:
+    linear-gradient(var(--panel) 30%, transparent) top / 100% 24px no-repeat local,
+    linear-gradient(transparent, var(--panel) 70%) bottom / 100% 24px no-repeat local,
+    linear-gradient(color-mix(in srgb, var(--fg) 16%, transparent), transparent) top / 100% 16px no-repeat scroll,
+    linear-gradient(transparent, color-mix(in srgb, var(--fg) 16%, transparent)) bottom / 100% 16px no-repeat scroll;
 }
 .settings-fields {
   margin: 0;
@@ -1210,6 +1279,16 @@ button.settings-row:hover {
   margin: 12px 8px 0;
   font-size: 12px;
   color: var(--muted);
+}
+.candle-sample {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 0 8px 8px;
+}
+.candle-sample svg {
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1px var(--line);
 }
 .settings-panel .ind-section {
   padding-left: 8px;
@@ -1367,6 +1446,31 @@ button.settings-row:hover {
 }
 
 /* Legend rows sit on the chart; only the rows themselves take the pointer. */
+/* Chart appearance (design 03). */
+.chart-type-button {
+  min-width: 40px;
+  color: var(--fg);
+}
+.chart-notice {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  height: 26px;
+  padding: 0 2px 0 8px;
+  border: 1px solid var(--fg-8);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--fg);
+  font-family: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 12px;
+  width: max-content;
+}
+.chart-notice .text-button {
+  color: var(--fg);
+  font-weight: 600;
+}
 .ind-legend {
   position: absolute;
   z-index: 1;
@@ -2383,6 +2487,75 @@ button.settings-row:hover {
 }
 .ctx-menu-key {
   font: inherit;
+  font-size: 11px;
+  color: var(--muted);
+}
+.ctx-menu-item.checked {
+  background: var(--fg-8);
+}
+.ctx-menu-item svg.ctx-menu-check {
+  color: var(--fg);
+}
+.ctx-menu-sep {
+  height: 1px;
+  margin: 3px 4px;
+  background: var(--line);
+}
+.statusbar .status-notice {
+  color: var(--fg);
+}
+/* The timeframe window: small, over the chart, without darkening it. */
+.scrim.interval-scrim {
+  background: transparent;
+}
+.interval {
+  position: absolute;
+  top: 96px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 220px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+.interval-title {
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.interval input {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 15px;
+  outline: none;
+}
+.interval input:focus {
+  border-color: var(--muted);
+}
+.interval-meaning {
+  min-height: 16px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--fg);
+}
+.interval-meaning[data-ok="false"] {
+  color: var(--muted);
+}
+.interval-choices {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--muted);
+}
+.interval-hint {
+  margin-top: 10px;
   font-size: 11px;
   color: var(--muted);
 }

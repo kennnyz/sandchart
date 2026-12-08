@@ -1,6 +1,6 @@
-// Every value comes from the Design Reference. Candles are monochrome; colour
-// appears only in numbers (`up` / `down`), in indicator series, in price alert levels and in
-// replay order lines.
+// Every value comes from the Design Reference. Candles are monochrome by default (a coloured
+// preset replaces them, `candleColors.ts`); colour appears in numbers (`up` / `down`), in
+// indicator series, in price alert levels and in replay order lines.
 
 export interface CandleStyle {
   body: string;
@@ -20,13 +20,21 @@ export interface ChartTheme {
   fg: string;
   /** Axis text, secondary labels, crosshair lines. */
   muted: string;
-  /** Number colours: change, P&L. */
+  /** Number colours: P&L, errors. */
   up: string;
   down: string;
+  /** Colours of a price's direction (the legend's and the watchlist's change, the ruler): the number colours, or a coloured preset's candles. */
+  rise: string;
+  fall: string;
   upCandle: CandleStyle;
   downCandle: CandleStyle;
-  volume: string;
+  /** Volume bars of rising and falling candles: one grey in monochrome, the candle outlines in a coloured preset. */
+  volumeUp: string;
+  volumeDown: string;
   volumeOpacity: number;
+  /** The line and the area chart types: neutral, so they take no palette slot. */
+  series: string;
+  areaOpacity: number;
   /** Background of the crosshair labels on both axes; text is `fg`. */
   crosshairLabelBg: string;
   /** Last-price label: `fg` background with `bg` text; the dashed line is `muted`. */
@@ -64,11 +72,16 @@ export const dark: ChartTheme = {
   muted: "#A1A1A6",
   up: "#56B683",
   down: "#F18169",
+  rise: "#56B683",
+  fall: "#F18169",
   upCandle: { body: "#9A9A9A", border: "#BBBBBB", wick: "#888888" },
   // Hollow: the body is the chart ground.
   downCandle: { body: "#1A1A1A", border: "#8A8A8E", wick: "#666666" },
-  volume: "#8A8A8E",
+  volumeUp: "#8A8A8E",
+  volumeDown: "#8A8A8E",
   volumeOpacity: 0.22,
+  series: "#CFCFCF",
+  areaOpacity: 0.1,
   crosshairLabelBg: "#3E3E3E",
   lastPriceBg: "#F2F2F2",
   lastPriceText: "#1A1A1A",
@@ -92,10 +105,15 @@ export const light: ChartTheme = {
   muted: "#6B6B70",
   up: "#1E8E5A",
   down: "#D1493B",
+  rise: "#1E8E5A",
+  fall: "#D1493B",
   upCandle: { body: "#FFFFFF", border: "#111111", wick: "#111111" },
   downCandle: { body: "#111111", border: "#111111", wick: "#111111" },
-  volume: "#111111",
+  volumeUp: "#111111",
+  volumeDown: "#111111",
   volumeOpacity: 0.12,
+  series: "#111111",
+  areaOpacity: 0.08,
   crosshairLabelBg: "#E5E5E5",
   lastPriceBg: "#111111",
   lastPriceText: "#FFFFFF",

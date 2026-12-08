@@ -169,6 +169,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .manage(UpdaterState::default())
         .setup(|app| {
             let dirs = directories::ProjectDirs::from("", "", "Sandchart")
@@ -279,6 +280,8 @@ fn main() {
             commands::replay_save,
             commands::replay_open,
             commands::replay_exit,
+            commands::snapshot_save,
+            commands::snapshot_copy,
             commands::replay_marks,
             commands::replay_mark_indicators,
             commands::agent_sessions,

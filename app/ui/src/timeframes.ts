@@ -54,3 +54,23 @@ export function buildsFrom(tf: TimeframeCode, base: TimeframeCode): boolean {
   if (ms === null) return DAY % b === 0;
   return ms > b && ms % b === 0 && (tf === "1w" ? MONDAY : 0) % b === 0;
 }
+
+/**
+ * The timeframe a typed text names, if `available` has it: "15" and "15m" are minutes, minutes
+ * that make whole hours or days become them ("60" is 1h, "1440" is 1d), h, d and w in either
+ * case, "1M" a month (only the capital M). A zero or a leading zero names nothing.
+ */
+export function parseInterval(text: string, available: readonly TimeframeCode[]): TimeframeCode | null {
+  const m = /^([1-9][0-9]{0,5})([mMhHdDwW]?)$/.exec(text.trim());
+  if (!m) return null;
+  const n = Number(m[1]);
+  const unit = m[2]!;
+  const has = (c: string): c is TimeframeCode => (available as readonly string[]).includes(c);
+  if (unit === "M") return has(`${n}M`) ? (`${n}M` as TimeframeCode) : null;
+  if (unit === "" || unit === "m") {
+    for (const c of [`${n}m`, n % 60 === 0 ? `${n / 60}h` : "", n % 1440 === 0 ? `${n / 1440}d` : ""]) if (has(c)) return c;
+    return null;
+  }
+  const c = `${n}${unit.toLowerCase()}`;
+  return has(c) ? c : null;
+}

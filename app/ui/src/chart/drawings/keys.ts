@@ -37,6 +37,64 @@ export function alertKey(e: KeyLike): boolean {
   return e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.code === ALERT_CODE && !typing(e.target);
 }
 
+/** A key press as typed input reads it. */
+export interface TypedKey extends KeyLike {
+  key: string;
+  repeat?: boolean;
+  defaultPrevented?: boolean;
+}
+
+/**
+ * The Latin letter or digit a key types in any layout: `key` when it is one (QWERTY, AZERTY,
+ * QWERTZ, Dvorak), else for a non-ASCII character the letter or digit of the physical key
+ * (Cyrillic, Greek and other layouts); null for anything else. A letter is lower case unless
+ * Shift is held: Caps Lock does not count, so "1m" is never a month by accident.
+ */
+export function latinKey(e: Pick<TypedKey, "key" | "code" | "shiftKey">): string | null {
+  let c: string | null = null;
+  if (/^[A-Za-z0-9]$/.test(e.key)) c = e.key;
+  else if ([...e.key].length === 1 && e.key.charCodeAt(0) > 127) {
+    const m = /^(?:Key([A-Z])|Digit([0-9]))$/.exec(e.code);
+    if (m) c = m[1] ?? m[2]!;
+  }
+  if (c === null) return null;
+  return e.shiftKey ? c.toUpperCase() : c.toLowerCase();
+}
+
+/**
+ * A plain letter or digit typed at the chart: a letter opens the pair search with it, a digit
+ * the timeframe window. Not in a text field, with a modifier (Alt picks tools and chart types,
+ * Shift trades in a replay), on a repeat, from an IME, or once something handled it. Shift is
+ * let through for a digit it types: French AZERTY needs it on the digit row, and Shift with a
+ * digit does nothing else.
+ */
+export function typeKey(e: TypedKey): { search: string } | { interval: string } | null {
+  if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || e.defaultPrevented) return null;
+  if (e.shiftKey && !/^[0-9]$/.test(e.key)) return null;
+  if (e.key === "Process" || typing(e.target)) return null;
+  const c = latinKey(e);
+  if (c === null) return null;
+  return /[0-9]/.test(c) ? { interval: c } : { search: c };
+}
+
+/**
+ * In a field that takes pair symbols or timeframes: a non-Latin letter or digit goes in as
+ * `latinKey` says (by `insertText`, so ⌘Z still undoes it), and so does an m whose case came
+ * from Caps Lock, the one letter whose case changes a timeframe. Any other case is kept as typed.
+ * Not while an IME composes. Returns whether it replaced the key.
+ */
+export function typeLatin(e: KeyboardEvent, input: HTMLInputElement): boolean {
+  if (e.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey) return false;
+  const c = latinKey(e);
+  if (c === null || c === e.key || (c.toLowerCase() === e.key.toLowerCase() && c.toLowerCase() !== "m")) return false;
+  e.preventDefault();
+  if (!document.execCommand("insertText", false, c)) {
+    input.setRangeText(c, input.selectionStart ?? input.value.length, input.selectionEnd ?? input.value.length, "end");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  return true;
+}
+
 /** Input types that take no typed text: a checkbox in a popover leaves ⌘Z to the chart. */
 const NOT_TEXT = new Set(["checkbox", "radio", "button"]);
 

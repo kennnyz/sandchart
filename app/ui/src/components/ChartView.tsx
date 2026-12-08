@@ -1,13 +1,15 @@
-import { Bell, BellOff, ChevronsDown, ChevronsUp, EyeOff, Lock, LockOpen, Settings2, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Bell, BellOff, ChevronsDown, ChevronsUp, Copy, EyeOff, ImageDown, Lock, LockOpen, Settings, Settings2, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react";
 import type { Backend, ConnectionState, Drawing, InstrumentId, MarkNote, TimeframeCode } from "../backend/types";
-import { Chart, type AlertMenuAt, type PriceMenuAt } from "../chart/chart";
+import { Chart, type AlertMenuAt, type ChartMenuAt, type PriceMenuAt } from "../chart/chart";
 import type { LineText, ReplayAction } from "../chart/replay";
-import { formatDate, formatPrice, formatUtcClock } from "../chart/format";
+import { formatCountdown, formatDate, formatPrice, formatUtcClock } from "../chart/format";
 import { priceMenuEntries } from "../chart/plus";
 import { HorizontalLevelIcon } from "../icons";
 import type { PriceScaleMode } from "../chart/scale";
 import type { ChartTheme } from "../chart/theme";
+import { chartType as chartTypeDef, type ChartTypeId } from "../chart/types/registry";
+import type { VolumeMode } from "../chart/volume";
 import { t, useLanguage } from "../i18n";
 import { clip, type MarksHover } from "../chart/marks";
 import { agentStatusText, altShortcutLabel, bannerText, deleteKeyLabel, enterKeyLabel, moduleTitle, sourceName } from "../labels";
@@ -21,10 +23,12 @@ import type { ModuleStore } from "../state/modules";
 import { MAX_REPLAY_FILE_MIB, type ReplayController, type ReplayStore, type ReplayView } from "../state/replay";
 import { Banner } from "./Banner";
 import { DrawingStyle, type LineAlert } from "./DrawingStyle";
-import { IndicatorLegend } from "./IndicatorLegend";
+import { IndicatorLegend, indicatorLine } from "./IndicatorLegend";
 import { IndicatorSettings } from "./IndicatorSettings";
-import { Legend } from "./Legend";
-import { Menu, type MenuItem } from "./Menu";
+import { Legend, trimZeros } from "./Legend";
+import { legendLines, type LegendLine } from "./legendLines";
+import { now } from "../clock";
+import { Menu, type MenuEntry, type MenuItem } from "./Menu";
 import { NoteEditor } from "./NoteEditor";
 import { ReplayBar } from "./ReplayBar";
 import { fillTime, ReplayStats } from "./ReplayStats";
@@ -37,6 +41,24 @@ export interface ChartViewProps {
   tf: TimeframeCode;
   theme: ChartTheme;
   priceMode: PriceScaleMode;
+  chartType: ChartTypeId;
+  volumeMode: VolumeMode;
+  /** The countdown to the candle's close is on in the settings. */
+  countdown: boolean;
+  onVolumeMode: (mode: VolumeMode) => void;
+  onLogScale: (on: boolean) => void;
+  /** Opens Settings at the chart's section. */
+  onChartSettings: () => void;
+  /** Image settings: the brand strip under the chart, and the alert levels on it. */
+  snapshotMark: boolean;
+  snapshotAlerts: boolean;
+  /** Shows a short message in the status bar. */
+  onNotice: (text: string) => void;
+  /** Set to what copies an image of the chart, for the camera button and Alt+C. */
+  copyImageRef: MutableRefObject<(() => Promise<boolean>) | null>;
+  /** The Heikin Ashi notice was dismissed once; `onHeikinNoticeSeen` dismisses it. */
+  heikinNoticeSeen: boolean;
+  onHeikinNoticeSeen: () => void;
   connection: ConnectionState;
   indicators: IndicatorStore;
   drawings: DrawingStore;
@@ -48,9 +70,20 @@ export interface ChartViewProps {
 }
 
 const NO_VALUES = new Map<string, Map<string, number>>();
+/** Height of the notice line under the legend (CSS px, as `.chart-notice` lays it out). */
+const NOTICE_HEIGHT = 30;
 
 /** A menu of the chart itself: the "+" at the crosshair price, or a right click on an alert level; `n` counts the openings. */
-type ChartMenu = ({ kind: "price" } & PriceMenuAt) | ({ kind: "alert" } & AlertMenuAt);
+type ChartMenu = ({ kind: "price" } & PriceMenuAt) | ({ kind: "alert" } & AlertMenuAt) | ({ kind: "chart" } & ChartMenuAt);
+
+const VOLUME_MODES: readonly VolumeMode[] = ["overlay", "pane", "hidden"];
+
+/** The menu's test id and accessible name for each kind of chart menu. */
+function menuName(m: ChartMenu): { testId: string; label: string } {
+  if (m.kind === "alert") return { testId: "alert-menu", label: t("alertMenu.label") };
+  if (m.kind === "price") return { testId: "price-menu", label: t("priceMenu.label") };
+  return m.area === "axis" ? { testId: "axis-menu", label: t("chartMenu.axisLabel") } : { testId: "chart-menu", label: t("chartMenu.label") };
+}
 
 /** Five small bars, one lit, and what is being loaded (Design Reference, States). */
 export function Loading({ symbol, tf, source }: { symbol: string; tf: string; source: string }) {
@@ -194,18 +227,23 @@ function lineText(v: ReplayView): LineText {
   };
 }
 
-/** A replay line's × or drag, sent as the session's command. */
-function replayAction(r: ReplayController, a: ReplayAction): Promise<void> {
+/** A replay line's × or drag, sent as the session's command; true when the session took it. */
+async function replayAction(r: ReplayController, a: ReplayAction): Promise<boolean> {
   switch (a.kind) {
     case "close":
-      return r.closeTrade();
+      await r.closeTrade();
+      break;
     case "cancel":
-      return r.cancelOrder(a.id);
+      await r.cancelOrder(a.id);
+      break;
     case "modify":
-      return r.modifyOrder(a.id, { price: a.price });
+      await r.modifyOrder(a.id, { price: a.price });
+      break;
     case "protect":
-      return r.protect(a);
+      await r.protect(a);
+      break;
   }
+  return r.error === null;
 }
 
 /** «Buy limit #3 cancelled: below the stop». */
@@ -248,6 +286,18 @@ export function ChartView({
   tf,
   theme,
   priceMode,
+  chartType,
+  volumeMode,
+  countdown,
+  onVolumeMode,
+  onLogScale,
+  onChartSettings,
+  snapshotMark,
+  snapshotAlerts,
+  onNotice,
+  copyImageRef,
+  heikinNoticeSeen,
+  onHeikinNoticeSeen,
   connection,
   indicators,
   drawings,
@@ -310,6 +360,8 @@ export function ChartView({
   const chart = parts?.chart ?? null;
   useEffect(() => chart?.setTheme(theme), [chart, theme]);
   useEffect(() => chart?.setPriceMode(priceMode), [chart, priceMode]);
+  useEffect(() => chart?.setChartType(chartType), [chart, chartType]);
+  useEffect(() => chart?.setVolume(volumeMode), [chart, volumeMode]);
   useEffect(() => {
     chart?.setHistoryLabel((first) => [t("history.start"), t("history.first", { date: formatDate(first) })]);
   }, [chart, lang]);
@@ -343,6 +395,11 @@ export function ChartView({
   // from the provider or from what the cache still has.
   const offModule = modules.state.offModule(source);
   const moduleKey = offModule ? `${offModule.id}:${offModule.candles === 0 ? "empty" : "cached"}` : "";
+  // No countdown without a "now": in a replay or while watching an agent, or with no live data (the module is off).
+  const counting = countdown && rp.phase === "off" && !offModule;
+  useEffect(() => {
+    chart?.setCountdown(counting ? (ms) => formatCountdown(ms, (d, h) => t("countdown.days", { d, h })) : null);
+  }, [chart, counting, lang]);
   const loadedModuleKey = useRef(moduleKey);
   useEffect(() => {
     if (!parts || loadedModuleKey.current === moduleKey) return;
@@ -454,7 +511,7 @@ export function ChartView({
   }, [chart, replayView, rp.readOnly, rp.finished, lang]);
   useEffect(() => {
     if (!chart) return;
-    chart.onReplayAction((a) => void replayAction(rp, a));
+    chart.onReplayAction((a) => replayAction(rp, a));
     return () => chart.onReplayAction(null);
   }, [chart, rp]);
   // Stable, so the notes list's rows do not render again with every change of the replay.
@@ -548,9 +605,11 @@ export function ChartView({
     let n = 0;
     chart.onPriceMenu((at) => setChartMenu({ kind: "price", ...at, n: ++n }));
     chart.onAlertMenu((at) => setChartMenu({ kind: "alert", ...at, n: ++n }));
+    chart.onChartMenu((at) => setChartMenu({ kind: "chart", ...at, n: ++n }));
     return () => {
       chart.onPriceMenu(null);
       chart.onAlertMenu(null);
+      chart.onChartMenu(null);
     };
   }, [chart]);
   // Another pair: its menu would act on the old one.
@@ -650,32 +709,16 @@ export function ChartView({
       ]
     : [];
 
-  let chartItems: MenuItem[] = [];
-  if (chartMenu?.kind === "alert") {
-    const alertId = chartMenu.id;
-    chartItems = [
-      {
-        id: "remove",
-        label: t("alertMenu.remove"),
-        icon: Trash2,
-        shortcut: deleteKeyLabel(),
-        keys: ["Delete", "Backspace"],
-        onSelect: () => {
-          setChartMenu(null);
-          void alerts.state.remove(alertId);
-        },
-      },
-    ];
-  } else if (chartMenu?.kind === "price") {
-    const { instrument, price: at } = chartMenu;
+  const pick = (run: () => void) => () => {
+    setChartMenu(null);
+    run();
+  };
+  // What the "+" offers at a price; the chart's menu starts with the same items.
+  const priceItems = (instrument: NonNullable<ChartMenuAt["instrument"]>, at: number): MenuItem[] => {
     const price = formatPrice(at, instrument.priceScale);
-    const pick = (run: () => void) => () => {
-      setChartMenu(null);
-      run();
-    };
     // A replay's prices are from the past: no alert there, a buy or sell limit at the price instead.
     const entries = priceMenuEntries(rp.phase !== "off" ? { finished: rp.finished, readOnly: rp.readOnly } : null);
-    chartItems = entries.map((e): MenuItem => {
+    return entries.map((e): MenuItem => {
       const off = { disabled: e.disabled, title: e.realTime ? t("replay.realTime.title") : undefined };
       switch (e.id) {
         case "alert":
@@ -700,6 +743,136 @@ export function ChartView({
           return { id: "sell", label: t("priceMenu.sellLimit", { price }), icon: ChevronsDown, ...off, onSelect: pick(() => rp.openTicket("sell", at)) };
       }
     });
+  };
+  // The chart as a PNG: the base layer at the last bar with the legend and the brand strip.
+  const chartImage = async (): Promise<{ png: Uint8Array; name: string } | null> => {
+    const inst = state?.instrument;
+    if (!chart || !inst || chart.count === 0) return null;
+    const last = chart.count - 1;
+    const candle = chart.candle(last);
+    const subtitle = `${tfLabel(tf)} · ${sourceName(source)}${chartTypeDef(chartType).synthetic ? ` · ${t(chartTypeDef(chartType).labelKey)}` : ""}`;
+    const values = chart.indicatorValues(last);
+    const rows = ind
+      .allInstances()
+      .filter((i) => !i.hidden)
+      .map((i) => [i.instance, indicatorLine(ind, i, values.get(i.instance), theme, inst.priceScale)] as const);
+    const volume: LegendLine | null =
+      volumeMode === "pane" && candle
+        ? [
+            { text: `${t("volume.legend")} `, color: theme.muted },
+            { text: trimZeros(formatPrice(candle.volume, inst.qtyScale)), color: theme.fg },
+          ]
+        : null;
+    const stamp = new Date(now()).toISOString();
+    const name = `${symbol}-${tfLabel(tf)}-${stamp.slice(0, 10)}-${stamp.slice(11, 13)}${stamp.slice(14, 16)}.png`;
+    const blob = await chart.snapshot({
+      legend: legendLines({
+        symbol,
+        subtitle,
+        candle,
+        prevClose: chart.candle(last - 1)?.close ?? null,
+        priceScale: inst.priceScale,
+        qtyScale: inst.qtyScale,
+        theme,
+      }),
+      indicators: new Map(rows),
+      volume,
+      brand: snapshotMark
+        ? { right: `${symbol} · ${tfLabel(tf)} · ${sourceName(source)} · ${stamp.slice(0, 10)} ${stamp.slice(11, 16)} UTC` }
+        : null,
+      alerts: snapshotAlerts,
+    });
+    return { png: new Uint8Array(await blob.arrayBuffer()), name };
+  };
+  // Saved where the user picks.
+  const saveImage = async () => {
+    try {
+      const image = await chartImage();
+      if (!image) return onNotice(t("snapshot.noChart"));
+      const where = await backend.snapshotSave(image.png, image.name);
+      if (where === null) return;
+      const parts = where.split(/[\\/]/);
+      const name = parts.pop() ?? where;
+      const folder = parts.pop();
+      onNotice(folder ? t("snapshot.savedIn", { name, folder }) : t("snapshot.saved", { name }));
+    } catch (e) {
+      console.error("snapshot save failed", e);
+      onNotice(t("snapshot.failed"));
+    }
+  };
+  // Resolves to whether the image is on the clipboard; the camera button shows a check then.
+  const copyImage = async (): Promise<boolean> => {
+    try {
+      const image = await chartImage();
+      if (!image) {
+        onNotice(t("snapshot.noChart"));
+        return false;
+      }
+      await backend.snapshotCopy(image.png);
+      onNotice(t("snapshot.copied"));
+      return true;
+    } catch (e) {
+      console.error("snapshot copy failed", e);
+      onNotice(t("snapshot.copyFailed"));
+      return false;
+    }
+  };
+  useEffect(() => {
+    copyImageRef.current = copyImage;
+  });
+
+  const logItem: MenuItem = {
+    id: "log",
+    label: t("chartMenu.log"),
+    checked: priceMode === "log",
+    checkbox: true,
+    onSelect: pick(() => onLogScale(priceMode !== "log")),
+  };
+
+  let chartItems: MenuEntry[] = [];
+  if (chartMenu?.kind === "alert") {
+    const alertId = chartMenu.id;
+    chartItems = [
+      {
+        id: "remove",
+        label: t("alertMenu.remove"),
+        icon: Trash2,
+        shortcut: deleteKeyLabel(),
+        keys: ["Delete", "Backspace"],
+        onSelect: () => {
+          setChartMenu(null);
+          void alerts.state.remove(alertId);
+        },
+      },
+    ];
+  } else if (chartMenu?.kind === "price") {
+    chartItems = priceItems(chartMenu.instrument, chartMenu.price);
+  } else if (chartMenu?.kind === "chart" && chartMenu.area === "axis") {
+    const auto = chart?.isAutoScale ?? true;
+    chartItems = [
+      { id: "autoScale", label: t("chartMenu.autoScale"), checked: auto, checkbox: true, onSelect: pick(() => chart?.setAutoScale(!auto)) },
+      logItem,
+    ];
+  } else if (chartMenu?.kind === "chart") {
+    const { instrument, price } = chartMenu;
+    const atPrice = instrument && price !== null ? priceItems(instrument, price) : [];
+    chartItems = [
+      ...atPrice,
+      ...(atPrice.length > 0 ? [{ id: "sep-price", separator: true } as const] : []),
+      ...VOLUME_MODES.map((mode): MenuItem => ({
+        id: `volume-${mode}`,
+        label: t(`chartMenu.volume.${mode}`),
+        checked: volumeMode === mode,
+        onSelect: pick(() => onVolumeMode(mode)),
+      })),
+      { id: "sep-volume", separator: true },
+      logItem,
+      { id: "sep-scale", separator: true },
+      { id: "copyImage", label: t("chartMenu.copyImage"), icon: Copy, shortcut: altShortcutLabel("C"), onSelect: pick(() => void copyImage()) },
+      { id: "saveImage", label: t("chartMenu.saveImage"), icon: ImageDown, onSelect: pick(() => void saveImage()) },
+      { id: "sep-image", separator: true },
+      { id: "settings", label: t("chartMenu.settings"), icon: Settings, onSelect: pick(onChartSettings) },
+    ];
   }
 
   const openSettings = useCallback((instance: string, row: HTMLElement) => {
@@ -717,6 +890,9 @@ export function ChartView({
   }, [parts, connection]);
 
   const sourceLabel = sourceName(source);
+  // A synthetic type names itself next to the timeframe, and once says what it means.
+  const typeDef = chartTypeDef(chartType);
+  const showNotice = typeDef.synthetic && !heikinNoticeSeen;
   const count = chart?.count ?? 0;
   const index = hover ?? (count > 0 ? count - 1 : null);
   const candle = chart && index !== null ? chart.candle(index) : null;
@@ -843,13 +1019,23 @@ export function ChartView({
       >
         <Legend
           symbol={symbol}
-          subtitle={`${tfLabel(tf)} · ${sourceLabel}`}
+          subtitle={`${tfLabel(tf)} · ${sourceLabel}${typeDef.synthetic ? ` · ${t(typeDef.labelKey)}` : ""}`}
           dataSymbol={state?.instrument?.id.symbol ?? ""}
           candle={loading ? null : candle}
           prevClose={loading ? null : (prev?.close ?? null)}
           priceScale={state?.instrument?.priceScale ?? 0}
           qtyScale={state?.instrument?.qtyScale ?? 0}
           theme={theme}
+          notice={
+            showNotice && (
+              <div className="chart-notice" data-testid="heikin-notice">
+                <span>{t("chartType.heikin.notice")}</span>
+                <button type="button" className="text-button" data-testid="heikin-notice-dismiss" onClick={onHeikinNoticeSeen}>
+                  {t("chartType.heikin.dismiss")}
+                </button>
+              </div>
+            )
+          }
         />
         <IndicatorLegend
           state={ind}
@@ -857,6 +1043,17 @@ export function ChartView({
           theme={theme}
           priceScale={priceScale}
           hostHeight={hostHeight}
+          below={showNotice ? NOTICE_HEIGHT : 0}
+          volume={
+            volumeMode === "pane" && (
+              <span>
+                <span style={{ color: theme.muted }}>{t("volume.legend")} </span>
+                <span style={{ color: theme.fg }}>
+                  {candle && !loading ? trimZeros(formatPrice(candle.volume, state?.instrument?.qtyScale ?? 0)) : ""}
+                </span>
+              </span>
+            )
+          }
           onSettings={openSettings}
         />
         {settingsFor && settingsInfo && settings && (
@@ -913,8 +1110,7 @@ export function ChartView({
           <Menu
             key={chartMenu.n}
             items={chartItems}
-            label={t(chartMenu.kind === "price" ? "priceMenu.label" : "alertMenu.label")}
-            testId={chartMenu.kind === "price" ? "price-menu" : "alert-menu"}
+            {...menuName(chartMenu)}
             x={chartMenu.x}
             y={chartMenu.y}
             width={hostWidth}

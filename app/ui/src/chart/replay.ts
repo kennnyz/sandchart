@@ -227,6 +227,20 @@ interface Drag {
   entryTime: number | null;
   price: number;
   moved: boolean;
+  /** Dropped and sent: drawn at its new price until the engine's answer comes. */
+  dropped: boolean;
+  /** The engine took the command; the next marks carry its answer. */
+  settled: boolean;
+  /** The level as the engine had it when dropped. */
+  from: number | null | undefined;
+}
+
+/** Where the engine has the level `d` moves: undefined once its order or position is gone. */
+function levelOf(m: ReplayMarks | null, d: Drag, entryTime: number | null): number | null | undefined {
+  if (!m) return undefined;
+  if (d.kind === "order") return m.orders.find((o) => o.id === d.id)?.price;
+  const p = m.position;
+  return p && entryTime === d.entryTime ? p[d.kind] : undefined;
 }
 
 /**
@@ -245,13 +259,19 @@ export class ReplayLayer {
 
   /**
    * New marks (a step, a command). A drag goes on while its position or order is still there,
-   * a level kept on its side of the new close.
+   * a level kept on its side of the new close. A dropped level stays where it was dropped until
+   * these marks show it there, or the engine has answered.
    */
   set(m: ReplayMarks | null): void {
     this.marks = m;
     if (!m) this.boxes = [];
     const d = this.drag;
     if (!d) return;
+    if (d.dropped) {
+      const now = levelOf(m, d, this.entryTime());
+      if (d.settled || now === undefined || now === d.price) this.drag = null;
+      return;
+    }
     if (d.kind === "order") {
       if (!m?.orders.some((o) => o.id === d.id)) this.drag = null;
       return;
@@ -294,36 +314,58 @@ export class ReplayLayer {
   startDrag(line: ReplayLine): void {
     // The entry line of a position without a take drags a new take out of it.
     const kind = line.kind === "position" ? "take" : line.kind;
-    this.drag = { kind, id: line.id, entryTime: this.entryTime(), price: line.price, moved: false };
+    this.drag = { kind, id: line.id, entryTime: this.entryTime(), price: line.price, moved: false, dropped: false, settled: false, from: undefined };
   }
 
   /** Moves the dragged line to `price`; a stop or take kept on its side of the close (as the engine checks it). */
   moveDrag(price: number): void {
     const d = this.drag;
     const m = this.marks;
-    if (!d || !m) return;
+    if (!d || !m || d.dropped) return;
     d.moved = true;
     const p = m.position;
     d.price = d.kind === "order" || !p ? price : clampLevel(p.side, d.kind, m.close, price);
   }
 
-  /** Ends a drag; returns its command, or null when nothing was dragged or nothing changed. */
+  /**
+   * Ends a drag; returns its command, or null when nothing was dragged or nothing changed. A level
+   * with a command stays drawn where it was dropped (its × too) until `settle` and the next marks.
+   */
   endDrag(): ReplayAction | null {
     const d = this.drag;
     const m = this.marks;
     this.drag = null;
-    if (!d || !m || !d.moved) return null;
+    if (!d || !m || !d.moved || d.dropped) return null;
+    let action: ReplayAction | null = null;
     if (d.kind === "order") {
       const o = m.orders.find((o) => o.id === d.id);
-      return o && o.price !== d.price ? { kind: "modify", id: d.id, price: d.price } : null;
+      if (o && o.price !== d.price) action = { kind: "modify", id: d.id, price: d.price };
+    } else {
+      const p = m.position;
+      if (p && p[d.kind] !== d.price) action = d.kind === "stop" ? { kind: "protect", stop: d.price } : { kind: "protect", take: d.price };
     }
-    const p = m.position;
-    if (!p || p[d.kind] === d.price) return null;
-    return d.kind === "stop" ? { kind: "protect", stop: d.price } : { kind: "protect", take: d.price };
+    if (action) this.drag = { ...d, dropped: true, from: levelOf(m, d, this.entryTime()) };
+    return action;
+  }
+
+  /**
+   * The command of a drop has run: taken, its answer comes with the next marks; refused, the level
+   * goes back at once. True when the lines changed.
+   */
+  settle(taken: boolean): boolean {
+    const d = this.drag;
+    if (!d?.dropped) return false;
+    // Taken with no answer shown yet (the engine's level is still the old one): the next marks bring it.
+    if (taken && levelOf(this.marks, d, this.entryTime()) === d.from) {
+      d.settled = true;
+      return false;
+    }
+    this.drag = null;
+    return true;
   }
 
   get dragging(): boolean {
-    return this.drag !== null;
+    return this.drag !== null && !this.drag.dropped;
   }
 
   /** The lines' prices (as drawn) to tag on the price axis. */
@@ -455,7 +497,8 @@ export class ReplayLayer {
       for (const f of t.fills) {
         // The bar of the chart's timeframe that holds the base candle the fill was on.
         const i = Math.floor(c.index(f.time));
-        const bar = c.prices(i);
+        // Clear of the bar as drawn; the label keeps the real fill price.
+        const bar = c.extent(i);
         if (!bar) continue;
         const x = c.x(c.timeAt(i));
         if (x < -50 || x > c.plotW + 50) continue;
@@ -464,7 +507,7 @@ export class ReplayLayer {
         const k = stacked.get(key) ?? 0;
         stacked.set(key, k + 1);
         const dir = buy ? 1 : -1;
-        const tip = (buy ? c.y(bar[2]) : c.y(bar[1])) + dir * (ARROW_GAP + k * (ARROW_H + LABEL_H + 2));
+        const tip = (buy ? c.y(bar[1]) : c.y(bar[0])) + dir * (ARROW_GAP + k * (ARROW_H + LABEL_H + 2));
         ctx.fillStyle = buy ? th.up : th.down;
         ctx.beginPath();
         ctx.moveTo(x, tip);

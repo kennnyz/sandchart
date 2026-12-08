@@ -47,8 +47,20 @@ async fn a_new_database_gives_every_default_and_no_meta_key() {
             values: vec![
                 ("appearance.theme", json!("dark")),
                 ("appearance.language", json!("auto")),
+                ("appearance.candles", json!("mono")),
                 ("layout.watchlistVisible", json!(true)),
                 ("chart.magnet", json!(false)),
+                ("chart.type", json!("candles")),
+                ("chart.heikinNoticeSeen", json!(false)),
+                ("chart.volumeMode", json!("overlay")),
+                ("chart.logScale", json!(false)),
+                ("chart.countdown", json!(true)),
+                ("chart.restoreLast", json!(true)),
+                ("chart.lastInstrument", json!("")),
+                ("chart.lastTimeframe", json!("1h")),
+                ("chart.typeToSearch", json!(true)),
+                ("chart.snapshotMark", json!(true)),
+                ("chart.snapshotAlerts", json!(false)),
                 ("replay.qtyMode", json!("qty")),
                 ("replay.resultsCollapsed", json!(false)),
                 ("updates.auto", json!(true)),
@@ -131,7 +143,7 @@ async fn a_stored_value_that_does_not_fit_reads_as_the_default() {
     assert_eq!(value(&settings, "appearance.theme"), json!("dark"));
     assert_eq!(value(&settings, "chart.magnet"), json!(false));
     assert_eq!(value(&settings, "replay.qtyMode"), json!("quote"));
-    assert_eq!(settings.values.len(), 7);
+    assert_eq!(settings.values.len(), 19);
 }
 
 #[tokio::test]

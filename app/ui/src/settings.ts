@@ -4,6 +4,8 @@
  * the Rust test reads, so the two cannot drift.
  */
 
+import { TIMEFRAME_CODES, type InstrumentId, type TimeframeCode } from "./backend/types";
+
 export type SettingValue = boolean | string | number;
 
 export type SettingKind =
@@ -17,8 +19,20 @@ export type SettingKind =
 export interface SettingTypes {
   "appearance.theme": "dark" | "light";
   "appearance.language": "auto" | "en" | "ru";
+  "appearance.candles": "mono" | "classic" | "safe";
   "layout.watchlistVisible": boolean;
   "chart.magnet": boolean;
+  "chart.type": "candles" | "bars" | "line" | "area" | "heikin";
+  "chart.heikinNoticeSeen": boolean;
+  "chart.volumeMode": "overlay" | "pane" | "hidden";
+  "chart.logScale": boolean;
+  "chart.countdown": boolean;
+  "chart.restoreLast": boolean;
+  "chart.lastInstrument": string;
+  "chart.lastTimeframe": TimeframeCode;
+  "chart.typeToSearch": boolean;
+  "chart.snapshotMark": boolean;
+  "chart.snapshotAlerts": boolean;
   "replay.qtyMode": "qty" | "quote";
   "replay.resultsCollapsed": boolean;
   "updates.auto": boolean;
@@ -38,8 +52,20 @@ export interface SettingDef {
 export const SETTINGS: readonly SettingDef[] = [
   { key: "appearance.theme", kind: { enum: ["dark", "light"] }, default: "dark" },
   { key: "appearance.language", kind: { enum: ["auto", "en", "ru"] }, default: "auto" },
+  { key: "appearance.candles", kind: { enum: ["mono", "classic", "safe"] }, default: "mono" },
   { key: "layout.watchlistVisible", kind: "bool", default: true },
   { key: "chart.magnet", kind: "bool", default: false },
+  { key: "chart.type", kind: { enum: ["candles", "bars", "line", "area", "heikin"] }, default: "candles" },
+  { key: "chart.heikinNoticeSeen", kind: "bool", default: false },
+  { key: "chart.volumeMode", kind: { enum: ["overlay", "pane", "hidden"] }, default: "overlay" },
+  { key: "chart.logScale", kind: "bool", default: false },
+  { key: "chart.countdown", kind: "bool", default: true },
+  { key: "chart.restoreLast", kind: "bool", default: true },
+  { key: "chart.lastInstrument", kind: { text: { maxLen: 80 } }, default: "" },
+  { key: "chart.lastTimeframe", kind: { enum: TIMEFRAME_CODES }, default: "1h" },
+  { key: "chart.typeToSearch", kind: "bool", default: true },
+  { key: "chart.snapshotMark", kind: "bool", default: true },
+  { key: "chart.snapshotAlerts", kind: "bool", default: false },
   { key: "replay.qtyMode", kind: { enum: ["qty", "quote"] }, default: "qty" },
   { key: "replay.resultsCollapsed", kind: "bool", default: false },
   { key: "updates.auto", kind: "bool", default: true },
@@ -50,8 +76,20 @@ export const SETTINGS: readonly SettingDef[] = [
 export const DEFAULTS: SettingTypes = {
   "appearance.theme": "dark",
   "appearance.language": "auto",
+  "appearance.candles": "mono",
   "layout.watchlistVisible": true,
   "chart.magnet": false,
+  "chart.type": "candles",
+  "chart.heikinNoticeSeen": false,
+  "chart.volumeMode": "overlay",
+  "chart.logScale": false,
+  "chart.countdown": true,
+  "chart.restoreLast": true,
+  "chart.lastInstrument": "",
+  "chart.lastTimeframe": "1h",
+  "chart.typeToSearch": true,
+  "chart.snapshotMark": true,
+  "chart.snapshotAlerts": false,
   "replay.qtyMode": "qty",
   "replay.resultsCollapsed": false,
   "updates.auto": true,
@@ -86,4 +124,10 @@ export function withFitting(base: SettingTypes, raw: Record<string, unknown>): S
     if (def.key in DEFAULTS && fitsKind(def.kind, v)) out[def.key] = v as SettingValue;
   }
   return out as unknown as SettingTypes;
+}
+
+/** The pair stored as "source/symbol" in `chart.lastInstrument`; null when there is none. */
+export function parseLastInstrument(text: string): InstrumentId | null {
+  const at = text.indexOf("/");
+  return at > 0 && at < text.length - 1 ? { source: text.slice(0, at), symbol: text.slice(at + 1) } : null;
 }

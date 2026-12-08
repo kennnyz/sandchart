@@ -25,8 +25,10 @@ export interface IndicatorFrame {
   offsets: (number | null)[];
   /** `10 ** priceScale`: a `pane: price` value times this is price ticks. */
   tickMul: number;
-  /** Height of the price plot in CSS px; the own panes follow below it. */
+  /** Height of the price plot in CSS px; the volume pane and the own panes follow below it. */
   priceH: number;
+  /** The volume pane when the volume has one, right under the price plot. */
+  volume?: { top: number; height: number } | null;
   panes: PaneFrame[];
 }
 
@@ -267,7 +269,8 @@ function markerY(
 ): number | null {
   const i = offset + m.index;
   if (i < first || i > last || i >= f.series.count) return null;
-  const { scale, series: s, dpr } = f;
+  // Clear of the bar as drawn (Heikin Ashi: the shown high and low).
+  const { scale, shown: s, dpr } = f;
   if (m.shape === "up") return scale.toY(s.low[i]!) * dpr + gap + size / 2;
   if (m.shape === "down") return scale.toY(s.high[i]!) * dpr - gap - size / 2;
   return scale.toY(s.close[i]!) * dpr;

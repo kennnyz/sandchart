@@ -1,3 +1,4 @@
+import { Check } from "lucide-react";
 import type { Icon } from "../icons";
 import { hasRing, restoreFocus } from "../focus";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
@@ -7,8 +8,10 @@ export interface MenuItem {
   label: string;
   /** None: an empty slot, so labels line up. */
   icon?: Icon;
-  /** A choice among the items (`menuitemradio`): true for the one in force. */
+  /** A choice among the items (`menuitemradio`), or an on/off switch with `checkbox`: true when in force. */
   checked?: boolean;
+  /** With `checked`: a switch of its own (`menuitemcheckbox`) rather than one of a group. */
+  checkbox?: true;
   /** Shown on hover, e.g. why it is disabled. */
   title?: string;
   /** Shown on the right, e.g. "⌫". */
@@ -19,8 +22,20 @@ export interface MenuItem {
   onSelect(): void;
 }
 
+/** A line between groups of items. */
+export interface MenuSeparator {
+  id: string;
+  separator: true;
+}
+
+export type MenuEntry = MenuItem | MenuSeparator;
+
+function isItem(e: MenuEntry): e is MenuItem {
+  return !("separator" in e);
+}
+
 export interface MenuProps {
-  items: MenuItem[];
+  items: MenuEntry[];
   /** Accessible name of the menu. */
   label: string;
   testId: string;
@@ -99,7 +114,7 @@ export function Menu({ items, label, testId, x, y, width, height, fixed, compact
       e.preventDefault();
       onClose();
     } else {
-      const item = items.find((it) => !it.disabled && it.keys?.includes(e.key));
+      const item = items.filter(isItem).find((it) => !it.disabled && it.keys?.includes(e.key));
       // Backspace would make WebKit go back a page.
       if (item || e.key === "Backspace") e.preventDefault();
       item?.onSelect();
@@ -118,12 +133,14 @@ export function Menu({ items, label, testId, x, y, width, height, fixed, compact
       onContextMenu={(e) => e.preventDefault()}
     >
       {items.map((item) => {
+        if (!isItem(item)) return <div key={item.id} className="ctx-menu-sep" role="separator" />;
         const Icon = item.icon;
+        const choice = item.checked !== undefined;
         return (
           <button
             key={item.id}
-            className="ctx-menu-item"
-            role={item.checked === undefined ? "menuitem" : "menuitemradio"}
+            className={item.checked ? "ctx-menu-item checked" : "ctx-menu-item"}
+            role={!choice ? "menuitem" : item.checkbox ? "menuitemcheckbox" : "menuitemradio"}
             aria-checked={item.checked}
             data-testid={`${testId}-${item.id}`}
             disabled={item.disabled}
@@ -133,6 +150,12 @@ export function Menu({ items, label, testId, x, y, width, height, fixed, compact
             {Icon ? <Icon size={14} strokeWidth={1.75} aria-hidden="true" /> : <span className="ctx-menu-blank" aria-hidden="true" />}
             <span className="ctx-menu-label">{item.label}</span>
             {item.shortcut && <kbd className="ctx-menu-key">{item.shortcut}</kbd>}
+            {choice &&
+              (item.checked ? (
+                <Check className="ctx-menu-check" size={14} strokeWidth={2} aria-hidden="true" />
+              ) : (
+                <span className="ctx-menu-blank" aria-hidden="true" />
+              ))}
           </button>
         );
       })}

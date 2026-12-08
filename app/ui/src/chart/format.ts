@@ -134,3 +134,17 @@ export function formatValue(v: number, decimals: number): string {
   const grouped = intPart.replace(/\B(?=(\d{3})+$)/g, THIN_SPACE) + (dot < 0 ? "" : s.slice(dot));
   return (v < 0 && Number(s) !== 0 ? MINUS : "") + grouped;
 }
+
+/**
+ * Time left until a candle closes: MM:SS under an hour, HH:MM:SS under a day, then whole
+ * days and hours through `days` ("2d 03h"). Never below zero; the chart hides it past the close.
+ */
+export function formatCountdown(ms: number, days: (d: number, h: string) => string): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const h = Math.floor(s / 3600);
+  const mmss = `${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}`;
+  if (h === 0) return mmss;
+  if (h < 24) return `${pad(h)}:${mmss}`;
+  return days(Math.floor(h / 24), pad(h % 24));
+}

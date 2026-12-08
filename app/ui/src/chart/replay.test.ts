@@ -192,6 +192,54 @@ describe("replay on the chart", () => {
     expect(l.axisPrices()).toEqual([100, 90, 120, 95]);
   });
 
+  it("keeps a dropped level and its × where it was dropped until the engine answers", () => {
+    const l = new ReplayLayer();
+    const before = { ...marks([trade(5)], 6000), orders: [limit(3, 95)] };
+    l.set(before);
+    l.startDrag(l.lines()[3]!);
+    l.moveDrag(97);
+    expect(l.endDrag()).toEqual({ kind: "modify", id: 3, price: 97 });
+    // Not a drag any more, but drawn at the dropped price, also through marks that still show the old one.
+    expect(l.dragging).toBe(false);
+    expect(l.lines()[3]!.price).toBe(97);
+    l.set({ ...before });
+    expect(l.lines()[3]!.price).toBe(97);
+    // Taken: the next marks are the answer, whatever price they show.
+    expect(l.settle(true)).toBe(false);
+    l.set({ ...before, orders: [limit(3, 96)] });
+    expect(l.lines()[3]!.price).toBe(96);
+
+    // Refused: back at once.
+    l.startDrag(l.lines()[3]!);
+    l.moveDrag(99);
+    l.endDrag();
+    expect(l.settle(false)).toBe(true);
+    expect(l.lines()[3]!.price).toBe(96);
+
+    // An answer that came before the command finished is shown as it is.
+    l.startDrag(l.lines()[3]!);
+    l.moveDrag(99);
+    l.endDrag();
+    l.set({ ...before, orders: [limit(3, 98)] });
+    expect(l.lines()[3]!.price).toBe(99);
+    expect(l.settle(true)).toBe(true);
+    expect(l.lines()[3]!.price).toBe(98);
+
+    // Marks that show the dropped price end the hold; so does the order going away.
+    l.startDrag(l.lines()[3]!);
+    l.moveDrag(91);
+    l.endDrag();
+    l.set({ ...before, orders: [limit(3, 91)] });
+    expect(l.settle(true)).toBe(false);
+    l.set({ ...before, orders: [limit(3, 92)] });
+    expect(l.lines()[3]!.price).toBe(92);
+    l.startDrag(l.lines()[3]!);
+    l.moveDrag(93);
+    l.endDrag();
+    l.set({ ...before, orders: [] });
+    expect(l.lines().map((x) => x.kind)).toEqual(["position", "stop", "take"]);
+  });
+
   it("keeps a drag through new bars while its trade or order lasts, and drops it once gone", () => {
     const l = new ReplayLayer();
     l.set(marks([trade(5)], 5000));

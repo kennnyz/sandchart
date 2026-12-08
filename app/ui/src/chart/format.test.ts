@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatBp, formatChange, formatCrosshairTime, formatPrice, formatTimeLabel, formatUtcClock, formatValue, parseTicks, parseUtcDateTime } from "./format";
+import { formatCountdown, formatBp, formatChange, formatCrosshairTime, formatPrice, formatTimeLabel, formatUtcClock, formatValue, parseTicks, parseUtcDateTime } from "./format";
 
 describe("formatPrice", () => {
   it("formats_tiny_tick_prices", () => {
@@ -122,5 +122,22 @@ describe("parseTicks", () => {
     expect(parseTicks("abc", 2)).toBeNull();
     expect(parseTicks("1.", 0)).toBeNull();
     expect(parseTicks("99999999999999999", 2)).toBeNull();
+  });
+});
+
+describe("formatCountdown", () => {
+  const days = (d: number, h: string) => `${d}d ${h}h`;
+  it("shows minutes and seconds under an hour, hours under a day, then days and hours", () => {
+    expect(formatCountdown(59_000, days)).toBe("00:59");
+    expect(formatCountdown((41 * 60 + 7) * 1000 + 999, days)).toBe("41:07");
+    expect(formatCountdown(3_600_000, days)).toBe("01:00:00");
+    expect(formatCountdown((7 * 3600 + 41 * 60 + 7) * 1000, days)).toBe("07:41:07");
+    expect(formatCountdown(86_400_000, days)).toBe("1d 00h");
+    expect(formatCountdown((2 * 24 + 3) * 3_600_000 + 59_000, days)).toBe("2d 03h");
+  });
+
+  it("stays at 00:00 once the candle's time is over", () => {
+    expect(formatCountdown(-5_000, days)).toBe("00:00");
+    expect(formatCountdown(0, days)).toBe("00:00");
   });
 });

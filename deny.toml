@@ -28,6 +28,10 @@ exceptions = [
     # -> reqwest -> rustls-platform-verifier, which builds it only for wasm32, never for the
     # desktop targets.
     { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
+    # Boost Software License: permissive, OSI approved, no notice needed in compiled code.
+    # The Windows clipboard behind tauri-plugin-clipboard-manager -> arboard (chart images).
+    { crate = "clipboard-win", allow = ["BSL-1.0"] },
+    { crate = "error-code", allow = ["BSL-1.0"] },
 ]
 unused-allowed-license = "allow"
 

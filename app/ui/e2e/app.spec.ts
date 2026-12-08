@@ -249,7 +249,9 @@ test("old_preferences_are_imported_once_and_removed", async ({ page }) => {
   await expect(page.getByTestId("status-bar")).toContainText("подключено");
   await expect(page.getByTestId("watchlist")).toHaveCount(0);
   await expect(page.getByTestId("tool-magnet")).toHaveAttribute("aria-pressed", "true");
-  expect(await storedSettings(page)).toEqual({
+  // The chart that opened is stored as the last one; everything else was imported.
+  const { "chart.lastInstrument": _pair, "chart.lastTimeframe": _tf, ...imported } = await storedSettings(page);
+  expect(imported).toEqual({
     "appearance.theme": "light",
     "appearance.language": "ru",
     "layout.watchlistVisible": false,
