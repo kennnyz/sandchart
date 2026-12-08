@@ -517,7 +517,7 @@ for (const lang of ["en", "ru"] as const) {
     expect((await snapshotDebug(page)).size).toEqual(before);
 
     await page.mouse.click(box.x + box.plotW / 2, box.y + box.height * 0.4, { button: "right" });
-    await expect(page.getByTestId("chart-menu-copyImage")).toContainText(/⌥C|Alt\+C/);
+    await expect(page.getByTestId("chart-menu-copyImage")).toContainText(/⌥C|Alt C/);
     await shot(page, info, `chart-menu-image-${lang}`);
     await page.getByTestId("chart-menu-saveImage").click();
     await expect.poll(async () => (await lastSnapshot(page))!.to).toBe("file");
