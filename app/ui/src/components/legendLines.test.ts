@@ -37,7 +37,7 @@ describe("legendLines", () => {
 
   it("writes the open and close in full words in Russian", () => {
     setLanguage("ru");
-    expect(text(legendLines(input(true))[1])).toBe("О 100.00Макс 105.00Мин 99.00З 102.00+2.00 (+2.00%)Об 1.5");
+    expect(text(legendLines(input(true))[1])).toBe("Откр 100.00Макс 105.00Мин 99.00Закр 102.00+2.00 (+2.00%)Об 1.5");
   });
 });
 
