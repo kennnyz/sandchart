@@ -14,6 +14,8 @@ sha2 = "0.10"
 # Already in the tree; reads and writes replay files.
 serde_json = "1"
 thiserror.workspace = true
+# Already in the tree; the log lines' level, with the same bits on every target (ADR 0015).
+libm = "0.2.16"
 # JSON schemas of the wire types for the MCP server's tools; off for everything else.
 schemars = { version = "1", optional = true }
 

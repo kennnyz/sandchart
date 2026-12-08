@@ -541,6 +541,7 @@ async fn a_trend_line_alert_fires_when_the_line_meets_the_price() {
         },
         extend_left: false,
         extend_right: true,
+        log: false,
     };
     e.save_drawing(drawing("t1", "BTCUSDT", body))
         .await
@@ -561,6 +562,43 @@ async fn a_trend_line_alert_fires_when_the_line_meets_the_price() {
     assert_eq!(next_fired(&mut f.events).await.triggered_price, Some(9_950));
 }
 
+/// A line drawn on the log scale from 20 000 to 100 000: halfway it is at 44 721 (the
+/// linear level would be 60 000), and the alert fires there.
+#[tokio::test]
+async fn a_log_line_alert_fires_at_the_line_as_drawn_on_the_log_scale() {
+    let mut f = fixture(&["BTCUSDT"]).await;
+    let e = &f.engine;
+    let body = DrawingBody::Trend {
+        a: Anchor { t: NOW, p: 20_000 },
+        b: Anchor {
+            t: NOW + 100_000,
+            p: 100_000,
+        },
+        extend_left: false,
+        extend_right: false,
+        log: true,
+    };
+    e.save_drawing(drawing("t1", "BTCUSDT", body))
+        .await
+        .unwrap();
+    e.set_alert(line_alert("a", "BTCUSDT", "t1")).await.unwrap();
+    until("the alert stream opens", || {
+        !f.provider.open("BTCUSDT").is_empty()
+    })
+    .await;
+    f.clock.store(NOW + 50_000, Ordering::Relaxed);
+    let p = &f.provider;
+    p.send("BTCUSDT", Timeframe::M1, bar(0, 44_600, 44_700, 44_700));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    p.send("BTCUSDT", Timeframe::M1, bar(0, 44_600, 44_700, 44_700));
+    none_fired(&mut f.events).await;
+    p.send("BTCUSDT", Timeframe::M1, bar(0, 44_600, 44_750, 44_750));
+    assert_eq!(
+        next_fired(&mut f.events).await.triggered_price,
+        Some(44_750)
+    );
+}
+
 #[tokio::test]
 async fn a_channel_alert_above_fires_on_the_upper_edge_only() {
     let mut f = fixture(&["BTCUSDT"]).await;
@@ -576,6 +614,7 @@ async fn a_channel_alert_above_fires_on_the_upper_edge_only() {
         extend_left: false,
         extend_right: true,
         mid: true,
+        log: false,
     };
     e.save_drawing(drawing("c1", "BTCUSDT", body))
         .await

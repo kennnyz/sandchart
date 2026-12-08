@@ -205,6 +205,7 @@ async fn preset_harness(candles: Vec<Candle>, now: i64, preset: Option<Preset>) 
         },
         extend_left: false,
         extend_right: true,
+        log: false,
     };
     engine.save_drawing(line("trend-1", trend)).await.unwrap();
     // Drawn on a bar after the start: listed only once the cut has passed it.
@@ -219,6 +220,7 @@ async fn preset_harness(candles: Vec<Candle>, now: i64, preset: Option<Preset>) 
         },
         extend_left: false,
         extend_right: true,
+        log: false,
     };
     engine.save_drawing(line("trend-late", late)).await.unwrap();
     let hray = DrawingBody::Hray {
@@ -244,6 +246,7 @@ async fn preset_harness(candles: Vec<Candle>, now: i64, preset: Option<Preset>) 
         extend_left: false,
         extend_right: true,
         mid: true,
+        log: false,
     };
     engine
         .save_drawing(line("channel-1", channel(START - 80 * H)))

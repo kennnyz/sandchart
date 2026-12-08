@@ -360,6 +360,7 @@ fn drawing(drawing_id: &str, symbol: &str, z: i64) -> Drawing {
             b: Anchor { t: 2, p: 200 },
             extend_left: false,
             extend_right: true,
+            log: false,
         },
         style: Style {
             color: 3,

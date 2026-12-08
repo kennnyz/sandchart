@@ -56,6 +56,10 @@ pub enum DrawingBody {
         b: Anchor,
         extend_left: bool,
         extend_right: bool,
+        /// Straight on the log scale: the level between the anchors goes by log price (see
+        /// [`crate::alert::Level::at`]). Absent in drawings saved before 0.8: those are linear.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        log: bool,
     },
     Hline {
         p: i64,
@@ -69,7 +73,7 @@ pub enum DrawingBody {
         t: i64,
     },
     /// A parallel channel: the base line from `a` to `b`, and a parallel through `c` (see
-    /// [`crate::alert::channel_offset`]). The extend flags work as a trend line's; `mid` draws
+    /// [`crate::alert::channel_parallel`]). The extend flags work as a trend line's; `mid` draws
     /// the middle line.
     Channel {
         a: Anchor,
@@ -78,6 +82,9 @@ pub enum DrawingBody {
         extend_left: bool,
         extend_right: bool,
         mid: bool,
+        /// As a trend line's; a log channel keeps its width as a price ratio.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        log: bool,
     },
     Rect {
         a: Anchor,
@@ -162,6 +169,14 @@ fn check_pair(a: Anchor, b: Anchor) -> Result<(), String> {
     Ok(())
 }
 
+/// A log line needs every anchor price above zero: its level is a power of their ratio.
+fn check_log(log: bool, anchors: &[Anchor]) -> Result<(), String> {
+    if log && anchors.iter().any(|a| a.p <= 0) {
+        return Err("a log line needs prices above zero".into());
+    }
+    Ok(())
+}
+
 /// Checks everything that can come from the UI.
 pub fn validate(d: &Drawing) -> Result<(), String> {
     validate_id(&d.id)?;
@@ -181,21 +196,26 @@ pub fn validate(d: &Drawing) -> Result<(), String> {
     check_int("z", d.z)?;
     check_int("updated_at", d.updated_at)?;
     match &d.body {
-        DrawingBody::Trend { a, b, .. }
-        | DrawingBody::Rect { a, b, .. }
-        | DrawingBody::Arrow { a, b } => check_pair(*a, *b),
+        DrawingBody::Trend { a, b, log, .. } => {
+            check_pair(*a, *b)?;
+            check_log(*log, &[*a, *b])
+        }
+        DrawingBody::Rect { a, b, .. } | DrawingBody::Arrow { a, b } => check_pair(*a, *b),
         DrawingBody::Hline { p } => check_int("price", *p),
         DrawingBody::Hray { a } => check_anchor("point a", *a),
         DrawingBody::Vline { t } => check_int("line time", *t),
-        DrawingBody::Channel { a, b, c, .. } => {
+        DrawingBody::Channel { a, b, c, log, .. } => {
             check_pair(*a, *b)?;
             check_anchor("point c", *c)?;
+            check_log(*log, &[*a, *b, *c])?;
             if a.t == b.t {
                 return Err("the base line of a channel needs two different times".into());
             }
-            match crate::alert::channel_offset(*a, *b, *c) {
+            match crate::alert::channel_parallel(*a, *b, *c, *log) {
                 None => Err("the third point of a channel is too far from its base line".into()),
-                Some(0) => Err("the third point of a channel must be off its base line".into()),
+                Some((pa, pb)) if pa == *a && pb == *b => {
+                    Err("the third point of a channel must be off its base line".into())
+                }
                 Some(_) => Ok(()),
             }
         }
@@ -295,11 +315,13 @@ impl Drawing {
                 b,
                 extend_left,
                 extend_right,
+                log,
             } => DrawingBody::Trend {
                 a: anchor(*a)?,
                 b: anchor(*b)?,
                 extend_left: *extend_left,
                 extend_right: *extend_right,
+                log: *log,
             },
             DrawingBody::Hline { p } => DrawingBody::Hline { p: px(*p)? },
             DrawingBody::Hray { a } => DrawingBody::Hray { a: anchor(*a)? },
@@ -329,6 +351,7 @@ impl Drawing {
                 extend_left,
                 extend_right,
                 mid,
+                log,
             } => DrawingBody::Channel {
                 a: anchor(*a)?,
                 b: anchor(*b)?,
@@ -336,6 +359,7 @@ impl Drawing {
                 extend_left: *extend_left,
                 extend_right: *extend_right,
                 mid: *mid,
+                log: *log,
             },
             DrawingBody::Arrow { a, b } => DrawingBody::Arrow {
                 a: anchor(*a)?,
@@ -392,6 +416,7 @@ mod tests {
             b: at(2, 200),
             extend_left: false,
             extend_right: true,
+            log: false,
         }
     }
 
@@ -474,6 +499,7 @@ mod tests {
                 extend_left: false,
                 extend_right: true,
                 mid: true,
+                log: false,
             },
             fib(vec![0.236]),
             position(Side::Long, 90, 100, 120, 1_001),

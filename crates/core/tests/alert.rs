@@ -121,6 +121,8 @@ struct Fixture {
     watches: Vec<WatchCase>,
     watch_fires: Vec<WatchFireCase>,
     watch_touches: Vec<WatchTouchCase>,
+    log_levels: Vec<LevelCase>,
+    log_watches: Vec<WatchCase>,
 }
 
 fn candle(b: Bar) -> Candle {
@@ -252,4 +254,50 @@ fn watches_match_the_fixture() {
         let w = Watch::of_drawing(&c.body).unwrap();
         assert_eq!(w.touch(&candle(c.bar), c.prev_close), c.touch, "{}", c.name);
     }
+}
+
+#[test]
+fn log_lines_match_the_fixture() {
+    let f = fixture();
+    assert!(f.log_levels.len() >= 15);
+    for c in f.log_levels {
+        assert_eq!(c.level.at(c.t), c.value, "{}", c.name);
+    }
+    assert!(f.log_watches.len() >= 3);
+    for c in f.log_watches {
+        assert_eq!(Watch::of_drawing(&c.body), c.watch, "{}", c.name);
+    }
+}
+
+/// The design's example: anchors 20 000 and 100 000. Halfway the log line is at 44 721, the
+/// linear one at 60 000. An `above` alert on the log line fires when the price passes the
+/// line as drawn on the log scale.
+#[test]
+fn an_alert_on_a_log_line_fires_at_the_drawn_line() {
+    let line = |log| Level::Line {
+        a: Anchor { t: 0, p: 20_000 },
+        b: Anchor {
+            t: 1_000,
+            p: 100_000,
+        },
+        extend_left: false,
+        extend_right: false,
+        log,
+    };
+    let update = |t, close| Update {
+        t,
+        open_time: 500,
+        high: close,
+        low: 44_000,
+        close,
+    };
+    let (prev, cur) = (update(499, 44_600), update(500, 44_730));
+    assert_eq!(
+        fires(Direction::Above, &line(true), &prev, &cur, true),
+        Some(44_730)
+    );
+    assert_eq!(
+        fires(Direction::Above, &line(false), &prev, &cur, true),
+        None
+    );
 }

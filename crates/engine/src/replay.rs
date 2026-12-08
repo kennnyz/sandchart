@@ -2925,6 +2925,7 @@ mod tests {
                 b: a(10, 100),
                 extend_left: false,
                 extend_right: false,
+                log: false,
             };
             draw(&engine, "falling", "BTCUSDT", falling).await;
             // At 100, inside every bar of 0..10, but it ends at bar 1 and is not extended.
@@ -2933,6 +2934,7 @@ mod tests {
                 b: a(1, 100),
                 extend_left: false,
                 extend_right: false,
+                log: false,
             };
             draw(&engine, "short", "BTCUSDT", short).await;
 
@@ -2969,6 +2971,7 @@ mod tests {
                 extend_left: false,
                 extend_right: true,
                 mid: true,
+                log: false,
             };
             draw(&engine, "ch", "BTCUSDT", channel).await;
             // At 140 from bar 12: bar 11 trades at 140 before the ray starts.
