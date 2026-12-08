@@ -1146,6 +1146,12 @@ async fn anonymized_answers_hide_symbol_times_and_prices() {
         { "module": "builtin.setups", "params": { "ema": 5, "lookback": 3 } },
         { "module": "builtin.macd" }
     ]);
+    let added = json!([
+        { "module": "builtin.vwap" },
+        { "module": "builtin.atr" },
+        { "module": "builtin.stoch" },
+        { "module": "builtin.volume_ma" }
+    ]);
     let saved = h.dir.path().join("anon.replay");
     let saved = saved.to_str().unwrap();
     let calls = [
@@ -1181,6 +1187,10 @@ async fn anonymized_answers_hide_symbol_times_and_prices() {
         (
             "replay_status",
             json!({ "lastBars": 200, "indicators": indicators }),
+        ),
+        (
+            "replay_status",
+            json!({ "lastBars": 200, "indicators": added }),
         ),
         ("replay_status", json!({ "newOnly": true })),
         ("replay_step", json!({ "bars": 6000 })),
@@ -1258,8 +1268,8 @@ async fn anonymized_answers_hide_symbol_times_and_prices() {
     for (name, args) in calls {
         answers.push(h.raw(name, args).await.1);
     }
-    assert_eq!(answers.len(), 23);
-    assert_eq!(answers[21], json!({ "path": saved }).to_string());
+    assert_eq!(answers.len(), 24);
+    assert_eq!(answers[22], json!({ "path": saved }).to_string());
     for a in &answers {
         assert_hidden(a, &candles);
     }
@@ -1495,6 +1505,12 @@ async fn script(h: &Harness, anonymize: bool, catch_up: bool) -> Run {
         { "module": "builtin.setups", "params": { "ema": 5, "lookback": 3 } },
         { "module": "builtin.bollinger" }
     ]);
+    let added = json!([
+        { "module": "builtin.vwap" },
+        { "module": "builtin.atr" },
+        { "module": "builtin.stoch" },
+        { "module": "builtin.volume_ma" }
+    ]);
     let marker = json!({ "marker": { "module": "builtin.setups", "params": { "ema": 5, "lookback": 3 }, "shapes": ["up"] } });
     let with_scale = |mut a: Value| {
         if !anonymize {
@@ -1511,6 +1527,12 @@ async fn script(h: &Harness, anonymize: bool, catch_up: bool) -> Run {
         .raw(
             "replay_status",
             json!({ "lastBars": 200, "indicators": indicators }),
+        )
+        .await);
+    say(h
+        .raw(
+            "replay_status",
+            json!({ "lastBars": 200, "indicators": added }),
         )
         .await);
     say(h.raw("replay_step", json!({})).await);
@@ -1944,7 +1966,8 @@ async fn validation_errors_say_what_to_fix() {
     assert_eq!(
         e,
         "no indicator \"builtin.nope\"; available: builtin.sma, builtin.ema, \
-         builtin.bollinger, builtin.rsi, builtin.macd, builtin.setups"
+         builtin.bollinger, builtin.rsi, builtin.macd, builtin.setups, builtin.vwap, \
+         builtin.atr, builtin.stoch, builtin.volume_ma"
     );
     let e = h
         .fail(
@@ -3001,7 +3024,7 @@ async fn mark_refusals_are_anonymized() {
         "a note needs 1 to 500 bytes of text, not 501",
         "a note needs 1 to 500 bytes of text, not 0",
         "a label needs 1 to 40 bytes, not 41",
-        "no indicator \"builtin.nope\"; available: builtin.sma, builtin.ema, builtin.bollinger, builtin.rsi, builtin.macd, builtin.setups",
+        "no indicator \"builtin.nope\"; available: builtin.sma, builtin.ema, builtin.bollinger, builtin.rsi, builtin.macd, builtin.setups, builtin.vwap, builtin.atr, builtin.stoch, builtin.volume_ma",
         "parameter \"period\" of builtin.ema: the integer 0 does not fit an integer in 1..=1000",
         "builtin.ema has no parameter \"nope\"; its parameters are: period, source",
         "drawing d30 does not exist",

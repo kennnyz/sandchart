@@ -430,7 +430,11 @@ async fn indicators_are_listed_and_computed_in_the_sandbox() {
             "builtin.bollinger",
             "builtin.rsi",
             "builtin.macd",
-            "builtin.setups"
+            "builtin.setups",
+            "builtin.vwap",
+            "builtin.atr",
+            "builtin.stoch",
+            "builtin.volume_ma"
         ]
     );
     let sma = &list["indicators"][0];
