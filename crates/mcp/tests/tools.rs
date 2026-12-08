@@ -607,6 +607,11 @@ async fn drawings_are_saved_listed_and_deleted_with_the_apps_rules() {
             "the base line of a channel needs two different times",
         ),
         (
+            json!({ "kind": "trend", "a": pt(0, 0), "b": pt(1, 120),
+                    "extendLeft": false, "extendRight": false, "log": true }),
+            "a log line needs prices above zero",
+        ),
+        (
             json!({ "kind": "text", "a": pt(0, 1), "text": "a\tb", "size": 1 }),
             "a text may hold line breaks but no other control characters",
         ),
@@ -1146,6 +1151,13 @@ async fn every_price_of_a_drawing_comes_with_its_decimal_and_saves_back_as_it_is
                     "entry": { "t": T0, "p": 10_000, "pDecimal": "100.00" },
                     "stop": 9_900, "stopDecimal": "99.00", "take": 10_250, "takeDecimal": "102.50",
                     "endT": T0 + 5 * H }),
+        ),
+        (
+            json!({ "kind": "trend", "a": pt(0, 10_000), "b": pt(1, 10_150),
+                    "extendLeft": false, "extendRight": true, "log": true }),
+            json!({ "kind": "trend", "a": { "t": T0, "p": 10_000, "pDecimal": "100.00" },
+                    "b": { "t": T0 + H, "p": 10_150, "pDecimal": "101.50" },
+                    "extendLeft": false, "extendRight": true, "log": true }),
         ),
         (
             json!({ "kind": "hray", "a": pt(0, 10_000) }),
