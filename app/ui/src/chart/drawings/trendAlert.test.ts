@@ -76,6 +76,18 @@ describe("a sloped line is painted where its alert watches", () => {
     expect(Math.abs(got.painted - got.alert)).toBeLessThan(0.5);
   });
 
+  it("bends when a gap lies between an anchor off screen and the bars in view", () => {
+    const M5 = 300_000;
+    const times = Array.from({ length: 20 }, (_, i) => (i < 10 ? i : i + 24) * M5);
+    // Only the ten bars after the gap are in view; anchor a is before the gap, off screen.
+    const time = new Float64Array(times);
+    const c = new Coords(time, time.length, { barWidth: 120, rightIndex: 19 }, new PriceScale(0, 3000, 1000, "linear"), W, 1000, M5);
+    expect(c.x(0)).toBeLessThan(0);
+    const got = at(trend(0, 1000, 43 * M5, 2000 + 150), c, 38 * M5);
+    expect(got.straight).toBe(false);
+    expect(Math.abs(got.painted - got.alert)).toBeLessThan(0.5);
+  });
+
   it("bends on 1M, where the alert counts days, not months", () => {
     const jan = Date.UTC(2026, 0, 1);
     const feb = Date.UTC(2026, 1, 1);

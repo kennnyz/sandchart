@@ -398,7 +398,7 @@ const FAR_Y = 1e5;
 /**
  * `level` on screen. It is a straight segment between its anchors when the line's mode
  * matches the price scale (a log line on a log scale, a linear one on a linear scale), the
- * timeframe is not 1M and the visible part has no gap in the bars. Elsewhere it is a polyline
+ * timeframe is not 1M and no gap in the bars lies between the anchors and the visible part. Elsewhere it is a polyline
  * along the level, a point at least every 2 px and on each anchor: the line the alert follows.
  */
 export function tickLine(level: LineLevel, c: Coords): TickLine {
@@ -417,7 +417,10 @@ export function tickLine(level: LineLevel, c: Coords): TickLine {
   const xr = Math.min(c.plotW, level.extendRight ? Infinity : Math.max(ax, bx));
   if (!(xl <= xr) || ax === bx) return line;
   // A level line is flat on every scale and across gaps.
-  if (a.p === b.p || (!!level.log === c.logScale && c.steady(c.t(xl), c.t(xr)))) {
+  // The straight segment is drawn from the anchors, so steadiness must hold from them too.
+  const t0 = Math.min(a.t, b.t, c.t(xl));
+  const t1 = Math.max(a.t, b.t, c.t(xr));
+  if (a.p === b.p || (!!level.log === c.logScale && c.steady(t0, t1))) {
     line.seg = clipLine(ax, ay, bx, by, extA, extB, c.plotW, c.priceH);
     return line;
   }
