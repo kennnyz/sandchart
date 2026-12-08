@@ -191,8 +191,8 @@ export function draw(f: FrameInput, buf: RenderBuffers): void {
   if (hasBars) {
     const cols = view.barWidth >= 2 ? null : collectColumns(s, first, last, view, plotW, buf.cols);
     drawVolume(f, s, cols, priceH, VOLUME_HEIGHT, plotW, first, last, px);
-    if (!cols) f.type.paint(f, plotW, first, last, px);
-    else f.type.paintDense(f, f.shown === s ? cols : collectColumns(f.shown, first, last, view, plotW, buf.shownCols), px);
+    if (!cols) f.type.paint(f, plotW, priceH, first, last, px);
+    else f.type.paintDense(f, f.shown === s ? cols : collectColumns(f.shown, first, last, view, plotW, buf.shownCols), priceH, px);
   }
   if (layers) {
     drawPriceSeries(f, ind, first, last, plotW);

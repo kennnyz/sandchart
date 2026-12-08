@@ -27,6 +27,9 @@ export interface ChartTheme {
   downCandle: CandleStyle;
   volume: string;
   volumeOpacity: number;
+  /** The line and the area chart types: neutral, so they take no palette slot. */
+  series: string;
+  areaOpacity: number;
   /** Background of the crosshair labels on both axes; text is `fg`. */
   crosshairLabelBg: string;
   /** Last-price label: `fg` background with `bg` text; the dashed line is `muted`. */
@@ -69,6 +72,8 @@ export const dark: ChartTheme = {
   downCandle: { body: "#1A1A1A", border: "#8A8A8E", wick: "#666666" },
   volume: "#8A8A8E",
   volumeOpacity: 0.22,
+  series: "#CFCFCF",
+  areaOpacity: 0.1,
   crosshairLabelBg: "#3E3E3E",
   lastPriceBg: "#F2F2F2",
   lastPriceText: "#1A1A1A",
@@ -96,6 +101,8 @@ export const light: ChartTheme = {
   downCandle: { body: "#111111", border: "#111111", wick: "#111111" },
   volume: "#111111",
   volumeOpacity: 0.12,
+  series: "#111111",
+  areaOpacity: 0.08,
   crosshairLabelBg: "#E5E5E5",
   lastPriceBg: "#111111",
   lastPriceText: "#FFFFFF",

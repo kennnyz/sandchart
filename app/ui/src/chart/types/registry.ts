@@ -1,11 +1,12 @@
-import { ChartCandlestick } from "lucide-react";
+import { ChartArea, ChartCandlestick, ChartLine } from "lucide-react";
 import { BarsIcon, type Icon } from "../../icons";
 import type { FrameInput, Series } from "../render";
 import { paintBars } from "./bars";
 import { paintCandles, paintColumns } from "./candles";
 import type { Columns } from "./columns";
+import { paintLine, paintLineDense } from "./line";
 
-export type ChartTypeId = "candles" | "bars";
+export type ChartTypeId = "candles" | "bars" | "line" | "area";
 
 /**
  * Fills a display series from the real one. Values are floats in tick units and only ever
@@ -34,10 +35,10 @@ export interface ChartTypeDef {
   snap: "ohlc" | "close";
   /** The bars are not real prices: the legend names the type. */
   synthetic: boolean;
-  /** Bars of 2 px and wider, from `f.shown`. */
-  paint(f: FrameInput, plotW: number, first: number, last: number, px: number): void;
+  /** Bars of 2 px and wider, from `f.shown`; `priceH` is the height of the price plot. */
+  paint(f: FrameInput, plotW: number, priceH: number, first: number, last: number, px: number): void;
   /** Bars under 2 px: the pixel columns of `f.shown`. */
-  paintDense(f: FrameInput, cols: Columns, px: number): void;
+  paintDense(f: FrameInput, cols: Columns, priceH: number, px: number): void;
 }
 
 const candles: ChartTypeDef = {
@@ -49,8 +50,8 @@ const candles: ChartTypeDef = {
   extent: "bar",
   snap: "ohlc",
   synthetic: false,
-  paint: (f, plotW, first, last, px) => paintCandles(f, f.shown, plotW, first, last, px),
-  paintDense: paintColumns,
+  paint: (f, plotW, _priceH, first, last, px) => paintCandles(f, f.shown, plotW, first, last, px),
+  paintDense: (f, cols, _priceH, px) => paintColumns(f, cols, px),
 };
 
 const bars: ChartTypeDef = {
@@ -62,12 +63,29 @@ const bars: ChartTypeDef = {
   extent: "bar",
   snap: "ohlc",
   synthetic: false,
-  paint: paintBars,
+  paint: (f, plotW, _priceH, first, last, px) => paintBars(f, plotW, first, last, px),
   // On 1 px a bar and a candle look the same.
-  paintDense: paintColumns,
+  paintDense: (f, cols, _priceH, px) => paintColumns(f, cols, px),
 };
 
-export const CHART_TYPES: readonly ChartTypeDef[] = [candles, bars];
+/** A line, and an area under it, through the closes: autoscale and the magnet read only the close. */
+function lineType(id: "line" | "area", icon: Icon, code: string): ChartTypeDef {
+  const area = id === "area";
+  return {
+    id,
+    labelKey: `chartType.${id}`,
+    icon,
+    code,
+    derive: null,
+    extent: "close",
+    snap: "close",
+    synthetic: false,
+    paint: paintLine(area),
+    paintDense: paintLineDense(area),
+  };
+}
+
+export const CHART_TYPES: readonly ChartTypeDef[] = [candles, bars, lineType("line", ChartLine, "Digit3"), lineType("area", ChartArea, "Digit4")];
 
 /** The type `id`; an unknown id gives candles. */
 export function chartType(id: string): ChartTypeDef {
