@@ -5,7 +5,7 @@ import { Coords } from "./geometry";
 import { FIB_LEVELS, fibPrice } from "./tools/fib";
 import { MAX_BRUSH_POINTS } from "./tools/brush";
 import type { ChannelGeom } from "./tools/channel";
-import { clampLabelText, TEXT_MAX_BYTES } from "./tools/text";
+import { clampLabelText, TEXT_MAX_CHARS } from "./tools/text";
 import { mover as screenMover } from "./layer";
 import { TOOL_GROUPS, TOOLS, drawingLabelKey, toolById, toolFor, toolsOf, type Mover } from "./registry";
 
@@ -228,7 +228,9 @@ describe("text", () => {
     const b = text.create([at(500, 400)], c) as T;
     expect(b).toEqual({ kind: "text", a: at(500, 400), text: "", size: 1 });
     expect(text.style).toEqual({ width: false, dash: false });
-    expect(text.text?.maxBytes).toBe(TEXT_MAX_BYTES);
+    expect(text.text?.max).toBe(TEXT_MAX_CHARS);
+    // Characters, not bytes: Cyrillic gets the same room as Latin.
+    expect(text.text?.count("жж")).toBe(2);
     expect(text.text?.titleKey).toBe("text.title");
   });
 
@@ -256,7 +258,7 @@ describe("text", () => {
     expect(clampLabelText("a\r\nb\rc")).toBe("a\nb\nc");
     expect(clampLabelText("a\tb\u0007")).toBe("a b ");
     expect(clampLabelText("1\n2\n3\n4\n5\n6\n7\n8\n9")).toBe("1\n2\n3\n4\n5\n6\n7\n8");
-    expect(new TextEncoder().encode(clampLabelText("ж".repeat(300))).length).toBe(500);
+    expect(clampLabelText("ж".repeat(600))).toBe("ж".repeat(500));
   });
 });
 

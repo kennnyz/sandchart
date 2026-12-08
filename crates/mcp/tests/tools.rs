@@ -617,7 +617,7 @@ async fn drawings_are_saved_listed_and_deleted_with_the_apps_rules() {
         ),
         (
             json!({ "kind": "text", "a": pt(0, 1), "text": "", "size": 1 }),
-            "a text needs 1 to 500 bytes, not 0",
+            "a text needs 1 to 500 characters, not 0",
         ),
         (
             json!({ "kind": "text", "a": pt(0, 1), "text": "x", "size": 3 }),

@@ -126,8 +126,12 @@ export interface ToolDef<B extends DrawingBody = DrawingBody, G = unknown> {
     set(body: B, text: string): B;
     /** Where the editor opens, in CSS px of the price plot. */
     at(g: G): Point;
-    /** The engine's limit in UTF-8 bytes. */
-    maxBytes: number;
+    /** The engine's limit, in what `count` counts. */
+    max: number;
+    /** What the limit counts: UTF-8 bytes of a bar note, characters of a label. */
+    count(text: string): number;
+    /** i18n key of the counter under the editor, with `n` and `max`. */
+    counterKey: string;
     /** The text cut to what the engine takes, as it is typed. */
     limit(text: string): string;
     /** i18n keys of the editor's title and placeholder. */

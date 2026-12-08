@@ -4,12 +4,11 @@ import { SANS_FAMILY } from "../../theme";
 import { boxesOverlap } from "../geometry";
 import { pill } from "../label";
 import type { ToolDef } from "../registry";
-import { clampNoteText } from "./note";
 
 type Text = Extract<DrawingBody, { kind: "text" }>;
 
-/** Longest label in UTF-8 bytes, and most lines (the engine's limits). */
-export const TEXT_MAX_BYTES = 500;
+/** Longest label in characters, and most lines (the engine's limits). */
+export const TEXT_MAX_CHARS = 500;
 export const TEXT_MAX_LINES = 8;
 /** Font size in CSS px of each `size`: small, medium, large. */
 export const TEXT_FONT_PX = [11, 13, 16] as const;
@@ -18,11 +17,11 @@ const LINE = 1.3;
 
 /**
  * `text` as the engine takes it: Windows line breaks as plain ones, other control
- * characters as spaces, at most 8 lines and 500 bytes.
+ * characters as spaces, at most 8 lines and 500 characters.
  */
 export function clampLabelText(text: string): string {
   const clean = text.replace(/\r\n?/g, "\n").replace(/[^\P{Cc}\n]/gu, " ");
-  return clampNoteText(clean.split("\n").slice(0, TEXT_MAX_LINES).join("\n"), TEXT_MAX_BYTES);
+  return [...clean.split("\n").slice(0, TEXT_MAX_LINES).join("\n")].slice(0, TEXT_MAX_CHARS).join("");
 }
 
 interface TextGeom {
@@ -111,7 +110,9 @@ export const textTool: ToolDef<Text, TextGeom> = {
     get: (body) => body.text,
     set: (body, text) => ({ ...body, text }),
     at: (g) => ({ x: g.x, y: g.y + g.h }),
-    maxBytes: TEXT_MAX_BYTES,
+    max: TEXT_MAX_CHARS,
+    count: (text) => [...text].length,
+    counterKey: "text.chars",
     limit: clampLabelText,
     titleKey: "text.title",
     placeholderKey: "text.placeholder",

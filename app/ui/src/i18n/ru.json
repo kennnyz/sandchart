@@ -159,6 +159,7 @@
   "note.text": "Текст заметки",
   "note.placeholder": "Заметка к этому бару",
   "note.bytes": "{n} / {max} байт",
+  "text.chars": "{n} / {max} символов",
   "note.save": "Сохранить",
   "note.saveHint": "Сохранить ({shortcut})",
   "note.cancel": "Отмена",

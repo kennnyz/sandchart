@@ -66,7 +66,9 @@ export interface TextEdit {
   x: number;
   y: number;
   /** The tool's limits and strings (see `ToolDef.text`). */
-  maxBytes: number;
+  max: number;
+  count(text: string): number;
+  counterKey: string;
   limit(text: string): string;
   titleKey: string;
   placeholderKey: string;
@@ -981,8 +983,8 @@ export class DrawingLayer {
     if (!c || !d || !tool?.text || (!isNew && d.locked)) return false;
     const at = tool.text.at(tool.layout(d.body, c, this.outcomes.get(d.id)));
     this.textEdit = { id, isNew };
-    const { maxBytes, limit, titleKey, placeholderKey } = tool.text;
-    this.host.text({ id, text: tool.text.get(d.body), isNew, x: at.x, y: at.y, maxBytes, limit, titleKey, placeholderKey });
+    const { max, count, counterKey, limit, titleKey, placeholderKey } = tool.text;
+    this.host.text({ id, text: tool.text.get(d.body), isNew, x: at.x, y: at.y, max, count, counterKey, limit, titleKey, placeholderKey });
     this.host.invalidateOverlay();
     return true;
   }

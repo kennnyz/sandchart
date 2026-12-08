@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { TextEdit } from "../chart/drawings/layer";
-import { noteBytes } from "../chart/drawings/tools/note";
 import { t } from "../i18n";
 import { shortcutLabel } from "../labels";
 
@@ -77,7 +76,7 @@ export function NoteEditor({ edit, hostWidth, hostHeight, onSave, onCancel, onDe
     }
   };
 
-  const bytes = noteBytes(text);
+  const n = edit.count(text);
   return (
     <div
       ref={ref}
@@ -98,8 +97,8 @@ export function NoteEditor({ edit, hostWidth, hostHeight, onSave, onCancel, onDe
         onChange={(e) => setText(edit.limit(e.target.value))}
       />
       <div className="note-editor-footer">
-        <span className="note-editor-bytes mono" aria-live="polite" data-full={bytes >= edit.maxBytes}>
-          {t("note.bytes", { n: bytes, max: edit.maxBytes })}
+        <span className="note-editor-bytes mono" aria-live="polite" data-full={n >= edit.max}>
+          {t(edit.counterKey, { n, max: edit.max })}
         </span>
         {!edit.isNew && (
           <button className="text-button" data-testid="note-delete" onClick={onDelete}>

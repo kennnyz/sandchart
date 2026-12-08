@@ -11,7 +11,7 @@ use crate::position::PositionBody;
 
 pub const MAX_ID_BYTES: usize = 64;
 pub const MAX_NOTE_BYTES: usize = 2000;
-pub const MAX_TEXT_BYTES: usize = 500;
+pub const MAX_TEXT_CHARS: usize = 500;
 /// Sizes of a text label: small, medium, large.
 pub const TEXT_SIZES: u8 = 3;
 pub const MAX_TEXT_LINES: usize = 8;
@@ -110,7 +110,7 @@ pub enum DrawingBody {
         a: Anchor,
         b: Anchor,
     },
-    /// A label at `a`: 1 to 500 bytes, at most 8 lines, `size` 0 to 2.
+    /// A label at `a`: 1 to 500 characters, at most 8 lines, `size` 0 to 2.
     Text {
         a: Anchor,
         text: String,
@@ -251,10 +251,10 @@ pub fn validate(d: &Drawing) -> Result<(), String> {
         }
         DrawingBody::Text { a, text, size } => {
             check_anchor("point a", *a)?;
-            if text.is_empty() || text.len() > MAX_TEXT_BYTES {
+            let chars = text.chars().count();
+            if chars == 0 || chars > MAX_TEXT_CHARS {
                 return Err(format!(
-                    "a text needs 1 to {MAX_TEXT_BYTES} bytes, not {}",
-                    text.len()
+                    "a text needs 1 to {MAX_TEXT_CHARS} characters, not {chars}"
                 ));
             }
             if *size >= TEXT_SIZES {

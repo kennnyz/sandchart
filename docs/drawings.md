@@ -31,7 +31,7 @@ The tools rail is on the left of the chart, in groups: lines, Fibonacci, zones, 
 | Long position | Alt+L | One click at the entry. The stop starts 1.5 % below the entry, the take at 3 R above it, and the position runs for 20 bars. Drag the stop, take and end handles to change them. |
 | Short position | Alt+S | The same, mirrored: the stop above the entry, the take below. |
 | Brush | Alt+P | Press and draw. The stroke is simplified to at most 500 points when you release. The brush stays picked for the next stroke until Esc or another tool. |
-| Text | Alt+X | Click where the label goes and type it (up to 8 lines and 500 bytes); save with ⌘Enter (Ctrl+Enter). It sits on a small pill in its color, its top left corner at the click. Double-click it to change the text; the style popover sets the size (S, M, L) and has **Edit…** too. An empty text is no label. |
+| Text | Alt+X | Click where the label goes and type it (up to 8 lines and 500 characters); save with ⌘Enter (Ctrl+Enter). It sits on a small pill in its color, its top left corner at the click. Double-click it to change the text; the style popover sets the size (S, M, L) and has **Edit…** too. An empty text is no label. |
 | Arrow | Alt+U | Click the tail, then the tip (or drag from one to the other). The head is filled; its size follows the line's width, and only the line is dashed. |
 | Note | Alt+N | Click a bar. A marker appears above the bar's high and an editor opens; write the text (up to 2000 bytes) and save with ⌘Enter (Ctrl+Enter). Hover the marker to read the first line. An empty text deletes the note. |
 | Ruler | Alt+R | Not stored. See [Shift, magnet and ruler](#shift-magnet-and-ruler). |
