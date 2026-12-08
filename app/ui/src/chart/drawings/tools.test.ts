@@ -5,7 +5,7 @@ import { Coords } from "./geometry";
 import { FIB_LEVELS, fibPrice } from "./tools/fib";
 import { MAX_BRUSH_POINTS } from "./tools/brush";
 import type { ChannelGeom } from "./tools/channel";
-import { clampLabelText, TEXT_MAX_CHARS } from "./tools/text";
+import { clampLabelText, TEXT_MAX_CHARS, TEXT_MAX_WIDTH, wrapText } from "./tools/text";
 import { mover as screenMover } from "./layer";
 import { TOOL_GROUPS, TOOLS, drawingLabelKey, toolById, toolFor, toolsOf, type Mover } from "./registry";
 
@@ -247,6 +247,17 @@ describe("text", () => {
     expect(big.h).toBeGreaterThan(g.h);
     expect(text.handles(g)).toEqual([]);
     expect(text.text?.at(g)).toEqual({ x: 500, y: 400 + g.h });
+  });
+
+  it("wraps a long line at spaces, and inside a word only when the word alone is too wide", () => {
+    const w = (s: string) => s.length;
+    expect(wrapText(["one two three"], 7, w)).toEqual(["one two", "three"]);
+    expect(wrapText(["abcdefghij x"], 4, w)).toEqual(["abcd", "efgh", "ij x"]);
+    expect(wrapText(["a", "", "b"], 4, w)).toEqual(["a", "", "b"]);
+    // A long label on screen: no line wider than the limit, so it ends before the price axis.
+    const g = text.layout({ kind: "text", a: at(500, 400), text: "word ".repeat(100).trim(), size: 1 }, c) as { w: number; lines: string[] };
+    expect(g.lines.length).toBeGreaterThan(1);
+    expect(g.w).toBeLessThanOrEqual(TEXT_MAX_WIDTH + 12);
   });
 
   it("moves its anchor by its body and keeps its text and size", () => {
