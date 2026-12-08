@@ -1,11 +1,5 @@
 # Changelog
 
-## 0.8.1 (unreleased)
-
-### Changed
-
-- Replay order ticket: a size above the free funds (or, for a reduce, above the position) is marked with the reason and cannot be placed, a 0–100 % size slider sets the size as a share of what the funds buy or of the position, and an order the engine refuses says why inside the ticket.
-
 ## 0.8.0 (unreleased)
 
 ### Added
@@ -25,10 +19,12 @@
 - A sound when an alert fires, with a switch and a volume in Settings → Chart → Alerts.
 - Sloped lines remember the price scale they are straight on. A line drawn on the log scale stays straight there and its alert fires at the line as drawn; on the other scale the line curves and the alert follows the curve. The style popover switches a line between **Linear** and **Log**. See [Lines on the log scale](docs/alerts.md#lines-on-the-log-scale).
 - `save_drawing` over MCP takes the new kinds; an agent's `replay_status` lists the owner's horizontal rays and channels.
+- A 0–100 % size slider in the replay order ticket sets the size as a share of what the free funds buy, or of the position for a reduce.
 
 ### Fixed
 
 - Live charts reconnect within seconds after the network returns (a VPN that drops, for example), instead of staying frozen until the timeframe is switched.
+- Replay order ticket: a size above the free funds (or, for a reduce, above the position) is marked with the reason and cannot be placed, and an order the engine refuses says why inside the ticket.
 
 ### Security
 
