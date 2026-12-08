@@ -64,10 +64,13 @@ export function latinKey(e: Pick<TypedKey, "key" | "code" | "shiftKey">): string
 /**
  * A plain letter or digit typed at the chart: a letter opens the pair search with it, a digit
  * the timeframe window. Not in a text field, with a modifier (Alt picks tools and chart types,
- * Shift trades in a replay), on a repeat, from an IME, or once something handled it.
+ * Shift trades in a replay), on a repeat, from an IME, or once something handled it. Shift is
+ * let through for a digit it types: French AZERTY needs it on the digit row, and Shift with a
+ * digit does nothing else.
  */
 export function typeKey(e: TypedKey): { search: string } | { interval: string } | null {
-  if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.repeat || e.defaultPrevented) return null;
+  if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || e.defaultPrevented) return null;
+  if (e.shiftKey && !/^[0-9]$/.test(e.key)) return null;
   if (e.key === "Process" || typing(e.target)) return null;
   const c = latinKey(e);
   if (c === null) return null;

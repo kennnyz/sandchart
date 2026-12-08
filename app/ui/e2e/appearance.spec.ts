@@ -543,13 +543,13 @@ for (const lang of ["en", "ru"] as const) {
 }
 
 /** A key press of a non-Latin layout: Playwright types only what the US layout gives. */
-async function pressLayout(page: Page, key: string, code: string, target: "window" | "focus" = "window"): Promise<void> {
+async function pressLayout(page: Page, key: string, code: string, target: "window" | "focus" = "window", shiftKey = false): Promise<void> {
   await page.evaluate(
-    ([key, code, target]) => {
+    ([key, code, target, shiftKey]) => {
       const at = target === "focus" ? (document.activeElement ?? document.body) : window;
-      at.dispatchEvent(new KeyboardEvent("keydown", { key, code, bubbles: true, cancelable: true }));
+      at.dispatchEvent(new KeyboardEvent("keydown", { key, code, shiftKey, bubbles: true, cancelable: true }));
     },
-    [key, code, target] as const,
+    [key, code, target, shiftKey] as const,
   );
 }
 
@@ -576,6 +576,12 @@ for (const lang of ["en", "ru"] as const) {
     await expect(page.getByTestId("search-input")).toHaveValue("sol");
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("search")).toHaveCount(0);
+
+    // French AZERTY types digits with Shift: Shift+1 still opens the timeframe window.
+    await pressLayout(page, "1", "Digit1", "window", true);
+    await expect(page.getByTestId("interval-input")).toHaveValue("1");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("interval")).toHaveCount(0);
 
     // A digit opens the timeframe window; a bare number is minutes.
     await page.keyboard.type("15");

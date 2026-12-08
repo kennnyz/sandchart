@@ -166,6 +166,14 @@ describe("typeKey", () => {
     expect(typeKey(typed("1", "Digit1"))).toEqual({ interval: "1" });
   });
 
+  it("takes a digit typed with Shift, as French AZERTY types digits", () => {
+    expect(typeKey(typed("1", "Digit1", { shiftKey: true }))).toEqual({ interval: "1" });
+    // Unshifted, AZERTY's digit row types "&", "é", '"': the "&" is not a digit.
+    expect(typeKey(typed("&", "Digit1"))).toBeNull();
+    // US Shift+1 types "!": nothing.
+    expect(typeKey(typed("!", "Digit1", { shiftKey: true }))).toBeNull();
+  });
+
   it("stays out of modifiers, text fields, repeats, the IME and handled keys", () => {
     for (const mod of ["metaKey", "ctrlKey", "altKey", "shiftKey"] as const) expect(typeKey(typed("b", "KeyB", { [mod]: true }))).toBeNull();
     // Shift+B in a replay opens a buy ticket; it never searches.
