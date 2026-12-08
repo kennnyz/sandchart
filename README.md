@@ -60,6 +60,16 @@ Each version may migrate the local database (watchlist, cache, indicator setting
 
 ### macOS
 
+The quickest way is one command in Terminal. It downloads the latest build for your Mac from the Releases page, checks it against `SHA256SUMS` and puts Sandchart in Applications:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/kennnyz/sandchart/main/install.sh | sh
+```
+
+macOS checks an app with Gatekeeper only when a browser marked the download as coming from the internet. Files fetched with `curl` carry no such mark, so Sandchart installed this way opens without the warning below. Run the same command again to reinstall. The script is short: [read it](install.sh) before you run it.
+
+If you download the `.dmg` in a browser instead:
+
 1. Open the `.dmg` and drag Sandchart to Applications. Run it from there, not from the disk image or Downloads (see [Updates](#updates)).
 2. Try to open it once. macOS says it cannot verify the app.
 3. Open System Settings, Privacy & Security, scroll to the message about Sandchart and click Open Anyway.
