@@ -183,3 +183,85 @@ describe("overlay", () => {
     expect(ops).not.toContain("call:fillText");
   });
 });
+
+/** A context that records every call with its arguments and every property write, as one string. */
+function fullRecorder(): { ctx: CanvasRenderingContext2D; text: () => string } {
+  const ops: string[] = [];
+  const target: Record<string, unknown> = {};
+  const ctx = new Proxy(target, {
+    get(_, key: string) {
+      if (key in target) return target[key];
+      return (...args: unknown[]) => {
+        ops.push(`${key}(${args.map(String).join(",")})`);
+        return key === "measureText" ? { width: String(args[0]).length * 7 } : undefined;
+      };
+    },
+    set(_, key: string, value: unknown) {
+      ops.push(`${key}=${String(value)}`);
+      target[key] = value;
+      return true;
+    },
+  });
+  return { ctx: ctx as unknown as CanvasRenderingContext2D, text: () => ops.join("\n") };
+}
+
+/** FNV-1a over the UTF-16 units: a short fingerprint of a long call sequence. */
+function fingerprint(s: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16);
+}
+
+/** 300 bars that rise and fall, with volume, so both candle sides and the volume are drawn. */
+function wavySeries(n: number): Series {
+  const s = flatSeries(n);
+  for (let i = 0; i < n; i++) {
+    const mid = 10_000 + Math.round(800 * Math.sin(i / 9) + 37 * ((i * 7) % 11));
+    const open = mid + ((i * 13) % 17) - 8;
+    const close = mid + ((i * 29) % 23) - 11;
+    s.open[i] = open;
+    s.close[i] = close;
+    s.high[i] = Math.max(open, close) + ((i * 5) % 31);
+    s.low[i] = Math.min(open, close) - ((i * 3) % 29);
+    s.volume[i] = 100 + ((i * 37) % 400);
+  }
+  return s;
+}
+
+function defaultFrame(ctx: CanvasRenderingContext2D, barWidth: number): FrameInput {
+  const n = 300;
+  return {
+    ctx,
+    dpr: 2,
+    width: 1300,
+    height: 626,
+    axisWidth: 72,
+    series: wavySeries(n),
+    view: { barWidth, rightIndex: n - 1 },
+    scale: new PriceScale(8_900, 11_200, 600, "linear"),
+    priceDecimals: 1,
+    tf: "1h",
+    historyStart: null,
+    theme: dark,
+    indicators: null,
+  };
+}
+
+describe("default candles", () => {
+  // Recorded before the volume and the chart types moved out of `draw`: the default chart
+  // (candles, volume over the price) must keep every pixel.
+  it("draws the same calls with bars of 4 px", () => {
+    const { ctx, text } = fullRecorder();
+    draw(defaultFrame(ctx, 4), new RenderBuffers());
+    expect(fingerprint(text())).toBe("f3f3b163");
+  });
+
+  it("draws the same calls on the dense path", () => {
+    const { ctx, text } = fullRecorder();
+    draw(defaultFrame(ctx, 0.75), new RenderBuffers());
+    expect(fingerprint(text())).toBe("69ccc5e8");
+  });
+});
