@@ -260,12 +260,13 @@ export function DrawingStyle({ edit, alert, palette, hostWidth, hostHeight, onCh
   const [top, setTop] = useState(edit.y + GAP);
   const left = Math.min(Math.max(8, edit.x - 24), Math.max(8, hostWidth - WIDTH - 8));
 
-  // Below the point when it fits, else above it, never off the chart.
+  // Below the point when it fits, else above it, never off the chart. After every render: a
+  // row that appears (a hint, the level now) makes it taller.
   useLayoutEffect(() => {
     const h = ref.current?.offsetHeight ?? 0;
     const below = edit.y + GAP;
     setTop(below + h <= hostHeight - 8 ? below : Math.max(8, edit.y - GAP - h));
-  }, [edit.y, hostHeight, d.body.kind]);
+  });
 
   // On the next frame: the press that opened it would otherwise move focus back to the page.
   useEffect(() => {
