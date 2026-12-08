@@ -221,12 +221,71 @@ function mockStdev(src: ArrayLike<number>, period: number): Float64Array {
   return out;
 }
 
+/** Rolling max (`max`) or min of `period` values; NaN before the first full window. */
+function mockExtreme(src: ArrayLike<number>, period: number, max: boolean): Float64Array {
+  const out = nanArray(src.length);
+  for (let i = period - 1; i < src.length; i++) {
+    let m = src[i]!;
+    for (let j = i + 1 - period; j < i; j++) m = max ? Math.max(m, src[j]!) : Math.min(m, src[j]!);
+    out[i] = m;
+  }
+  return out;
+}
+
+/** A number shared by every bar time of one UTC anchor period, as `builtin.vwap` keys them. */
+function mockPeriod(time: number, anchor: string): number {
+  const d = new Date(time);
+  const day = Math.floor(time / DAY_MS);
+  if (anchor === "day") return day;
+  if (anchor === "week") return Math.floor((day + 3) / 7);
+  if (anchor === "month") return d.getUTCFullYear() * 12 + d.getUTCMonth();
+  return d.getUTCFullYear();
+}
+
+function mockVwap(b: MockBars, src: number[], anchor: string, mults: number[]): Record<string, Float64Array> {
+  const n = src.length;
+  if (anchor === "auto") {
+    const step = n > 1 ? b.time[1]! - b.time[0]! : 0;
+    anchor = step < DAY_MS ? "day" : step < 7 * DAY_MS ? "month" : "year";
+  }
+  const out: Record<string, Float64Array> = { vwap: nanArray(n) };
+  mults.forEach((_, k) => {
+    out[`upper${k + 1}`] = nanArray(n);
+    out[`lower${k + 1}`] = nanArray(n);
+  });
+  let started = false;
+  let [base, sv, svd, svd2] = [0, 0, 0, 0];
+  for (let i = 0; i < n; i++) {
+    if (i === 0 || mockPeriod(b.time[i]!, anchor) !== mockPeriod(b.time[i - 1]!, anchor)) {
+      started = i > 0;
+      [base, sv, svd, svd2] = [src[i]!, 0, 0, 0];
+    }
+    const d = src[i]! - base;
+    const v = b.volume[i]!;
+    sv += v;
+    svd += v * d;
+    svd2 += v * d * d;
+    if (!started || sv <= 0) continue;
+    const mean = svd / sv;
+    const sd = Math.sqrt(Math.max(0, svd2 / sv - mean * mean));
+    const vw = base + mean;
+    out.vwap![i] = vw;
+    mults.forEach((m, k) => {
+      if (m <= 0) return;
+      out[`upper${k + 1}`]![i] = vw + m * sd;
+      out[`lower${k + 1}`]![i] = vw - m * sd;
+    });
+  }
+  return out;
+}
+
 interface MockBars {
   time: number[];
   open: number[];
   high: number[];
   low: number[];
   close: number[];
+  volume: number[];
 }
 
 const SOURCES = ["open", "high", "low", "close", "hl2", "hlc3", "ohlc4"];
@@ -246,6 +305,10 @@ function pickSource(bars: MockBars, name: string): number[] {
 }
 
 type P = Map<string, ParamValue>;
+const flag = (p: P, id: string): boolean => {
+  const v = p.get(id)!;
+  return "boolean" in v && v.boolean;
+};
 const num = (p: P, id: string): number => {
   const v = p.get(id)!;
   return "int" in v ? v.int : "float" in v ? v.float : NaN;
@@ -281,6 +344,29 @@ const meta = (
   params: IndicatorMeta["params"],
   series: SeriesSpec[],
 ): IndicatorMeta => ({ id: `builtin.${id}`, name, version: "0.2.0", description, params, series });
+
+const levelSpec = (id: string, label: string, d: number) => ({
+  id,
+  label,
+  kind: { float: [0, 100] as [number, number] },
+  default: { float: d },
+});
+const levelSeries = (): SeriesSpec[] => [
+  line("upper", "Upper", "own", 7),
+  line("lower", "Lower", "own", 7),
+  { id: "levels", label: "Levels", kind: { band: ["upper", "lower"] }, pane: "own", color: 7 },
+];
+function levels(p: P, n: number): Record<string, Float64Array> {
+  const [upper, lower] = [num(p, "upper"), num(p, "lower")];
+  if (lower >= upper) throw new Error("the lower level must be below the upper level");
+  return { upper: new Float64Array(n).fill(upper), lower: new Float64Array(n).fill(lower), levels: new Float64Array(0) };
+}
+const choiceSpec = (id: string, label: string, options: string[]) => ({
+  id,
+  label,
+  kind: { choice: options },
+  default: { choice: options[0]! },
+});
 
 type Computed = Float64Array | Marker[];
 type Compute = (p: P, bars: MockBars) => Record<string, Computed>;
@@ -333,10 +419,11 @@ const MOCK_BUILTINS: { meta: IndicatorMeta; compute: Compute }[] = [
       "rsi",
       "RSI",
       "Relative strength index, Wilder smoothing",
-      [intSpec("period", "Period", 2, 1000, 14), sourceSpec],
-      [line("rsi", "RSI", "own", 4)],
+      [intSpec("period", "Period", 2, 1000, 14), sourceSpec, levelSpec("upper", "Upper level", 70), levelSpec("lower", "Lower level", 30)],
+      [line("rsi", "RSI", "own", 4), ...levelSeries()],
     ),
     compute(p, b) {
+      const lv = levels(p, b.time.length);
       const src = pickSource(b, choice(p, "source"));
       const gain = nanArray(src.length);
       const loss = nanArray(src.length);
@@ -347,7 +434,7 @@ const MOCK_BUILTINS: { meta: IndicatorMeta; compute: Compute }[] = [
       }
       const g = mockRma(gain, num(p, "period"));
       const l = mockRma(loss, num(p, "period"));
-      return { rsi: g.map((gv, i) => (l[i] === 0 ? (gv === 0 ? 50 : 100) : 100 - 100 / (1 + gv / l[i]!))) };
+      return { rsi: g.map((gv, i) => (l[i] === 0 ? (gv === 0 ? 50 : 100) : 100 - 100 / (1 + gv / l[i]!))), ...lv };
     },
   },
   {
@@ -392,17 +479,13 @@ const MOCK_BUILTINS: { meta: IndicatorMeta; compute: Compute }[] = [
     ),
     compute(p, b) {
       const lookback = num(p, "lookback");
-      const flag = (id: string) => {
-        const v = p.get(id)!;
-        return "boolean" in v && v.boolean;
-      };
       const e = mockEma(b.close, num(p, "ema"));
       const marks: Marker[] = [];
       let aboveRun = 0; // bars in a row, up to the previous bar, that closed above a defined EMA
       for (let i = 0; i < b.close.length; i++) {
-        const pb = flag("pullback") && aboveRun >= lookback && b.close[i]! > e[i]! && b.low[i]! <= e[i]!;
+        const pb = flag(p, "pullback") && aboveRun >= lookback && b.close[i]! > e[i]! && b.low[i]! <= e[i]!;
         let sw = false;
-        if (flag("sweep") && i >= lookback) {
+        if (flag(p, "sweep") && i >= lookback) {
           const floor = Math.min(...b.low.slice(i - lookback, i));
           sw = b.low[i]! < floor && b.close[i]! > floor;
         }
@@ -411,6 +494,86 @@ const MOCK_BUILTINS: { meta: IndicatorMeta; compute: Compute }[] = [
       }
       return { setups: marks };
     },
+  },
+  {
+    meta: meta(
+      "vwap",
+      "VWAP",
+      "Volume-weighted average price since the start of the UTC day, week, month or year, with standard deviation bands",
+      [
+        choiceSpec("anchor", "Anchor", ["auto", "day", "week", "month", "year"]),
+        { ...sourceSpec, default: { choice: "hlc3" } },
+        { id: "band1", label: "Band 1 deviations (0: off)", kind: { float: [0, 10] }, default: { float: 1 } },
+        { id: "band2", label: "Band 2 deviations (0: off)", kind: { float: [0, 10] }, default: { float: 2 } },
+        { id: "band3", label: "Band 3 deviations (0: off)", kind: { float: [0, 10] }, default: { float: 0 } },
+      ],
+      [
+        line("vwap", "VWAP", "price", 3),
+        ...[1, 2, 3].flatMap((k) => [line(`upper${k}`, `Upper ${k}`, "price", 7), line(`lower${k}`, `Lower ${k}`, "price", 7)]),
+        { id: "fill", label: "Fill", kind: { band: ["upper1", "lower1"] }, pane: "price", color: 7 },
+      ],
+    ),
+    compute: (p, b) => ({
+      ...mockVwap(b, pickSource(b, choice(p, "source")), choice(p, "anchor"), [num(p, "band1"), num(p, "band2"), num(p, "band3")]),
+      fill: new Float64Array(0),
+    }),
+  },
+  {
+    meta: meta(
+      "atr",
+      "ATR",
+      "Average true range, Wilder smoothing by default",
+      [
+        intSpec("period", "Period", 1, 1000, 14),
+        choiceSpec("smoothing", "Smoothing", ["rma", "sma", "ema"]),
+        { id: "percent", label: "In percent of price", kind: "boolean", default: { boolean: false } },
+      ],
+      [line("atr", "ATR", "own", 6)],
+    ),
+    compute(p, b) {
+      const tr = b.close.map((_, i) => {
+        const range = b.high[i]! - b.low[i]!;
+        if (i === 0) return range;
+        const prev = b.close[i - 1]!;
+        return Math.max(range, Math.abs(b.high[i]! - prev), Math.abs(b.low[i]! - prev));
+      });
+      const avg = { rma: mockRma, sma: mockSma, ema: mockEma }[choice(p, "smoothing") as "rma" | "sma" | "ema"];
+      const atr = avg(tr, num(p, "period"));
+      return { atr: flag(p, "percent") ? atr.map((a, i) => (100 * a) / b.close[i]!) : atr };
+    },
+  },
+  {
+    meta: meta(
+      "stoch",
+      "Stochastic",
+      "Stochastic oscillator: %K smoothed, %D its average, and two levels",
+      [
+        intSpec("k", "%K period", 1, 500, 14),
+        intSpec("smooth", "%K smoothing", 1, 100, 3),
+        intSpec("d", "%D period", 1, 100, 3),
+        levelSpec("upper", "Upper level", 80),
+        levelSpec("lower", "Lower level", 20),
+      ],
+      [line("k", "%K", "own", 0), line("d", "%D", "own", 1), ...levelSeries()],
+    ),
+    compute(p, b) {
+      const lv = levels(p, b.time.length);
+      const hh = mockExtreme(b.high, num(p, "k"), true);
+      const ll = mockExtreme(b.low, num(p, "k"), false);
+      const raw = b.close.map((c, i) => (hh[i] === ll[i] ? 50 : (100 * (c - ll[i]!)) / (hh[i]! - ll[i]!)));
+      const k = mockSma(raw, num(p, "smooth"));
+      return { k, d: mockSma(k, num(p, "d")), ...lv };
+    },
+  },
+  {
+    meta: meta(
+      "volume_ma",
+      "Volume MA",
+      "Moving average of volume, drawn over the volume bars",
+      [intSpec("period", "Period", 1, 1000, 20), choiceSpec("average", "Average", ["sma", "ema"])],
+      [line("ma", "MA", "own", 1)],
+    ),
+    compute: (p, b) => ({ ma: (choice(p, "average") === "ema" ? mockEma : mockSma)(b.volume, num(p, "period")) }),
   },
 ];
 
@@ -1028,29 +1191,32 @@ export function createMockBackend(opts: MockOptions): MockBackend {
     if (!instrument) throw new Error(`unknown instrument ${symbol}`);
     const { timeOf, first } = timeline(tf);
     const candles = [...candleRange(timeOf, Math.max(first, opts.candles - BAR_CAP), opts.candles)];
-    return toPriceBars(candles, opts.priceScale ?? instrument.priceScale);
+    return toPriceBars(candles, opts.priceScale ?? instrument.priceScale, instrument.qtyScale);
   }
 
-  function toPriceBars(candles: MockCandle[], scale: number): MockBars {
+  function toPriceBars(candles: MockCandle[], scale: number, qtyScale: number): MockBars {
     const k = 10 ** scale;
+    const q = 10 ** qtyScale;
     return {
       time: candles.map((c) => c.time),
       open: candles.map((c) => c.open / k),
       high: candles.map((c) => c.high / k),
       low: candles.map((c) => c.low / k),
       close: candles.map((c) => c.close / k),
+      volume: candles.map((c) => c.volume / q),
     };
   }
 
   /** The open replay's revealed bars of `tf` while it holds `id` back, as `replay_bars` in the engine. */
-  function replayBars(id: InstrumentId, tf: TimeframeCode): { scale: number; candles: MockCandle[] } | null {
+  function replayBars(id: InstrumentId, tf: TimeframeCode): { scale: number; qtyScale: number; candles: MockCandle[] } | null {
     const s = session;
     if (!s || caughtUpLive(s) || s.instrument.id.source !== id.source || s.instrument.id.symbol !== id.symbol) return null;
     const bad = mockViewError(s.base, tf);
     if (bad) throw problem(bad);
     reveal(s);
     const shown = s.candles.slice(0, s.current + 1);
-    return { scale: s.instrument.priceScale, candles: tf === s.base ? shown : mockAggregate(shown, s.base, tf) };
+    const candles = tf === s.base ? shown : mockAggregate(shown, s.base, tf);
+    return { scale: s.instrument.priceScale, qtyScale: s.instrument.qtyScale, candles };
   }
 
   function openSession(): MockSession {
@@ -2076,7 +2242,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
       const replayed = replayBars(id, tf);
       const visible = chartIndicators.filter((i) => !i.hidden);
       if (visible.length === 0) return [];
-      const bars = replayed ? toPriceBars(replayed.candles.slice(-BAR_CAP), replayed.scale) : priceBars(id.symbol, tf);
+      const bars = replayed ? toPriceBars(replayed.candles.slice(-BAR_CAP), replayed.scale, replayed.qtyScale) : priceBars(id.symbol, tf);
       return visible.map((i) => computeInstance(i, bars, fromTime));
     },
 
@@ -2096,7 +2262,7 @@ export function createMockBackend(opts: MockOptions): MockBackend {
       if (active.length === 0) return [];
       const replayed = replayBars(s.instrument.id, tf);
       const candles = replayed ? replayed.candles : reveal(s).slice(0, s.current + 1);
-      const bars = toPriceBars(candles.slice(-BAR_CAP), s.instrument.priceScale);
+      const bars = toPriceBars(candles.slice(-BAR_CAP), s.instrument.priceScale, s.instrument.qtyScale);
       return active.map((ind) => {
         const meta = infos().find((i) => i.meta.id === ind.module)?.meta;
         const params = ind.params.map(([name, v]): [string, ParamValue] => [name, markParam(meta, name, v)]);

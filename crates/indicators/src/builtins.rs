@@ -14,13 +14,17 @@ macro_rules! builtin {
     };
 }
 
-static BUILTINS: [(&str, &[u8]); 6] = [
+static BUILTINS: [(&str, &[u8]); 10] = [
     builtin!("builtin.sma", "builtin_sma.wasm"),
     builtin!("builtin.ema", "builtin_ema.wasm"),
     builtin!("builtin.bollinger", "builtin_bollinger.wasm"),
     builtin!("builtin.rsi", "builtin_rsi.wasm"),
     builtin!("builtin.macd", "builtin_macd.wasm"),
     builtin!("builtin.setups", "builtin_setups.wasm"),
+    builtin!("builtin.vwap", "builtin_vwap.wasm"),
+    builtin!("builtin.atr", "builtin_atr.wasm"),
+    builtin!("builtin.stoch", "builtin_stoch.wasm"),
+    builtin!("builtin.volume_ma", "builtin_volume_ma.wasm"),
 ];
 
 /// `(id, module bytes)` of every built-in indicator.
