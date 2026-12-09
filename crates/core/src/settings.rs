@@ -146,6 +146,11 @@ pub const SETTINGS: &[SettingDef] = &[
         kind: Kind::Bool,
         default: "false",
     },
+    SettingDef {
+        key: "replay.closedTradesShown",
+        kind: Kind::Bool,
+        default: "true",
+    },
     // The last tool picked in each group of the drawing toolbar; not shown in the settings.
     SettingDef {
         key: "toolbar.linesTool",

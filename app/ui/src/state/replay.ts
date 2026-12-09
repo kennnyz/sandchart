@@ -305,6 +305,8 @@ export class ReplayController {
   private savedKey: string | null = null;
   /** The results panel is folded to its header (remembered). */
   resultsCollapsed: boolean;
+  /** The chart draws the closed trades too, not only the open one (remembered). */
+  closedTradesShown: boolean;
   /** The agents' active sessions, read when picking a start began; the bar offers to watch them. */
   agentSessions: AgentSession[] = [];
   /** The agent session the replay follows (read-only), with the pair and base of its label. */
@@ -381,10 +383,11 @@ export class ReplayController {
   constructor(
     private readonly backend: ReplayBackend,
     private readonly onChange: () => void,
-    /** Keeps `replay.resultsCollapsed` and `replay.qtyMode` between sessions. */
+    /** Keeps `replay.resultsCollapsed`, `replay.closedTradesShown` and `replay.qtyMode` between sessions. */
     private readonly prefs: Prefs = memorySettings(),
   ) {
     this.resultsCollapsed = prefs.get("replay.resultsCollapsed");
+    this.closedTradesShown = prefs.get("replay.closedTradesShown");
   }
 
   /** Whether the order ticket takes the size as a quantity or as a quote amount. */
@@ -1083,6 +1086,12 @@ export class ReplayController {
     void this.prefs.set("replay.resultsCollapsed", this.resultsCollapsed);
   }
 
+  /** Shows or hides the closed trades on the chart; the open one and the results stay. */
+  toggleClosedTrades(): void {
+    this.set({ closedTradesShown: !this.closedTradesShown });
+    void this.prefs.set("replay.closedTradesShown", this.closedTradesShown);
+  }
+
   setSpeed(speed: Speed): void {
     this.set({ speed });
     if (this.playing) {
@@ -1448,7 +1457,7 @@ export class ReplayController {
   }
 
   private set(
-    patch: Partial<Pick<ReplayController, "phase" | "playing" | "speed" | "confirming" | "resultsCollapsed" | "followSpeed" | "resultsTab">>,
+    patch: Partial<Pick<ReplayController, "phase" | "playing" | "speed" | "confirming" | "resultsCollapsed" | "closedTradesShown" | "followSpeed" | "resultsTab">>,
   ): void {
     Object.assign(this, patch);
     this.changed();

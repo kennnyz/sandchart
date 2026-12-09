@@ -167,6 +167,15 @@ test("replay_start_step_play_trade_save_open_exit", async ({ page }) => {
   await expect(stat(page, "profit-factor")).toHaveText("—");
   await expect(stat(page, "open-r")).toHaveText("—");
   await expect.poll(async () => (await debug(page)).replayClosed).toBe(1);
+  // The closed trade can be hidden on the chart; the results keep it.
+  const closedTrades = page.getByTestId("replay-closed-trades");
+  await expect(closedTrades).toHaveAttribute("aria-pressed", "true");
+  await closedTrades.click();
+  await expect(closedTrades).toHaveAttribute("aria-pressed", "false");
+  await expect.poll(async () => (await debug(page)).replayClosed).toBe(0);
+  await expect(stat(page, "trades")).toHaveText("1");
+  await closedTrades.click();
+  await expect.poll(async () => (await debug(page)).replayClosed).toBe(1);
 
   // Sell short and close it by hand two bars later.
   await trade(page, "sell", true);
