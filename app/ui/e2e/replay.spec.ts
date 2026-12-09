@@ -127,9 +127,14 @@ test("replay_start_step_play_trade_save_open_exit", async ({ page }) => {
   await expect.poll(() => lastBar(page)).toBeGreaterThanOrEqual(start + 6 * H);
   await page.keyboard.press("Space");
   await expect(page.getByTestId("replay-play")).toHaveAttribute("aria-pressed", "false");
+  // Play keeps one step on its way; one sent before the pause still lands, so at most one more
+  // bar comes, then nothing.
   const paused = await lastBar(page);
   await page.waitForTimeout(400);
-  expect(await lastBar(page)).toBe(paused);
+  const settled = await lastBar(page);
+  expect(settled - paused).toBeLessThanOrEqual(H);
+  await page.waitForTimeout(400);
+  expect(await lastBar(page)).toBe(settled);
 
   // Buy: the default stop 1.5 % under the close and the take at 2R, both shown with handles.
   await trade(page, "buy");
@@ -166,6 +171,15 @@ test("replay_start_step_play_trade_save_open_exit", async ({ page }) => {
   await expect(stat(page, "win-rate")).toHaveText("100%");
   await expect(stat(page, "profit-factor")).toHaveText("—");
   await expect(stat(page, "open-r")).toHaveText("—");
+  await expect.poll(async () => (await debug(page)).replayClosed).toBe(1);
+  // The closed trade can be hidden on the chart; the results keep it.
+  const closedTrades = page.getByTestId("replay-closed-trades");
+  await expect(closedTrades).toHaveAttribute("aria-pressed", "true");
+  await closedTrades.click();
+  await expect(closedTrades).toHaveAttribute("aria-pressed", "false");
+  await expect.poll(async () => (await debug(page)).replayClosed).toBe(0);
+  await expect(stat(page, "trades")).toHaveText("1");
+  await closedTrades.click();
   await expect.poll(async () => (await debug(page)).replayClosed).toBe(1);
 
   // Sell short and close it by hand two bars later.

@@ -10,6 +10,7 @@
 //! live data again while the session stays at its cut.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, MutexGuard, PoisonError};
 
@@ -76,6 +77,10 @@ pub(crate) struct Session {
     /// The revealed candles aggregated to one timeframe above the base, at `version`: a step
     /// aggregates once for its state, the indicators and the position outcomes.
     view: Option<View>,
+    /// Per timeframe above the base, the cached exchange candles that close before the
+    /// aggregated ones begin and by the start ([`Engine::replay_state`] reads them once per
+    /// session id): history to look at, all of it before the start, so nothing after the cut.
+    prefix: HashMap<Timeframe, Arc<Vec<Candle>>>,
     /// The target this session shows read-only: the agent's session it follows (ADR 0009,
     /// decision 6) or, in a review, its own full state. Its own cut is the shown one, which
     /// moves toward the target's; it holds the target's commands and marks up to it.
@@ -391,6 +396,8 @@ pub(crate) struct ReplayBars {
     len: usize,
     /// The session's aggregated bars of `tf`, when it had them at this cut.
     view: Option<Arc<Vec<Candle>>>,
+    /// The session's cached candles of `tf` before the aggregated ones; `view` has them.
+    prefix: Option<Arc<Vec<Candle>>>,
 }
 
 impl ReplayBars {
@@ -399,9 +406,29 @@ impl ReplayBars {
     pub fn revealed(&self) -> Result<Cow<'_, [Candle]>, EngineError> {
         match &self.view {
             Some(bars) => Ok(Cow::Borrowed(bars.as_slice())),
-            None => bars_of(&self.candles[..self.len], self.base, self.tf),
+            None => {
+                let bars = bars_of(&self.candles[..self.len], self.base, self.tf)?;
+                Ok(match self.prefix.as_deref() {
+                    Some(p) if !p.is_empty() => Cow::Owned(joined(p, &bars)),
+                    _ => bars,
+                })
+            }
         }
     }
+
+    /// How many bars before the aggregated ones come from the cache; with `session` and
+    /// `cut` it fixes the snapshot's content.
+    pub fn prefix_len(&self) -> usize {
+        self.prefix.as_ref().map_or(0, |p| p.len())
+    }
+}
+
+/// `prefix` followed by `bars`.
+fn joined(prefix: &[Candle], bars: &[Candle]) -> Vec<Candle> {
+    let mut out = Vec::with_capacity(prefix.len() + bars.len());
+    out.extend_from_slice(prefix);
+    out.extend_from_slice(bars);
+    out
 }
 
 /// `tf` bars from revealed base candles; `tf` was checked with [`check_view`]. Fails only
@@ -610,13 +637,42 @@ impl Session {
             return Ok(v);
         }
         let shown = revealed(self.base, &self.candles, self.cut);
-        let bars = Arc::new(aggregate(shown, self.base, tf).map_err(EngineError::Replay)?);
+        let agg = aggregate(shown, self.base, tf).map_err(EngineError::Replay)?;
+        let bars = Arc::new(match self.prefix.get(&tf) {
+            Some(p) if !p.is_empty() => joined(p, &agg),
+            _ => agg,
+        });
         self.view = Some(View {
             version: self.version,
             tf,
             bars: Arc::clone(&bars),
         });
         Ok(bars)
+    }
+
+    /// What [`Engine::replay_state`] reads for `tf` when the session has no prefix of it yet:
+    /// the session id, the pair, and the time the cached candles must close by. That is the
+    /// open of the first bucket the base candles cover in full (the aggregated bars begin
+    /// there), or the start if it is earlier.
+    fn prefix_needed(&self, tf: Timeframe) -> Option<(u64, InstrumentId, i64)> {
+        if tf == self.base || !tf.builds_from(self.base) || self.prefix.contains_key(&tf) {
+            return None;
+        }
+        let first = self.candles.first()?.open_time;
+        let full = if tf.bucket_start(first) == first {
+            first
+        } else {
+            tf.bucket_end(first)
+        };
+        Some((self.id, self.instrument.id.clone(), full.min(self.start)))
+    }
+
+    /// Keeps `bars` as the prefix of `tf`; the view of `tf` is built again with it.
+    fn set_prefix(&mut self, tf: Timeframe, bars: Vec<Candle>) {
+        self.prefix.insert(tf, Arc::new(bars));
+        if self.view.as_ref().is_some_and(|v| v.tf == tf) {
+            self.view = None;
+        }
     }
 
     /// The aggregated bars of `tf`, if they are ready for this `version`.
@@ -1026,6 +1082,7 @@ impl Session {
             candles: Arc::clone(&self.candles),
             len: self.revealed_len(),
             view: (tf != self.base).then(|| self.ready(tf)).flatten(),
+            prefix: self.prefix.get(&tf).cloned(),
         })
     }
 
@@ -1214,6 +1271,7 @@ impl Engine {
             newer_error: None,
             version: 0,
             view: None,
+            prefix: HashMap::new(),
             follows: None,
             marks: Vec::new(),
             marks_view: None,
@@ -1667,6 +1725,7 @@ impl Engine {
                 })?;
             s.id = next_session_id();
             s.view = None;
+            s.prefix.clear();
             s.base = base;
             s.candles = Arc::new(candles);
             s.start = start;
@@ -1885,7 +1944,31 @@ impl Engine {
         cursor: u32,
         trades_from: u32,
     ) -> Result<ReplayState, EngineError> {
+        self.load_prefix(tf)?;
         self.with_session(|s| s.state(tf, cursor, trades_from))
+    }
+
+    /// Reads the session's prefix of `tf` from the cache, once per session id: the newest
+    /// [`PAGE`] cached candles of `tf` that close by [`Session::prefix_needed`]'s time. The
+    /// cache only (this runs on a blocking thread, not the network); without cached candles
+    /// the chart starts at the aggregated bars as before. Neither lock is held while the
+    /// other is taken.
+    fn load_prefix(&self, tf: Timeframe) -> Result<(), EngineError> {
+        let need = self
+            .shared
+            .session()
+            .as_ref()
+            .and_then(|s| s.prefix_needed(tf));
+        let Some((session, id, by)) = need else {
+            return Ok(());
+        };
+        let mut bars =
+            lock(&self.shared.store).candles_before(&id, tf, Some(by), usize::from(PAGE))?;
+        bars.retain(|c| tf.close_time(c.open_time) <= by);
+        if let Some(s) = self.shared.session().as_mut().filter(|s| s.id == session) {
+            s.set_prefix(tf, bars);
+        }
+        Ok(())
     }
 
     /// The default name of the session's file, `<symbol>-<base>.replay`, with only
@@ -1958,6 +2041,7 @@ impl Engine {
             newer_error: None,
             version: 0,
             view: None,
+            prefix: HashMap::new(),
             follows: None,
             marks: file.marks,
             marks_view: None,
@@ -2067,6 +2151,7 @@ impl Engine {
             newer_error: None,
             version: 0,
             view: None,
+            prefix: HashMap::new(),
             marks: row.marks.clone(),
             follows: Some(Follow::of(row)),
             marks_view: None,
@@ -2549,6 +2634,7 @@ mod tests {
             newer_error: None,
             version: 0,
             view: None,
+            prefix: std::collections::HashMap::new(),
             follows: None,
             marks: Vec::new(),
             marks_view: None,

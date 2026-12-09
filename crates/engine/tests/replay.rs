@@ -510,6 +510,49 @@ async fn a_higher_timeframe_is_built_from_the_revealed_candles_and_a_lower_one_i
     assert_eq!(msg, "3d candles cannot be built from 1h candles");
 }
 
+#[tokio::test]
+async fn a_higher_timeframe_starts_with_the_cached_candles_that_close_before_its_built_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    // The exchange's own 4h candles, told apart from built ones by their volume.
+    let native: Vec<Candle> = (0..BARS / 4)
+        .map(|k| Candle {
+            volume: 999,
+            ..aggregate(
+                &(4 * k..4 * k + 4).map(bar).collect::<Vec<_>>(),
+                TF,
+                Timeframe::H4,
+            )
+            .unwrap()[0]
+        })
+        .collect();
+    store_in(&dir)
+        .upsert_candles(&id(), Timeframe::H4, &native)
+        .unwrap();
+    let engine =
+        Engine::open_with_clock(dir.path(), None, vec![], Arc::new(|| T0 + BARS * H)).unwrap();
+    engine.replay_start(&id(), TF, T0 + 550 * H).await.unwrap();
+
+    // The base candles start at bar 50, so the built 4h bars start at bar 52; before them
+    // come the cached 4h candles that close by then (0..48), none of the later ones.
+    let st = engine.replay_state(Timeframe::H4, 0, 0).unwrap();
+    let built = aggregate(&(50..=550).map(bar).collect::<Vec<_>>(), TF, Timeframe::H4).unwrap();
+    assert_eq!(st.bars[..13], native[..13]);
+    assert_eq!(st.bars[13..], built);
+    assert_eq!(st.bars[13].open_time, T0 + 52 * H);
+    assert_eq!((st.start, st.current), (137, 137));
+    assert!(st.partial);
+
+    // The cursor counts them too: a step sends only the forming bar again.
+    engine.replay_step(1).await.unwrap();
+    let st = engine.replay_state(Timeframe::H4, 137, 0).unwrap();
+    assert_eq!((st.from, st.bars.len()), (137, 1));
+    assert_eq!(st.bars[0].open_time, T0 + 548 * H);
+
+    // Without cached candles of a timeframe the chart starts at the built bars, as before.
+    let st = engine.replay_state(Timeframe::D1, 0, 0).unwrap();
+    assert_eq!(st.bars[0].open_time, T0 + 72 * H);
+}
+
 /// The 15m candles of hours `0..BARS` in a store that has the hours too.
 fn quarters_in(store: &mut Store) {
     let qs: Vec<Candle> = (0..BARS).flat_map(quarters).collect();
@@ -546,9 +589,11 @@ async fn re_basing_down_keeps_the_cut_and_the_commands_and_steps_the_lower_candl
         500 * 4 + 3,
         "the start is the last quarter of bar 550"
     );
-    // An hourly chart of the new base shows the same bars, and the trade is the same.
+    // An hourly chart of the new base shows the same bars, after the cached hours that close
+    // before them (0..50, all before the start), and the trade is the same.
     let again = engine.replay_state(TF, 0, 0).unwrap();
-    assert_eq!(again.bars, hourly.bars);
+    assert_eq!(again.bars[..50], (0..50).map(bar).collect::<Vec<_>>());
+    assert_eq!(again.bars[50..], hourly.bars);
     // The same fill: the close at the same cut. Its time is the open of the base candle
     // it filled on, the last quarter of bar 550, in the same hourly bar.
     let (t, h) = (&again.trades[0], &hourly.trades[0]);

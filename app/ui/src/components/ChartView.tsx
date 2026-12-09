@@ -509,7 +509,8 @@ export function ChartView({
     chart?.setReplay(
       replayView
         ? {
-            trades: replayView.trades,
+            // Closed trades can be hidden; the open (or unfinished) one is always drawn.
+            trades: rp.closedTradesShown ? replayView.trades : replayView.trades.filter((tr) => tr.reason === "open" || tr.reason === "unfinished"),
             time: replayView.time,
             close: replayView.close,
             cut: replayView.cut,
@@ -523,7 +524,7 @@ export function ChartView({
           }
         : null,
     );
-  }, [chart, replayView, rp.readOnly, rp.finished, lang]);
+  }, [chart, replayView, rp.readOnly, rp.finished, rp.closedTradesShown, lang]);
   useEffect(() => {
     if (!chart) return;
     chart.onReplayAction((a) => replayAction(rp, a));

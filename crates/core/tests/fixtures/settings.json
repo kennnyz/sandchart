@@ -21,6 +21,7 @@
     {"key": "chart.legendIndicatorValues", "kind": "bool", "default": true},
     {"key": "replay.qtyMode", "kind": {"enum": ["qty", "quote"]}, "default": "qty"},
     {"key": "replay.resultsCollapsed", "kind": "bool", "default": false},
+    {"key": "replay.closedTradesShown", "kind": "bool", "default": true},
     {"key": "toolbar.linesTool", "kind": {"enum": ["trend", "ray", "extended", "hline", "hray", "vline", "channel"]}, "default": "trend"},
     {"key": "toolbar.positionsTool", "kind": {"enum": ["long", "short"]}, "default": "long"},
     {"key": "toolbar.notesTool", "kind": {"enum": ["text", "arrow", "note", "brush"]}, "default": "text"},

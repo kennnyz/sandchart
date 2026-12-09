@@ -37,6 +37,7 @@ export interface SettingTypes {
   "chart.legendIndicatorValues": boolean;
   "replay.qtyMode": "qty" | "quote";
   "replay.resultsCollapsed": boolean;
+  "replay.closedTradesShown": boolean;
   "alerts.sound": boolean;
   "alerts.volume": number;
   "hints.logLine": boolean;
@@ -78,6 +79,7 @@ export const SETTINGS: readonly SettingDef[] = [
   { key: "chart.legendIndicatorValues", kind: "bool", default: true },
   { key: "replay.qtyMode", kind: { enum: ["qty", "quote"] }, default: "qty" },
   { key: "replay.resultsCollapsed", kind: "bool", default: false },
+  { key: "replay.closedTradesShown", kind: "bool", default: true },
   { key: "toolbar.linesTool", kind: { enum: ["trend", "ray", "extended", "hline", "hray", "vline", "channel"] }, default: "trend" },
   { key: "toolbar.positionsTool", kind: { enum: ["long", "short"] }, default: "long" },
   { key: "toolbar.notesTool", kind: { enum: ["text", "arrow", "note", "brush"] }, default: "text" },
@@ -110,6 +112,7 @@ export const DEFAULTS: SettingTypes = {
   "chart.legendIndicatorValues": true,
   "replay.qtyMode": "qty",
   "replay.resultsCollapsed": false,
+  "replay.closedTradesShown": true,
   "alerts.sound": true,
   "alerts.volume": 70,
   "hints.logLine": true,

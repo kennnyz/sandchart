@@ -169,7 +169,13 @@ impl BarState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Generation {
     Cache(u64),
-    Replay { session: u64, cut: i64 },
+    /// `prefix`: how many cached bars come before the aggregated ones, which a session gets
+    /// when its chart first asks for the timeframe.
+    Replay {
+        session: u64,
+        cut: i64,
+        prefix: usize,
+    },
 }
 
 /// The last result of one instance and what it was computed from.
@@ -860,6 +866,7 @@ impl Engine {
                 let generation = Generation::Replay {
                     session: r.session,
                     cut: r.cut,
+                    prefix: r.prefix_len(),
                 };
                 (None, generation, Some(r))
             }

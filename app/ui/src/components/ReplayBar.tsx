@@ -6,6 +6,7 @@ import {
   ChevronsUp,
   CircleX,
   Eye,
+  EyeOff,
   FastForward,
   FolderOpen,
   MousePointerClick,
@@ -773,6 +774,16 @@ export function ReplayBar({ replay: r, range, onDate, instrument }: ReplayBarPro
         >
           <CircleX size={14} />
           <span className="replay-label">{t("replay.closeTrade")}</span>
+        </button>
+        <button
+          className="text-button with-icon"
+          data-testid="replay-closed-trades"
+          aria-pressed={r.closedTradesShown}
+          title={t(r.closedTradesShown ? "replay.closedTrades.hide" : "replay.closedTrades.show")}
+          onClick={() => r.toggleClosedTrades()}
+        >
+          {r.closedTradesShown ? <Eye size={14} /> : <EyeOff size={14} />}
+          <span className="replay-label">{t("replay.closedTrades")}</span>
         </button>
         <div className="divider" />
         <button className="text-button with-icon" data-testid="replay-save" title={t("replay.saveTitle")} onClick={() => void r.save()}>
