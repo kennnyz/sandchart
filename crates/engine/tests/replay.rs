@@ -517,8 +517,12 @@ async fn a_higher_timeframe_starts_with_the_cached_candles_that_close_before_its
     let native: Vec<Candle> = (0..BARS / 4)
         .map(|k| Candle {
             volume: 999,
-            ..aggregate(&(4 * k..4 * k + 4).map(bar).collect::<Vec<_>>(), TF, Timeframe::H4)
-                .unwrap()[0]
+            ..aggregate(
+                &(4 * k..4 * k + 4).map(bar).collect::<Vec<_>>(),
+                TF,
+                Timeframe::H4,
+            )
+            .unwrap()[0]
         })
         .collect();
     store_in(&dir)
