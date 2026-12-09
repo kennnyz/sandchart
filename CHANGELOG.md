@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Replay: a chart above the update interval (1D while stepping 5m) shows the cached candles of its timeframe from before the replay's history, so it no longer starts a few days before the start. They all close before the start; trades still play on the update interval's candles.
+
 ## 0.8.0 (2026-12-08)
 
 ### Added
