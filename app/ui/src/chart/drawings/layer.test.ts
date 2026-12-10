@@ -752,6 +752,13 @@ describe("Shift on a drawing that can move", () => {
     const { l, c, rec, paint } = recording();
     l.setDrawings([drawing({ kind: "trend", a: { t: c.t(300), p: c.p(600) }, b: { t: c.t(500), p: c.p(400) }, extendLeft: false, extendRight: false }, "t")]);
     paint();
+    // With Shift held the cursor says what a press will do: measure on the body, move on a handle.
+    l.pointerMove(400, 500, true);
+    expect(l.cursor()).toBe("crosshair");
+    l.pointerMove(400, 500, false);
+    expect(l.cursor()).toBe("move");
+    l.pointerMove(500, 400, true);
+    expect(l.cursor()).toBe("grab");
     // The middle of the line: the ruler, nothing moves.
     l.pointerDown(400, 500, true);
     l.pointerMove(450, 560, true);

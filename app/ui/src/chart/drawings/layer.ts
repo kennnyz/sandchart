@@ -954,6 +954,8 @@ export class DrawingLayer {
     if (this.state.tool || this.rulerArmed || this.ruler?.live || this.box) return "crosshair";
     const h = this.state.hover;
     if (!h) return null;
+    // Shift there measures with the ruler (see pointerDown).
+    if (this.mouse?.shift && !this.shiftOnHandle(this.mouse.x, this.mouse.y)) return "crosshair";
     const d = this.state.byId(h.id);
     if (d?.locked) return "pointer";
     return h.part === "body" || h.part === (d && toolFor(d.body.kind)?.grip) ? "move" : "grab";
