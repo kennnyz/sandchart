@@ -95,6 +95,9 @@ export class RenderBuffers {
   volumeMax = 0;
   /** Centre row (CSS px) of the countdown line of the last-price label in the last base frame; NaN without one. */
   countdownY = NaN;
+  /** Top and bottom (CSS px) of the last-price label (with its countdown line) in the last base frame; NaN without one. */
+  lastLabelTop = NaN;
+  lastLabelBottom = NaN;
   private fontDpr = 0;
   font = "";
   private markerFontDpr = 0;
@@ -185,6 +188,8 @@ export function draw(f: FrameInput, buf: RenderBuffers): void {
   buf.timeLabelCount = 0;
   buf.volumeMax = 0;
   buf.countdownY = NaN;
+  buf.lastLabelTop = NaN;
+  buf.lastLabelBottom = NaN;
   if (plotW <= 0 || plotH <= 0) return;
 
   const [first, last] = visibleRange(view, plotW, s.count);
@@ -339,6 +344,8 @@ export function draw(f: FrameInput, buf: RenderBuffers): void {
       ctx.fillRect(pw, Math.round(label.top * dpr), W - pw, Math.round(label.height * dpr));
       buf.countdownY = label.second;
     }
+    buf.lastLabelTop = label.top;
+    buf.lastLabelBottom = label.top + label.height;
     priceLabel(ctx, formatPrice(lastClose, f.priceDecimals), lastY, pw, W, dpr, th.lastPriceBg, th.lastPriceText);
   }
 }
@@ -477,11 +484,90 @@ export function drawOverlay(
  * layer: the tick labels it would crowd are covered first. Nothing outside the price plot.
  */
 export function drawingTag(ctx: CanvasRenderingContext2D, f: FrameInput, buf: RenderBuffers, price: number, bg: string): void {
-  const { dpr, theme: th } = f;
-  const { plotW, plotH } = plotSize(f.width, f.height, f.axisWidth);
+  const { plotH } = plotSize(f.width, f.height, f.axisWidth);
   const priceH = f.indicators ? f.indicators.priceH : plotH;
   const y = f.scale.toY(price);
-  if (!(y >= 0 && y <= priceH) || plotW <= 0) return;
+  if (y >= 0 && y <= priceH) tagAt(ctx, f, buf, y, price, bg);
+}
+
+/** A price to tag on the price axis and the tag's colour. */
+export interface PriceTag {
+  price: number;
+  color: string;
+}
+
+/**
+ * The base layer's price tags, laid out so none covers another or the last-price label
+ * (with its countdown): a tag that would overlap is moved up or down as little as it can,
+ * the way TradingView stacks its axis labels. Tags of the same price and colour are drawn once.
+ */
+export function drawPriceTags(ctx: CanvasRenderingContext2D, f: FrameInput, buf: RenderBuffers, tags: readonly PriceTag[]): void {
+  const { plotH } = plotSize(f.width, f.height, f.axisWidth);
+  const priceH = f.indicators ? f.indicators.priceH : plotH;
+  const seen = new Set<string>();
+  const shown: { y: number; tag: PriceTag }[] = [];
+  for (const tag of tags) {
+    const key = `${tag.price} ${tag.color}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const y = f.scale.toY(tag.price);
+    if (y >= 0 && y <= priceH) shown.push({ y, tag });
+  }
+  const block: readonly [number, number] | null = Number.isFinite(buf.lastLabelTop) ? [buf.lastLabelTop, buf.lastLabelBottom] : null;
+  const ys = layoutTags(shown.map((s) => s.y), LABEL_HEIGHT, priceH, block);
+  for (let i = 0; i < shown.length; i++) tagAt(ctx, f, buf, ys[i]!, shown[i]!.tag.price, shown[i]!.tag.color);
+}
+
+/**
+ * Rows (centres, CSS px) for labels of height `h` wanted at `ys` on a strip `[0, height]`, so no
+ * two overlap and none overlaps `block` (a fixed label's top and bottom): a label wanted above the
+ * block's middle stays above it, one below stays below. Each run of crowded labels is centred on
+ * where its labels want to be and kept inside the strip. Order is kept; the result is index for index.
+ */
+export function layoutTags(ys: readonly number[], h: number, height: number, block: readonly [number, number] | null): number[] {
+  const out = new Array<number>(ys.length);
+  const order = ys.map((_, i) => i).sort((a, b) => ys[a]! - ys[b]! || a - b);
+  const mid = block ? (block[0] + block[1]) / 2 : Infinity;
+  const above = order.filter((i) => ys[i]! < mid);
+  const below = order.filter((i) => ys[i]! >= mid);
+  place(above, h / 2, block ? block[0] - h / 2 : height - h / 2);
+  place(below, block ? block[1] + h / 2 : h / 2, height - h / 2);
+  return out;
+
+  /** Lays out `idx` (sorted by wanted row) between centres `lo` and `hi`. */
+  function place(idx: number[], lo: number, hi: number): void {
+    // Runs of touching labels: the first label's centre and how many follow it, each `h` below.
+    const runs: { first: number; n: number; sum: number }[] = [];
+    const clamp = (r: { first: number; n: number; sum: number }) => {
+      const want = r.sum / r.n - ((r.n - 1) * h) / 2;
+      // Room for the run between lo and hi; with too little, it starts at lo and overflows down.
+      r.first = Math.max(lo, Math.min(want, hi - (r.n - 1) * h));
+    };
+    for (const i of idx) {
+      const r = { first: 0, n: 1, sum: ys[i]! };
+      clamp(r);
+      runs.push(r);
+      // Merge with the run above while they overlap.
+      while (runs.length > 1) {
+        const top = runs[runs.length - 2]!;
+        const cur = runs[runs.length - 1]!;
+        if (top.first + top.n * h <= cur.first) break;
+        top.n += cur.n;
+        top.sum += cur.sum;
+        runs.pop();
+        clamp(top);
+      }
+    }
+    let k = 0;
+    for (const r of runs) for (let j = 0; j < r.n; j++) out[idx[k++]!] = r.first + j * h;
+  }
+}
+
+/** One price tag drawn at row `y` (CSS px), covering the tick labels it would crowd. */
+function tagAt(ctx: CanvasRenderingContext2D, f: FrameInput, buf: RenderBuffers, y: number, price: number, bg: string): void {
+  const { dpr, theme: th } = f;
+  const { plotW } = plotSize(f.width, f.height, f.axisWidth);
+  if (plotW <= 0) return;
   const pw = Math.round(plotW * dpr);
   const W = Math.round(f.width * dpr);
   const px = Math.max(1, Math.round(dpr));

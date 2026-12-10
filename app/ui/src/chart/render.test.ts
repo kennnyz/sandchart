@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { SeriesSpec } from "../backend/types";
 import { formatPrice } from "./format";
 import type { IndicatorLayer } from "./indicators";
-import { draw, drawCountdown, drawOverlay, priceAxisWidth, RenderBuffers, type FrameInput, type Series } from "./render";
+import { draw, drawCountdown, drawOverlay, layoutTags, priceAxisWidth, RenderBuffers, type FrameInput, type Series } from "./render";
 import type { IndicatorFrame } from "./renderIndicators";
 import { PriceScale } from "./scale";
 import { dark } from "./theme";
@@ -407,5 +407,41 @@ describe("countdown", () => {
     const buf = new RenderBuffers();
     draw({ ...f, scale, countdown: true }, buf);
     expect(buf.countdownY).toBeCloseTo(scale.toY(last) - 16, 6);
+  });
+});
+
+describe("layoutTags", () => {
+  const h = 18;
+
+  it("leaves tags that do not touch where they are", () => {
+    expect(layoutTags([100, 50, 300], h, 500, null)).toEqual([100, 50, 300]);
+  });
+
+  it("stacks crowded tags around where they want to be, keeping their order", () => {
+    // Wanted at 100 and 104: centred on 102, one label apart.
+    expect(layoutTags([104, 100], h, 500, null)).toEqual([111, 93]);
+    // Three at one price.
+    expect(layoutTags([200, 200, 200], h, 500, null)).toEqual([182, 200, 218]);
+  });
+
+  it("moves tags off the last-price label to its own side", () => {
+    // The last-price label (with its countdown) spans 200..232.
+    const block = [200, 232] as const;
+    expect(layoutTags([205, 228, 100], h, 500, block)).toEqual([191, 241, 100]);
+    // A tag pushed up takes its neighbour above along.
+    expect(layoutTags([190, 205], h, 500, block)).toEqual([173, 191]);
+  });
+
+  it("keeps tags inside the strip", () => {
+    expect(layoutTags([2, 3], h, 500, null)).toEqual([9, 27]);
+    expect(layoutTags([499], h, 500, null)).toEqual([491]);
+  });
+
+  it("never lets two tags overlap", () => {
+    const ys = [10, 12, 14, 300, 305, 310, 311, 312, 480, 495, 499];
+    const out = layoutTags(ys, h, 500, [295, 327]);
+    const sorted = [...out].sort((a, b) => a - b);
+    for (let i = 1; i < sorted.length; i++) expect(sorted[i]! - sorted[i - 1]!).toBeGreaterThanOrEqual(h - 1e-9);
+    for (const y of out) expect(y + h / 2 <= 295 || y - h / 2 >= 327).toBe(true);
   });
 });
