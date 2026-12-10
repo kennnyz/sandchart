@@ -92,14 +92,14 @@ Tab moves between the controls and stays inside the popover; Esc or a click outs
 
 **Shift** depends on what you are doing:
 
-- With no tool picked, Shift+drag or Shift+click on empty space measures with the ruler.
+- With no tool picked, Shift+drag or Shift+click measures with the ruler: on empty space, on a drawing's body, and anywhere on a locked drawing. Only on a handle of a drawing that can move does Shift keep the handle's level instead.
 - With a tool picked, or while dragging a handle, holding Shift puts the point at the price of the previous point: the line comes out horizontal.
 
 **The magnet** (Alt+M, or the magnet button) snaps every placed or dragged point to the open, high, low or close of the nearest bar, within 8 px. The magnet setting is remembered between sessions.
 
 **⌘ (Ctrl)** held while you place a point or drag a handle snaps it to the bar under the pointer, magnet on or off: to the nearest of its open, high, low and close (a body end or a wick end), from anywhere between its high and low and up to 40 px above or below them. Keep ⌘ held while you drag and the point jumps from bar to bar. With a tool picked, a small ring shows the price the next point snaps to (and the crosshair with its price label moves onto it) as soon as ⌘ goes down, before you click (for the first point too) and while you place the next ones; it goes away when you let go of ⌘. You can press ⌘ before or after moving the mouse. ⌘ on a handle snaps it, also on a drawing that is not selected yet. ⌘ on empty space starts a [selection box](#selecting-several) instead; ⌘ on a drawing's body adds it to the selection.
 
-**The ruler** measures between two points: the price change, the change in percent, the number of bars and the time. Shift+drag on empty space measures from where you press to where you release. Shift+click starts it instead and its end follows the cursor with no button held; the next click fixes it. Alt+R or the ruler button on the tools rail arms it the same way with any tool picked. It is not saved; once fixed, the next press or Esc puts it away, and Esc also cancels one still following the cursor.
+**The ruler** measures between two points: the price change, the change in percent, the number of bars and the time. Shift+drag measures from where you press to where you release. Shift+click starts it instead and its end follows the cursor with no button held; the next click fixes it. Alt+R or the ruler button on the tools rail arms it the same way with any tool picked. It is not saved; once fixed, the next press or Esc puts it away, and Esc also cancels one still following the cursor.
 
 ## Hide and show
 

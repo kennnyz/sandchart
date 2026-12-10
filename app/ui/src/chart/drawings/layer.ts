@@ -753,8 +753,9 @@ export class DrawingLayer {
       this.ruler = null;
       this.host.invalidateOverlay();
     }
-    // The ruler: armed with Alt+R whatever the tool, or Shift+drag on empty space without one.
-    if (this.rulerArmed || (shift && !s.tool && !this.hitAt(x, y))) {
+    // The ruler: armed with Alt+R whatever the tool, or Shift+drag without one anywhere but on a
+    // handle of a drawing that can move (Shift there keeps the handle's angle or level).
+    if (this.rulerArmed || (shift && !s.tool && !this.shiftOnHandle(x, y))) {
       this.rulerArmed = false;
       const a = this.anchorAt(x, y, cmd);
       this.ruler = { a, b: a, live: true, following: false };
@@ -808,6 +809,15 @@ export class DrawingLayer {
     this.edit = { id: d.id, part, x0: x, y0: y, items, ids: new Set(items.map((i) => i.id)), moved: false };
     this.host.invalidateOverlay();
     return true;
+  }
+
+  /** Whether a Shift press at (x, y) belongs to a drawing: on a handle (not the grip) of one that is not locked. */
+  private shiftOnHandle(x: number, y: number): boolean {
+    const hit = this.hitAt(x, y);
+    if (!hit) return false;
+    const d = this.state.byId(hit.id);
+    const tool = d && toolFor(d.body.kind);
+    return !!d && !!tool && !d.locked && hit.part !== "body" && hit.part !== tool.grip;
   }
 
   /** The pointer moved over the price plot, pressed or not. */
@@ -944,6 +954,8 @@ export class DrawingLayer {
     if (this.state.tool || this.rulerArmed || this.ruler?.live || this.box) return "crosshair";
     const h = this.state.hover;
     if (!h) return null;
+    // Shift there measures with the ruler (see pointerDown).
+    if (this.mouse?.shift && !this.shiftOnHandle(this.mouse.x, this.mouse.y)) return "crosshair";
     const d = this.state.byId(h.id);
     if (d?.locked) return "pointer";
     return h.part === "body" || h.part === (d && toolFor(d.body.kind)?.grip) ? "move" : "grab";

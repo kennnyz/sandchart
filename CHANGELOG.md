@@ -8,6 +8,8 @@
 
 ### Changed
 
+- Ruler: Shift+drag and Shift+click measure over drawings too, locked ones included (a locked zone no longer blocks the ruler). Shift on a handle of a drawing that can move still keeps it level.
+- Price axis: tags of drawings, alerts, orders and agent levels no longer cover each other or the last-price label; crowded ones stack above and below it, as in TradingView.
 - Replay: a chart above the update interval (1D while stepping 5m) shows the cached candles of its timeframe from before the replay's history, so it no longer starts a few days before the start. They all close before the start; trades still play on the update interval's candles.
 
 ## 0.8.0 (2026-12-08)
