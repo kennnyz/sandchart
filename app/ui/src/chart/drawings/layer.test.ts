@@ -726,6 +726,46 @@ describe("locked drawings", () => {
     expect(texts(l)).not.toContain("Locked");
     vi.useRealTimers();
   });
+
+  it("let a Shift+drag measure with the ruler over a locked zone, on its body and its handles", () => {
+    const { l, c, rec, paint } = recording();
+    const zone = drawing({ kind: "rect", a: { t: c.t(100), p: c.p(600) }, b: { t: c.t(300), p: c.p(400) }, extendRight: false }, "z");
+    l.setDrawings([{ ...zone, locked: true }]);
+    paint();
+    for (const [x, y] of [
+      [200, 500],
+      [100, 400],
+    ] as const) {
+      expect(l.pointerDown(x, y, true)).toBe(true);
+      l.pointerMove(x + 50, y + 60, true);
+      expect(l.cursor()).toBe("crosshair");
+      l.pointerUp(x + 50, y + 60, true);
+      l.command("cancel");
+    }
+    expect(rec.commits).toEqual([]);
+    expect(l.state.selection).toEqual([]);
+  });
+});
+
+describe("Shift on a drawing that can move", () => {
+  it("measures with the ruler from its body, and keeps Shift for its handles", () => {
+    const { l, c, rec, paint } = recording();
+    l.setDrawings([drawing({ kind: "trend", a: { t: c.t(300), p: c.p(600) }, b: { t: c.t(500), p: c.p(400) }, extendLeft: false, extendRight: false }, "t")]);
+    paint();
+    // The middle of the line: the ruler, nothing moves.
+    l.pointerDown(400, 500, true);
+    l.pointerMove(450, 560, true);
+    expect(l.cursor()).toBe("crosshair");
+    l.pointerUp(450, 560, true);
+    l.command("cancel");
+    expect(rec.commits).toEqual([]);
+    // Its end: the handle moves.
+    l.pointerDown(500, 400, true);
+    l.pointerMove(560, 420, true);
+    expect(l.cursor()).toBe("grabbing");
+    l.pointerUp(560, 420, true);
+    expect(rec.commits.length).toBeGreaterThan(0);
+  });
 });
 
 describe("selection count", () => {

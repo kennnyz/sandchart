@@ -850,6 +850,13 @@ test("a_locked_drawing_does_not_move", async ({ page }) => {
   expect(after!.body.p).toBe(line!.body.p);
   expect((await debug(page)).selectedDrawing).toBe(line!.id);
   expect(isBlue(await basePixel(page, plot.left + 80, y))).toBe(true);
+
+  // Shift+drag from it measures with the ruler, as on empty space; the line stays put.
+  await page.keyboard.down("Shift");
+  await drag(page, [cx - 100, y], [cx, y + 80]);
+  await page.keyboard.up("Shift");
+  expect((await debug(page)).ruler).toMatch(/^\u2212/);
+  expect((await stored(page))[0]!.body.p).toBe(line!.body.p);
 });
 
 test("hide_all_hides_drawings_from_painting_and_hit_testing", async ({ page }) => {
