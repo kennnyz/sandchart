@@ -4300,7 +4300,7 @@ dependencies = [
 
 [[package]]
 name = "sandchart-app"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "directories",
  "reqwest 0.13.5",
@@ -4325,7 +4325,7 @@ dependencies = [
 
 [[package]]
 name = "sandchart-core"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "libm",
  "schemars 1.2.3",
@@ -4337,7 +4337,7 @@ dependencies = [
 
 [[package]]
 name = "sandchart-data"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "async-trait",
  "futures",
@@ -4354,7 +4354,7 @@ dependencies = [
 
 [[package]]
 name = "sandchart-engine"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "async-trait",
  "futures",
@@ -4374,7 +4374,7 @@ dependencies = [
 
 [[package]]
 name = "sandchart-indicator-cli"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "clap",
  "sandchart-indicators",
@@ -4384,7 +4384,7 @@ dependencies = [
 
 [[package]]
 name = "sandchart-indicators"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "bytes",
  "rand",
@@ -4400,7 +4400,7 @@ dependencies = [
 
 [[package]]
 name = "sandchart-mcp"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "directories",
  "libc",
@@ -4421,7 +4421,7 @@ dependencies = [
 
 [[package]]
 name = "sandchart-store"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "rusqlite",
  "sandchart-core",
