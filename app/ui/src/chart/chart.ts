@@ -16,7 +16,7 @@ import { cmdHeld, macContextClick } from "./drawings/keys";
 import type { Box, ToolId } from "./drawings/registry";
 import type { DrawingChange } from "./drawings/state";
 import { alignOffset, hasOwnPane, layoutPanes, overlayRange, paneRange, seriesValues, type IndicatorLayer } from "./indicators";
-import { draw, drawCountdown, drawingTag, drawingTimeTag, drawOverlay, drawPriceTags, plotSize, priceAxisWidth, RenderBuffers, type Crosshair, type FrameInput, type PriceTag, type Series } from "./render";
+import { draw, drawCountdown, drawingTag, drawingTimeTag, drawOverlay, drawPriceTags, plotSize, priceAxisWidth, RenderBuffers, type Crosshair, type FrameInput, type Series } from "./render";
 import { onPlus, paintPlus, plusX } from "./plus";
 import type { IndicatorFrame } from "./renderIndicators";
 import { recordPills } from "./drawings/label";
@@ -1121,8 +1121,8 @@ export class Chart {
     const snap = this.type.snap === "close" ? closes(s) : s;
     const coords = new Coords(s.time, s.count, f.view, f.scale, plotW, priceH, step, f.priceDecimals, snap, this.extentOf());
     // Price tags are collected and laid out at the end, so they do not cover each other or the last price.
-    const tags: PriceTag[] = [];
-    const tag = (price: number, color: string) => tags.push({ price, color });
+    buf.tagCount = 0;
+    const tag = (price: number, color: string) => buf.queueTag(price, color);
     // Under the drawings: a line the user drew at the same price stays on top.
     if (alerts) {
       this.alertLevels.paintBase(ctx, coords, dpr, theme, this.instrument);
@@ -1143,7 +1143,7 @@ export class Chart {
     const agentColor = theme.indicatorPalette[AGENT_SLOT] ?? theme.fg;
     for (const p of this.marks.axisPrices()) tag(p, agentColor);
     for (const { price, color } of this.replay.axisTags()) tag(price, color);
-    drawPriceTags(ctx, f, buf, tags);
+    drawPriceTags(ctx, f, buf);
     return coords;
   }
 

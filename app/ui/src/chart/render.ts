@@ -98,6 +98,32 @@ export class RenderBuffers {
   /** Top and bottom (CSS px) of the last-price label (with its countdown line) in the last base frame; NaN without one. */
   lastLabelTop = NaN;
   lastLabelBottom = NaN;
+  /** The same as a pair, handed to the tag layout without allocating. */
+  readonly lastLabelBlock = new Float64Array(2);
+  /** Price tags queued for `drawPriceTags` in this frame, and their layout. */
+  tagPrice = new Float64Array(16);
+  readonly tagColor: string[] = [];
+  tagCount = 0;
+  readonly tagLayout = new TagLayout();
+  private tagPicks = new Int32Array(16);
+
+  /** Queues a price tag for `drawPriceTags`. */
+  queueTag(price: number, color: string): void {
+    if (this.tagCount === this.tagPrice.length) {
+      const next = new Float64Array(this.tagPrice.length * 2);
+      next.set(this.tagPrice);
+      this.tagPrice = next;
+    }
+    this.tagPrice[this.tagCount] = price;
+    this.tagColor[this.tagCount] = color;
+    this.tagCount++;
+  }
+
+  /** Scratch for which queued tag each laid-out row draws. */
+  tagPick(n: number): Int32Array {
+    if (this.tagPicks.length < n) this.tagPicks = new Int32Array(Math.max(n, this.tagPicks.length * 2));
+    return this.tagPicks;
+  }
   private fontDpr = 0;
   font = "";
   private markerFontDpr = 0;
@@ -490,81 +516,159 @@ export function drawingTag(ctx: CanvasRenderingContext2D, f: FrameInput, buf: Re
   if (y >= 0 && y <= priceH) tagAt(ctx, f, buf, y, price, bg);
 }
 
-/** A price to tag on the price axis and the tag's colour. */
-export interface PriceTag {
-  price: number;
-  color: string;
-}
-
 /**
  * The base layer's price tags, laid out so none covers another or the last-price label
  * (with its countdown): a tag that would overlap is moved up or down as little as it can,
- * the way TradingView stacks its axis labels. Tags of the same price and colour are drawn once.
+ * the way TradingView stacks its axis labels. Tags of the same price and colour are drawn
+ * once; tags that do not fit on the price axis at all are left out. Takes the tags queued
+ * with `buf.queueTag` and empties the queue.
  */
-export function drawPriceTags(ctx: CanvasRenderingContext2D, f: FrameInput, buf: RenderBuffers, tags: readonly PriceTag[]): void {
+export function drawPriceTags(ctx: CanvasRenderingContext2D, f: FrameInput, buf: RenderBuffers): void {
   const { plotH } = plotSize(f.width, f.height, f.axisWidth);
   const priceH = f.indicators ? f.indicators.priceH : plotH;
-  const seen = new Set<string>();
-  const shown: { y: number; tag: PriceTag }[] = [];
-  for (const tag of tags) {
-    const key = `${tag.price} ${tag.color}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const y = f.scale.toY(tag.price);
-    if (y >= 0 && y <= priceH) shown.push({ y, tag });
+  const lay = buf.tagLayout;
+  const queued = buf.tagCount;
+  buf.tagCount = 0;
+  lay.reset();
+  // Which queued tag each laid-out row draws.
+  const pick = buf.tagPick(queued);
+  for (let i = 0; i < queued; i++) {
+    const price = buf.tagPrice[i]!;
+    const color = buf.tagColor[i]!;
+    let dup = false;
+    for (let j = 0; j < i && !dup; j++) dup = buf.tagPrice[j] === price && buf.tagColor[j] === color;
+    if (dup) continue;
+    const y = f.scale.toY(price);
+    if (y >= 0 && y <= priceH) pick[lay.push(y)] = i;
   }
-  const block: readonly [number, number] | null = Number.isFinite(buf.lastLabelTop) ? [buf.lastLabelTop, buf.lastLabelBottom] : null;
-  const ys = layoutTags(shown.map((s) => s.y), LABEL_HEIGHT, priceH, block);
-  for (let i = 0; i < shown.length; i++) tagAt(ctx, f, buf, ys[i]!, shown[i]!.tag.price, shown[i]!.tag.color);
+  const block = Number.isFinite(buf.lastLabelTop) ? buf.lastLabelBlock : null;
+  if (block) {
+    block[0] = buf.lastLabelTop;
+    block[1] = buf.lastLabelBottom;
+  }
+  // One pixel between stacked tags, so tags of one colour do not merge into a slab.
+  lay.layout(LABEL_HEIGHT + 1, priceH, block);
+  // Cover the tick labels under every row first: a tag drawn later must not wipe one drawn before.
+  for (let k = 0; k < lay.count; k++) if (Number.isFinite(lay.out[k]!)) coverTicks(ctx, f, buf, lay.out[k]!);
+  for (let k = 0; k < lay.count; k++) {
+    const y = lay.out[k]!;
+    if (Number.isFinite(y)) tagLabel(ctx, f, buf, y, buf.tagPrice[pick[k]!]!, buf.tagColor[pick[k]!]!);
+  }
 }
 
 /**
- * Rows (centres, CSS px) for labels of height `h` wanted at `ys` on a strip `[0, height]`, so no
- * two overlap and none overlaps `block` (a fixed label's top and bottom): a label wanted above the
- * block's middle stays above it, one below stays below. Each run of crowded labels is centred on
- * where its labels want to be and kept inside the strip. Order is kept; the result is index for index.
+ * Rows for labels of height `h` on a strip `[0, height]`: `push` the rows they want, then
+ * `layout` puts in `out` (index for index) rows where no two overlap, none leaves the strip
+ * and none overlaps `block` (a fixed label's top and bottom). A label wanted above the block's
+ * middle goes above it, one below goes below; when a side is full its labels nearest the block
+ * go to the other side, and labels that fit nowhere get NaN. Each run of crowded labels is
+ * centred on where its labels want to be. Reused across frames: it allocates only to grow.
  */
-export function layoutTags(ys: readonly number[], h: number, height: number, block: readonly [number, number] | null): number[] {
-  const out = new Array<number>(ys.length);
-  const order = ys.map((_, i) => i).sort((a, b) => ys[a]! - ys[b]! || a - b);
-  const mid = block ? (block[0] + block[1]) / 2 : Infinity;
-  const above = order.filter((i) => ys[i]! < mid);
-  const below = order.filter((i) => ys[i]! >= mid);
-  place(above, h / 2, block ? block[0] - h / 2 : height - h / 2);
-  place(below, block ? block[1] + h / 2 : h / 2, height - h / 2);
-  return out;
+export class TagLayout {
+  count = 0;
+  want = new Float64Array(16);
+  out = new Float64Array(16);
+  private order = new Int32Array(16);
+  private runFirst = new Float64Array(16);
+  private runN = new Int32Array(16);
+  private runSum = new Float64Array(16);
 
-  /** Lays out `idx` (sorted by wanted row) between centres `lo` and `hi`. */
-  function place(idx: number[], lo: number, hi: number): void {
-    // Runs of touching labels: the first label's centre and how many follow it, each `h` below.
-    const runs: { first: number; n: number; sum: number }[] = [];
-    const clamp = (r: { first: number; n: number; sum: number }) => {
-      const want = r.sum / r.n - ((r.n - 1) * h) / 2;
-      // Room for the run between lo and hi; with too little, it starts at lo and overflows down.
-      r.first = Math.max(lo, Math.min(want, hi - (r.n - 1) * h));
-    };
-    for (const i of idx) {
-      const r = { first: 0, n: 1, sum: ys[i]! };
-      clamp(r);
-      runs.push(r);
-      // Merge with the run above while they overlap.
-      while (runs.length > 1) {
-        const top = runs[runs.length - 2]!;
-        const cur = runs[runs.length - 1]!;
-        if (top.first + top.n * h <= cur.first) break;
-        top.n += cur.n;
-        top.sum += cur.sum;
-        runs.pop();
-        clamp(top);
+  reset(): void {
+    this.count = 0;
+  }
+
+  /** Adds a label wanted at row `y`; returns its index. */
+  push(y: number): number {
+    if (this.count === this.want.length) this.grow();
+    this.want[this.count] = y;
+    return this.count++;
+  }
+
+  layout(h: number, height: number, block: ArrayLike<number> | null): void {
+    const n = this.count;
+    const { want, order, out } = this;
+    // Sort by wanted row (insertion sort: a handful of labels, stable).
+    for (let i = 0; i < n; i++) {
+      let j = i;
+      while (j > 0 && want[order[j - 1]!]! > want[i]!) {
+        order[j] = order[j - 1]!;
+        j--;
+      }
+      order[j] = i;
+    }
+    const lo = h / 2;
+    const hi = height - h / 2;
+    const upHi = block ? block[0]! - h / 2 : hi;
+    const downLo = block ? block[1]! + h / 2 : lo;
+    const upRoom = rowsBetween(lo, upHi, h);
+    const downRoom = block ? rowsBetween(downLo, hi, h) : 0;
+    const mid = block ? (block[0]! + block[1]!) / 2 : Infinity;
+    // How many go above (the first `k` in order); the rest go below.
+    let k = 0;
+    while (k < n && want[order[k]!]! < mid) k++;
+    if (k > upRoom) k = Math.max(upRoom, n - downRoom);
+    if (n - k > downRoom) k = Math.min(upRoom, n - downRoom);
+    k = Math.max(0, Math.min(k, n));
+    for (let i = 0; i < n; i++) out[i] = NaN;
+    // Too many for a side: the ones farthest from the block are left out.
+    const up = Math.min(k, upRoom);
+    this.place(k - up, k, lo, upHi, h);
+    this.place(k, k + Math.min(n - k, downRoom), downLo, hi, h);
+  }
+
+  /** Lays out `order[from..to)` (sorted by wanted row) between centres `lo` and `hi`; they fit. */
+  private place(from: number, to: number, lo: number, hi: number, h: number): void {
+    const { want, order, out, runFirst, runN, runSum } = this;
+    let runs = 0;
+    for (let i = from; i < to; i++) {
+      runFirst[runs] = 0;
+      runN[runs] = 1;
+      runSum[runs] = want[order[i]!]!;
+      runs++;
+      for (;;) {
+        const r = runs - 1;
+        const m = runN[r]!;
+        runFirst[r] = Math.max(lo, Math.min(runSum[r]! / m - ((m - 1) * h) / 2, hi - (m - 1) * h));
+        // Merge with the run above while they overlap.
+        if (r === 0 || runFirst[r - 1]! + runN[r - 1]! * h <= runFirst[r]!) break;
+        runN[r - 1] = runN[r - 1]! + m;
+        runSum[r - 1] = runSum[r - 1]! + runSum[r]!;
+        runs--;
       }
     }
-    let k = 0;
-    for (const r of runs) for (let j = 0; j < r.n; j++) out[idx[k++]!] = r.first + j * h;
+    let i = from;
+    for (let r = 0; r < runs; r++) for (let j = 0; j < runN[r]!; j++) out[order[i++]!] = runFirst[r]! + j * h;
   }
+
+  private grow(): void {
+    const size = this.want.length * 2;
+    const f64 = (a: Float64Array) => {
+      const b = new Float64Array(size);
+      b.set(a);
+      return b;
+    };
+    this.want = f64(this.want);
+    this.out = new Float64Array(size);
+    this.order = new Int32Array(size);
+    this.runFirst = new Float64Array(size);
+    this.runN = new Int32Array(size);
+    this.runSum = new Float64Array(size);
+  }
+}
+
+/** How many labels of height `h` fit with centres from `a` to `b`. */
+function rowsBetween(a: number, b: number, h: number): number {
+  return b >= a ? Math.floor((b - a) / h + 1e-9) + 1 : 0;
 }
 
 /** One price tag drawn at row `y` (CSS px), covering the tick labels it would crowd. */
 function tagAt(ctx: CanvasRenderingContext2D, f: FrameInput, buf: RenderBuffers, y: number, price: number, bg: string): void {
+  coverTicks(ctx, f, buf, y);
+  tagLabel(ctx, f, buf, y, price, bg);
+}
+
+/** Covers with the chart ground the tick labels a tag at row `y` would crowd. */
+function coverTicks(ctx: CanvasRenderingContext2D, f: FrameInput, buf: RenderBuffers, y: number): void {
   const { dpr, theme: th } = f;
   const { plotW } = plotSize(f.width, f.height, f.axisWidth);
   if (plotW <= 0) return;
@@ -578,6 +682,16 @@ function tagAt(ctx: CanvasRenderingContext2D, f: FrameInput, buf: RenderBuffers,
     const ly = buf.priceLabelY[k]!;
     if (Math.abs(ly - y) < LABEL_HEIGHT) ctx.fillRect(pw + px, Math.round(ly * dpr - coverH / 2), W - pw - px, coverH);
   }
+}
+
+/** The label of a tag at row `y`, `bg` with the chart ground as text. */
+function tagLabel(ctx: CanvasRenderingContext2D, f: FrameInput, buf: RenderBuffers, y: number, price: number, bg: string): void {
+  const { dpr, theme: th } = f;
+  const { plotW } = plotSize(f.width, f.height, f.axisWidth);
+  if (plotW <= 0) return;
+  const pw = Math.round(plotW * dpr);
+  const W = Math.round(f.width * dpr);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.font = buf.axisFont(dpr);
   ctx.textBaseline = "middle";
   priceLabel(ctx, formatPrice(price, f.priceDecimals), y, pw, W, dpr, bg, th.bg);

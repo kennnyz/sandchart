@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { SeriesSpec } from "../backend/types";
 import { formatPrice } from "./format";
 import type { IndicatorLayer } from "./indicators";
-import { draw, drawCountdown, drawOverlay, layoutTags, priceAxisWidth, RenderBuffers, type FrameInput, type Series } from "./render";
+import { draw, drawCountdown, drawOverlay, drawPriceTags, priceAxisWidth, RenderBuffers, TagLayout, type FrameInput, type Series } from "./render";
 import type { IndicatorFrame } from "./renderIndicators";
 import { PriceScale } from "./scale";
 import { dark } from "./theme";
@@ -410,8 +410,16 @@ describe("countdown", () => {
   });
 });
 
-describe("layoutTags", () => {
+describe("TagLayout", () => {
   const h = 18;
+  const shared = new TagLayout();
+  /** Rows for labels wanted at `ys`; reuses one layout, as frames do. */
+  const layoutTags = (ys: number[], _h: number, height: number, block: readonly [number, number] | null) => {
+    shared.reset();
+    for (const y of ys) shared.push(y);
+    shared.layout(_h, height, block);
+    return Array.from(shared.out.subarray(0, ys.length));
+  };
 
   it("leaves tags that do not touch where they are", () => {
     expect(layoutTags([100, 50, 300], h, 500, null)).toEqual([100, 50, 300]);
@@ -437,11 +445,60 @@ describe("layoutTags", () => {
     expect(layoutTags([499], h, 500, null)).toEqual([491]);
   });
 
+  it("sends tags to the other side when the last-price label leaves no room on theirs", () => {
+    // Near the bottom the countdown line sits over the price: 274..306 on a strip of 300.
+    expect(layoutTags([295, 260], h, 300, [274, 306])).toEqual([265, 247]);
+    // The last price at the very top: nothing fits above it.
+    expect(layoutTags([1], h, 500, [-6, 12])).toEqual([21]);
+  });
+
+  it("leaves out the tags farthest from the last price when the axis is full", () => {
+    // Room for 5 rows (9..81) on a strip of 90; 7 tags wanted at 50.
+    const out = layoutTags([50, 50, 50, 50, 50, 50, 50], h, 90, null);
+    expect(out.filter(Number.isNaN)).toHaveLength(2);
+    expect(out.filter((y) => !Number.isNaN(y))).toEqual([9, 27, 45, 63, 81]);
+    // Above a block at 60..78 there is room for 3 (centres 9..51), below it for none (87 > 81).
+    const two = layoutTags([10, 20, 30, 40, 50], h, 90, [60, 78]);
+    expect(two).toEqual([NaN, NaN, 15, 33, 51]);
+  });
+
+  it("grows past its first size", () => {
+    const ys = Array.from({ length: 40 }, (_, i) => 10 + i * 20);
+    expect(layoutTags(ys, h, 1000, null)).toEqual(ys);
+  });
+
   it("never lets two tags overlap", () => {
     const ys = [10, 12, 14, 300, 305, 310, 311, 312, 480, 495, 499];
     const out = layoutTags(ys, h, 500, [295, 327]);
     const sorted = [...out].sort((a, b) => a - b);
     for (let i = 1; i < sorted.length; i++) expect(sorted[i]! - sorted[i - 1]!).toBeGreaterThanOrEqual(h - 1e-9);
     for (const y of out) expect(y + h / 2 <= 295 || y - h / 2 >= 327).toBe(true);
+  });
+});
+
+describe("drawPriceTags", () => {
+  it("covers the tick labels of every tag before drawing any label, so a tag never wipes its neighbour", () => {
+    const f = defaultFrame(fullRecorder().ctx, 4);
+    const buf = new RenderBuffers();
+    draw(f, buf);
+    // Three tags at the price of a tick label: stacked over it and its neighbours.
+    const at = Math.round(f.scale.fromY(buf.priceLabelY[1]!));
+    for (const color of ["#111111", "#222222", "#333333"]) buf.queueTag(at, color);
+    buf.queueTag(at, "#111111");
+    const rec = fullRecorder();
+    drawPriceTags(rec.ctx, { ...f, ctx: rec.ctx }, buf);
+    const ops = rec.text().split("\n");
+    const labels = ops.flatMap((op, i) => (/^fillStyle=#[123]{6}$/.test(op) ? [i] : []));
+    // The duplicate is drawn once.
+    expect(labels).toHaveLength(3);
+    // After the first label nothing is filled with the chart ground any more: no cover lands on a drawn tag.
+    let style = "";
+    for (const op of ops.slice(labels[0]!)) {
+      if (op.startsWith("fillStyle=")) style = op;
+      else if (op.startsWith("fillRect(")) expect(style).not.toBe(`fillStyle=${f.theme.bg}`);
+    }
+    // Before it, the tick labels under the stack were covered.
+    expect(ops.slice(0, labels[0]!).some((op) => op.startsWith("fillRect("))).toBe(true);
+    expect(buf.tagCount).toBe(0);
   });
 });
