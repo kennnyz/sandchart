@@ -33,4 +33,19 @@ describe("alert sound", () => {
     const { playAlertSound } = await import("./sound");
     expect(() => playAlertSound()).not.toThrow();
   });
+
+  it("starts silently on the first press, once, and only while the sound is on", async () => {
+    const target = new EventTarget();
+    vi.stubGlobal("Audio", FakeAudio);
+    vi.stubGlobal("window", target);
+    const { primeAlertSound } = await import("./sound");
+    let on = false;
+    primeAlertSound(() => on);
+    target.dispatchEvent(new Event("pointerdown"));
+    expect(FakeAudio.plays).toEqual([]);
+    on = true;
+    target.dispatchEvent(new Event("pointerdown"));
+    target.dispatchEvent(new Event("pointerdown"));
+    expect(FakeAudio.plays).toEqual([0]);
+  });
 });

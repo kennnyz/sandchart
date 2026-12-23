@@ -12,7 +12,7 @@ window.addEventListener("contextmenu", (e) => {
   if (!keepsNativeMenu(e.target)) e.preventDefault();
 });
 
-primeAlertSound();
+primeAlertSound(() => settings.get("alerts.sound"));
 
 const root = document.getElementById("root");
 if (!root) throw new Error("missing #root");
