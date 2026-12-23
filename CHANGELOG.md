@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Linux: the AppImage no longer crashes to an empty window on the first click. It now carries the GStreamer plugins the alert sound needs, so the file is larger. The AppImages of 0.8.0 and 0.8.1 may crash before they can update themselves: download the new one from the release page.
+
 ## 0.8.1 (2026-12-10)
 
 ### Added
