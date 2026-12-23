@@ -1,10 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.8.2 (2026-12-23)
 
 ### Fixed
 
-- Linux: the AppImage no longer crashes to an empty window on the first click. It now carries the GStreamer plugins the alert sound needs, so the file is larger. The AppImages of 0.8.0 and 0.8.1 may crash before they can update themselves: download the new one from the release page.
+- Linux: the AppImage no longer crashes to an empty window on the first click. It now carries the GStreamer plugins the alert sound needs, so the file is larger. The AppImages of 0.8.0 and 0.8.1 may crash before they can update themselves: download the new one from the release page. Thanks to @CryptoMiron for the report and the diagnosis ([#31](https://github.com/kennnyz/sandchart/issues/31)).
+
+### Security
+
+- wasmtime, which runs the indicators, is updated to 51.0.2 for RUSTSEC-2026-0691, 0692 and 0693.
 
 ## 0.8.1 (2026-12-10)
 
