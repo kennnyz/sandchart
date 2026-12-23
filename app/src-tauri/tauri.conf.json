@@ -35,6 +35,11 @@
       "icons/icon.ico"
     ],
     "license": "MIT OR Apache-2.0",
+    "linux": {
+      "appimage": {
+        "bundleMediaFramework": true
+      }
+    },
     "windows": {
       "nsis": {
         "installMode": "currentUser"

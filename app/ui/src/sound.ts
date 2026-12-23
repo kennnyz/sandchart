@@ -27,10 +27,13 @@ export function playAlertSound(volume = 1, now = Date.now()): void {
 
 /**
  * WebKit plays sound only after a user gesture: the first press in the window starts and stops
- * the element silently, so the first alert after launch is heard too.
+ * the element silently, so the first alert after launch is heard too. While `enabled` says the
+ * sound is off, no player is created and the next press is tried.
  */
-export function primeAlertSound(): void {
+export function primeAlertSound(enabled: () => boolean): void {
   const prime = () => {
+    if (!enabled()) return;
+    window.removeEventListener("pointerdown", prime, { capture: true });
     const a = element();
     if (!a || last !== -Infinity) return;
     a.volume = 0;
@@ -38,5 +41,5 @@ export function primeAlertSound(): void {
       .then(() => a.pause())
       .catch(() => {});
   };
-  window.addEventListener("pointerdown", prime, { once: true, capture: true });
+  window.addEventListener("pointerdown", prime, { capture: true });
 }
