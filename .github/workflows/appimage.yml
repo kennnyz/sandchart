@@ -1,0 +1,48 @@
+name: AppImage
+
+# Builds the Linux AppImage and clicks in it. Slow, so only for changes that can break the bundle.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/appimage.yml
+      - scripts/smoke_appimage.sh
+      - app/src-tauri/**
+      - app/ui/package.json
+      - app/ui/src/sound.ts
+      - Cargo.lock
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: AppImage smoke test
+    runs-on: ubuntu-22.04 # the same as release.yml
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install Tauri system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev xvfb xauth xdotool dbus
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: app/ui/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: app/ui/pnpm-lock.yaml
+      - run: pnpm --dir app/ui install --frozen-lockfile
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: wasm32-wasip2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --manifest-path indicators/Cargo.toml --target wasm32-wasip2 --release --locked
+      - run: pnpm --dir app/ui tauri build --bundles appimage
+      - run: ls -l target/release/bundle/appimage/*.AppImage
+      - run: scripts/smoke_appimage.sh target/release/bundle/appimage/*.AppImage
