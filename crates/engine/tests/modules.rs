@@ -535,7 +535,7 @@ async fn clearing_needs_the_module_off_and_keeps_what_the_user_made() {
 }
 
 #[tokio::test]
-async fn a_fixed_module_and_an_unknown_one_are_refused_and_an_opt_in_one_turns_on() {
+async fn fixed_and_unknown_modules_are_refused_and_opt_in_requires_current_consent() {
     let f = fixture().await;
     assert_eq!(
         refused(f.engine.set_module_enabled("always", false).await),
@@ -547,7 +547,25 @@ async fn a_fixed_module_and_an_unknown_one_are_refused_and_an_opt_in_one_turns_o
     );
     assert!(f.allowed("https://always.test/"));
 
-    f.engine.set_module_enabled("extra", true).await.unwrap();
+    for rev in [None, Some(0)] {
+        assert_eq!(
+            refused(
+                f.engine
+                    .set_module_enabled_with_consent("extra", true, rev)
+                    .await
+            ),
+            "confirm the network hosts of module \"extra\" revision 1"
+        );
+        assert!(!f.allowed("https://api.extra.test/"));
+        assert!(matches!(
+            f.engine.sync_instruments("extra").await,
+            Err(EngineError::ModuleOff { .. })
+        ));
+    }
+    f.engine
+        .set_module_enabled_with_consent("extra", true, Some(EXTRA.rev))
+        .await
+        .unwrap();
     assert_eq!(
         f.states().await,
         [("feed", true), ("extra", true), ("always", true)]
@@ -558,6 +576,19 @@ async fn a_fixed_module_and_an_unknown_one_are_refused_and_an_opt_in_one_turns_o
     // Turning it on again changes nothing and builds nothing.
     f.engine.set_module_enabled("extra", true).await.unwrap();
     assert_eq!(f.world.built().len(), 3);
+    let reopened = f.open();
+    assert_eq!(states(&reopened).await[1], ("extra", true));
+    f.store()
+        .set_settings(&[("module.extra.consentRev", "0")], 1, false)
+        .unwrap();
+    reopened.sync_modules().await.unwrap();
+    assert_eq!(states(&reopened).await[1], ("extra", false));
+    assert!(
+        reopened
+            .gate()
+            .check(&Url::parse("https://api.extra.test/").unwrap())
+            .is_err()
+    );
 }
 
 #[tokio::test]

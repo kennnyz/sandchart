@@ -29,7 +29,7 @@ export interface ModuleRowProps {
  */
 export function ModuleRow({ module: m, modules, autoCheck }: ModuleRowProps) {
   const [open, setOpen] = useState(false);
-  const [asking, setAsking] = useState(false);
+  const [asking, setAsking] = useState<"clear" | "consent" | null>(null);
   /** What the last clearing deleted, for the live region. */
   const [cleared, setCleared] = useState("");
   // The question's buttons go away with it: focus moves to a control that stays.
@@ -43,8 +43,8 @@ export function ModuleRow({ module: m, modules, autoCheck }: ModuleRowProps) {
     if (m.enabled) setCleared("");
   }, [m.enabled]);
   const cancel = () => {
-    setAsking(false);
-    setFocusOn({ el: "clear" });
+    setFocusOn({ el: asking === "clear" ? "clear" : "switch" });
+    setAsking(null);
   };
   // Esc answers the question only. Caught on the window before the settings' own listener,
   // which would close the whole window.
@@ -61,7 +61,7 @@ export function ModuleRow({ module: m, modules, autoCheck }: ModuleRowProps) {
   }, [asking]);
   const confirm = () => {
     const n = formatCount(m.candles);
-    setAsking(false);
+    setAsking(null);
     void modules.clear(m.id).then(() => {
       // Refused: the button is still there.
       if (modules.failed !== null) return setFocusOn({ el: "clear" });
@@ -93,7 +93,10 @@ export function ModuleRow({ module: m, modules, autoCheck }: ModuleRowProps) {
           aria-label={t(open ? "modules.hide" : "modules.show", { name: title })}
           title={t(open ? "modules.hide" : "modules.show", { name: title })}
           data-testid={`module-expand-${m.id}`}
-          onClick={() => setOpen(!open)}
+          onClick={() => {
+            if (asking) cancel();
+            setOpen(!open);
+          }}
         >
           {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
         </button>
@@ -117,7 +120,14 @@ export function ModuleRow({ module: m, modules, autoCheck }: ModuleRowProps) {
             aria-label={title}
             disabled={busy}
             data-testid={`module-switch-${m.id}`}
-            onClick={() => void modules.setEnabled(m.id, !m.enabled)}
+            onClick={() => {
+              if (m.switch === "opt_in" && !m.enabled) {
+                setAsking("consent");
+                setOpen(true);
+              } else {
+                void modules.setEnabled(m.id, !m.enabled);
+              }
+            }}
           >
             <span className="settings-hint">{t(m.enabled ? "modules.state.on" : "modules.state.off")}</span>
             <span className="switch" />
@@ -152,8 +162,30 @@ export function ModuleRow({ module: m, modules, autoCheck }: ModuleRowProps) {
               ))}
             </tbody>
           </table>
-          {m.sources.length > 0 &&
-            (asking ? (
+          {asking === "consent" && (
+            <div className="module-ask" role="dialog" aria-labelledby={`${detail}-consent`} data-testid={`module-consent-${m.id}`}>
+              <div id={`${detail}-consent`}>
+                <div>{t("modules.consent.title", { name: title })}</div>
+                <div className="settings-hint">{t("modules.consent.text")}</div>
+              </div>
+              <button type="button" className="text-button" autoFocus onClick={cancel}>
+                {t("modules.clear.cancel")}
+              </button>
+              <button
+                type="button"
+                className="text-button bordered"
+                data-testid={`module-consent-ok-${m.id}`}
+                onClick={() => {
+                  setAsking(null);
+                  void modules.setEnabled(m.id, true, m.rev).then(() => setFocusOn({ el: "switch" }));
+                }}
+              >
+                {t("modules.consent.enable")}
+              </button>
+            </div>
+          )}
+          {m.sources.length > 0 && asking !== "consent" &&
+            (asking === "clear" ? (
               <div className="module-ask" role="alertdialog" aria-labelledby={`${detail}-ask`} data-testid={`module-clear-ask-${m.id}`}>
                 <div id={`${detail}-ask`}>
                   <div>{t("modules.clear.title", { name: title })}</div>
@@ -180,7 +212,7 @@ export function ModuleRow({ module: m, modules, autoCheck }: ModuleRowProps) {
                   className="text-button bordered"
                   disabled={m.enabled || m.candles === 0 || busy}
                   data-testid={`module-clear-${m.id}`}
-                  onClick={() => setAsking(true)}
+                  onClick={() => setAsking("clear")}
                 >
                   {t("modules.clear")}
                 </button>

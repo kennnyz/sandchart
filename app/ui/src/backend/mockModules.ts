@@ -33,6 +33,16 @@ export const MOCK_REGISTRY: readonly MockModuleDef[] = [
     sources: ["binance"],
   },
   {
+    id: "lighter",
+    rev: 1,
+    switch: "opt_in",
+    hosts: [
+      host("https", "mainnet.zklighter.elliot.ai", 443, "primary", "market_data"),
+      host("wss", "mainnet.zklighter.elliot.ai", 443, "primary", "live_candles"),
+    ],
+    sources: ["lighter"],
+  },
+  {
     id: "updates",
     rev: 1,
     switch: "fixed",
@@ -64,11 +74,11 @@ export function moduleOffProblem(module: string): Problem {
   return { code: "module_off", message: `the module ${JSON.stringify(module)} is off; turn it on in the settings` };
 }
 
-type Stored = Record<string, boolean>;
+export type StoredModuleState = Record<string, boolean | number>;
 
 export interface MockModulesOptions {
   /** Keeps which modules are on across reloads; in memory when absent. */
-  store?: { load(): Stored | null; save(all: Stored): void };
+  store?: { load(): StoredModuleState | null; save(all: StoredModuleState): void };
   /** Adds `MOCK_OPT_IN` to the registry. */
   optIn?: boolean;
   /** Candles a module with data has cached until it is cleared. */
@@ -89,7 +99,7 @@ export interface MockModules {
 
 /** The modules part of the mock backend. */
 export function createMockModules(opts: MockModulesOptions): MockModules {
-  const stored: Stored = opts.store?.load() ?? {};
+  const stored: StoredModuleState = opts.store?.load() ?? {};
   const cleared = new Set<string>();
   const listeners = new Set<() => void>();
   let switched: (sources: string[], enabled: boolean) => void = () => {};
@@ -97,7 +107,12 @@ export function createMockModules(opts: MockModulesOptions): MockModules {
   const registry: MockModuleDef[] = MOCK_REGISTRY.map((m) => (m.id === "binance" ? { ...m, sources: [MOCK_SOURCE] } : m));
   if (opts.optIn) registry.splice(1, 0, MOCK_OPT_IN);
   // `ModuleDef::enabled`.
-  const enabled = (m: MockModuleDef) => (m.switch === "fixed" ? true : (stored[m.id] ?? m.switch === "default_on"));
+  const consentKey = (id: string) => `${id}.consentRev`;
+  const enabled = (m: MockModuleDef) => {
+    if (m.switch === "fixed") return true;
+    if (m.switch === "opt_in") return stored[m.id] === true && stored[consentKey(m.id)] === m.rev;
+    return stored[m.id] !== false;
+  };
   const find = (id: string) => {
     const m = registry.find((x) => x.id === id);
     if (!m) throw problem(`no module ${JSON.stringify(id)}`);
@@ -113,11 +128,15 @@ export function createMockModules(opts: MockModulesOptions): MockModules {
       async getModules() {
         return registry.map((m) => ({ ...structuredClone(m), enabled: enabled(m), candles: candles(m) }));
       },
-      async setModuleEnabled(id, on) {
+      async setModuleEnabled(id, on, consentRev) {
         const m = find(id);
         if (m.switch === "fixed") throw problem(`the module ${JSON.stringify(id)} is always on`);
         if (opts.error) throw problem("mock: cannot save the module state");
         if (enabled(m) === on) return;
+        if (on && m.switch === "opt_in") {
+          if (consentRev !== m.rev) throw problem(`confirm the network hosts of module ${JSON.stringify(id)} revision ${m.rev}`);
+          stored[consentKey(id)] = consentRev;
+        }
         stored[id] = on;
         opts.store?.save(stored);
         // Candles are fetched again once the module is on.

@@ -96,6 +96,7 @@
   "status.utc": "UTC",
   "status.moduleOff": "module off",
   "source.binance": "Binance",
+  "source.lighter": "Lighter",
   "source.mock": "Mock",
   "legend.open": "O",
   "legend.high": "H",
@@ -598,6 +599,9 @@
   "modules.clear.title": "Delete the cached candles of {name}?",
   "modules.clear.text": "Candles to delete: {n}. Your watchlist, drawings and alerts stay. This cannot be undone.",
   "modules.clear.cancel": "Cancel",
+  "modules.consent.title": "Enable {name}?",
+  "modules.consent.text": "Sandchart will connect to the hosts listed above for public market data.",
+  "modules.consent.enable": "Enable",
   "modules.clear.done": "Candles deleted: {n}.",
   "modules.failed.on": "Could not turn {name} on. Nothing changed.",
   "modules.failed.off": "Could not turn {name} off. Nothing changed.",
@@ -611,6 +615,9 @@
   "module.binance.title": "Binance spot",
   "module.binance.desc": "Candles, live prices and 24 h change of Binance spot pairs.",
   "module.binance.off": "While it is off: no live prices, alerts are paused, and the chart shows only cached candles.",
+  "module.lighter.title": "Lighter",
+  "module.lighter.desc": "Candles, live prices and 24 h change for Lighter spot and perpetual markets.",
+  "module.lighter.off": "While it is off: live prices and alerts are paused, and charts show cached candles.",
   "module.updates.title": "Updates",
   "module.updates.desc": "Contacts GitHub only when it checks for a newer version: when you ask, or by itself if “Check automatically” is on in About. Downloads an update only when you ask."
 }

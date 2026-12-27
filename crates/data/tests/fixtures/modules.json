@@ -82,6 +82,30 @@
       ]
     },
     {
+      "id": "lighter",
+      "rev": 1,
+      "switch": "opt_in",
+      "hosts": [
+        {
+          "scheme": "https",
+          "name": "mainnet.zklighter.elliot.ai",
+          "port": 443,
+          "role": "primary",
+          "purpose": "market_data"
+        },
+        {
+          "scheme": "wss",
+          "name": "mainnet.zklighter.elliot.ai",
+          "port": 443,
+          "role": "primary",
+          "purpose": "live_candles"
+        }
+      ],
+      "sources": [
+        "lighter"
+      ]
+    },
+    {
       "id": "updates",
       "rev": 1,
       "switch": "fixed",
@@ -117,6 +141,12 @@
         "wss://data-stream.binance.vision:443",
         "wss://stream.binance.com:9443",
         "wss://stream.binance.com:443"
+      ]
+    },
+    "lighter": {
+      "1": [
+        "https://mainnet.zklighter.elliot.ai:443",
+        "wss://mainnet.zklighter.elliot.ai:443"
       ]
     },
     "updates": {

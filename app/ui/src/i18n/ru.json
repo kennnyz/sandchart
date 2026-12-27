@@ -96,6 +96,7 @@
   "status.utc": "UTC",
   "status.moduleOff": "модуль выключен",
   "source.binance": "Binance",
+  "source.lighter": "Lighter",
   "source.mock": "Mock",
   "legend.open": "Откр",
   "legend.high": "Макс",
@@ -598,6 +599,9 @@
   "modules.clear.title": "Удалить кэш свечей модуля «{name}»?",
   "modules.clear.text": "Будет удалено свечей: {n}. Список пар, рисунки и алерты останутся. Отменить это нельзя.",
   "modules.clear.cancel": "Отмена",
+  "modules.consent.title": "Включить модуль «{name}»?",
+  "modules.consent.text": "Sandchart подключится к указанным выше адресам за публичными котировками.",
+  "modules.consent.enable": "Включить",
   "modules.clear.done": "Удалено свечей: {n}.",
   "modules.failed.on": "Не удалось включить модуль «{name}». Ничего не изменилось.",
   "modules.failed.off": "Не удалось выключить модуль «{name}». Ничего не изменилось.",
@@ -611,6 +615,9 @@
   "module.binance.title": "Binance спот",
   "module.binance.desc": "Свечи, живые цены и изменение за 24 ч по спотовым парам Binance.",
   "module.binance.off": "Пока выключен: нет живых цен, алерты на паузе, график показывает только свечи из кэша.",
+  "module.lighter.title": "Lighter",
+  "module.lighter.desc": "Свечи, текущие цены и изменение за 24 ч для спота и бессрочных фьючерсов Lighter.",
+  "module.lighter.off": "Пока модуль выключен, текущие цены и алерты на паузе, а графики показывают свечи из кэша.",
   "module.updates.title": "Обновления",
   "module.updates.desc": "Обращается к GitHub только при проверке новой версии: по вашей команде или сам, если в разделе «О программе» включено «Проверять автоматически». Скачивает обновление только по вашей команде."
 }

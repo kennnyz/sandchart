@@ -255,6 +255,11 @@ pub fn module_enabled_key(id: &str) -> String {
     format!("module.{id}.enabled")
 }
 
+/// Ревизия списка адресов модуля, с которой согласился пользователь.
+pub fn module_consent_key(id: &str) -> String {
+    format!("module.{id}.consentRev")
+}
+
 /// Whether only the engine may write `key`: a module's state changes through the module
 /// switch and the `meta.` keys are the engine's own.
 pub fn is_reserved(key: &str) -> bool {

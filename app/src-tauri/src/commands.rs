@@ -790,8 +790,12 @@ pub async fn set_module_enabled(
     state: State<'_, AppState>,
     id: String,
     enabled: bool,
+    consent_rev: Option<u16>,
 ) -> CmdResult<()> {
-    Ok(state.engine.set_module_enabled(&id, enabled).await?)
+    Ok(state
+        .engine
+        .set_module_enabled_with_consent(&id, enabled, consent_rev)
+        .await?)
 }
 
 /// Deletes the cached candles of a module that is off; returns how many went.
