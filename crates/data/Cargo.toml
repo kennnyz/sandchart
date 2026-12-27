@@ -15,7 +15,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-
 serde.workspace = true
 serde_json = { version = "1", features = ["raw_value"] }
 thiserror.workspace = true
-tokio = { version = "1", features = ["net", "time", "sync"] }
+tokio = { version = "1", features = ["macros", "net", "time", "sync"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
 url = "2"
 
