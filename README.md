@@ -1,6 +1,6 @@
 # Sandchart
 
-**An open-source desktop chart terminal written in Rust.** Fast candlestick charts for Binance spot markets, a local cache that opens charts instantly, and no account, subscription, API keys or telemetry.
+**An open-source desktop chart terminal written in Rust.** Fast charts for Binance spot, Lighter spot and Lighter perpetuals, with a local candle cache. Sandchart uses public data and needs no exchange credentials.
 
 [![CI](https://github.com/kennnyz/sandchart/actions/workflows/ci.yml/badge.svg)](https://github.com/kennnyz/sandchart/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/kennnyz/sandchart)](https://github.com/kennnyz/sandchart/releases/latest)
@@ -17,17 +17,17 @@
 ## Why Sandchart
 
 - **Your machine, your data.** Candles are cached in a local SQLite file. Charts open from cache instantly and keep working offline. There is nothing to sign in to and no telemetry.
-- **Nothing to steal.** The app never asks for exchange keys and only talks to Binance's public market-data hosts and, for updates, to GitHub (see [Privacy and network](#privacy-and-network)).
+- **Nothing to steal.** The app never asks for exchange keys and only talks to the public market-data hosts of enabled exchanges and, for updates, to GitHub (see [Privacy and network](#privacy-and-network)).
 - **Exact numbers.** Prices and volumes are integers counted in the pair's tick and lot size, from the exchange to the screen. No floating-point money anywhere in the core.
 - **Our own renderer.** The chart is a small Canvas 2D engine written for this project, not a wrapped charting library. A frame takes well under a millisecond to draw.
 - **Built to be extended.** Indicators are WebAssembly modules that run in a sandbox: they cannot read your files or reach the network. Drawing tools, a replay anyone can reproduce from a shared file, alerts and a local MCP server for AI agents build on the same core.
 
 ## Features
 
-- **Chart.** Candles with volume over the price, in a pane of its own or hidden, pan and zoom with mouse or trackpad (pinch included), a crosshair with an OHLC legend (its prices and the indicator values can be hidden from the chart menu or Settings), auto and logarithmic scale, a countdown to the candle close. Dragging the chart up or down turns auto scale off; a double-click on the price axis turns it back on. Timeframes from 1 minute to 1 month, each fetched natively from Binance and cached. A right click opens the chart menu; the app opens the last pair and timeframe again on start.
+- **Chart.** Candles with volume over the price, in a pane of its own or hidden, pan and zoom with mouse or trackpad (pinch included), a crosshair with an OHLC legend (its prices and the indicator values can be hidden from the chart menu or Settings), auto and logarithmic scale, a countdown to the candle close. Dragging the chart up or down turns auto scale off; a double-click on the price axis turns it back on. Timeframes from 1 minute to 1 month. Binance serves each natively. Lighter intervals that the exchange does not serve are built from its smaller candles. Candles are cached locally. A right click opens the chart menu; the app opens the last pair and timeframe again on start.
 - **Images of the chart.** Copy the chart (Alt+C or the camera button) or save it as a PNG, with its legend and a name strip; alert levels stay off the image unless you turn them on.
-- **Live data without gaps.** The forming candle updates over WebSocket. After a dropped connection or a sleeping laptop the missed candles are fetched again. A connection that goes silent is pinged after 5 s and dropped when nothing answers, and while the exchange cannot be reached it is tried again every 5 s at most, so the chart is live again a few seconds after the network is. All live streams together make at most 200 connection attempts in 5 minutes, under Binance's limit of 300. Other retries back off (1, 2, 4… up to 30 s) and honour Binance's `Retry-After`.
-- **Search and watchlist.** Search over all Binance spot pairs (Cmd/Ctrl+K, or just type a letter at the chart; a digit changes the timeframe, in any keyboard layout) and a watchlist with last price and 24 h change: add with the `+` button, drag to reorder, hide the panel to give the chart more room.
+- **Live data without gaps.** The forming candle updates over WebSocket. After a dropped connection or a sleeping laptop the missed candles are fetched again. A Binance connection that goes silent is pinged after 5 s and dropped when nothing answers, and while the exchange cannot be reached it is tried again every 5 s at most, so the chart is live again a few seconds after the network is. Binance streams together make at most 200 connection attempts in 5 minutes, under Binance's limit of 300. Other retries back off (1, 2, 4… up to 30 s) and honour Binance's `Retry-After`.
+- **Search and watchlist.** Search over instruments from enabled exchanges (Cmd/Ctrl+K, or just type a letter at the chart; a digit changes the timeframe, in any keyboard layout) and a watchlist with last price and 24 h change: add with the `+` button, drag to reorder, hide the panel to give the chart more room.
 - **Indicators.** SMA, EMA, Bollinger bands, VWAP with deviation bands, RSI, MACD, ATR, Stochastic, a moving average of volume and a long-setups marker are built in. Your own run as sandboxed WebAssembly modules, over the candles or in panes of their own, and a repaint check warns about indicators that change their past. See [Writing indicators](docs/indicators.md).
 - **Drawing tools.** Trend lines, horizontal levels, rectangles, Fibonacci retracements, long and short positions with their outcome, a brush, notes on bars and a ruler. Drawings are stored per pair, show on every timeframe, snap to bar prices with the magnet and undo with Cmd/Ctrl+Z. See [Drawing tools](docs/drawings.md).
 - **Replay.** Step or play through history bar by bar with no future bar on screen. Place market and limit orders into one position with one stop and a draggable take, and see the results in R and in money with a fee. A saved `.replay` file carries its own candles, so anyone opens it offline and gets the same trades and numbers. See [Replay](docs/replay.md).
@@ -145,7 +145,7 @@ flowchart LR
         subgraph core["Rust core"]
             direction LR
             engine["engine<br/>cache-then-fetch, live updates,<br/>gap backfill, connection state"]
-            data["data<br/>Binance REST + WebSocket"]
+            data["data<br/>Public REST + WebSocket providers"]
             store[("store<br/>SQLite cache")]
             corecrate["core<br/>exact decimal ticks,<br/>timeframes, candles"]
             host["indicators<br/>wasmtime sandbox: no files,<br/>network or clock"]
@@ -160,6 +160,8 @@ flowchart LR
     end
     binance["Binance public market data<br/>data-api.binance.vision (REST)<br/>data-stream.binance.vision (WebSocket)"]
     data <--> binance
+    lighter["Lighter public market data<br/>mainnet.zklighter.elliot.ai (REST and WebSocket)"]
+    data <--> lighter
 
     mcp["sandchart-mcp<br/>stdio MCP server for AI agents"]
     mcp -- "same engine, same SQLite file" --> store
@@ -169,7 +171,7 @@ flowchart LR
 | --- | --- |
 | [`crates/core`](crates/core) | Shared types: instruments, candles, timeframes, and decimal strings parsed into integer ticks without floats. |
 | [`crates/store`](crates/store) | The SQLite cache: instruments, candles per pair and timeframe, the start of each pair's history, and the watchlist. Migrations go up and down. |
-| [`crates/data`](crates/data) | Data providers behind one `Provider` trait. Binance today: pair list, history pages, 24 h changes, and a live WebSocket stream that reconnects with backoff and an idle timeout. |
+| [`crates/data`](crates/data) | Data providers behind one `Provider` trait. Binance and Lighter: pair list, history pages, 24 h changes, and a live WebSocket stream that reconnects with backoff and an idle timeout. |
 | [`crates/engine`](crates/engine) | The brain: serves charts from cache first, fetches only what is missing, keeps live subscriptions, backfills gaps after reconnects, and tracks the connection state. |
 | [`crates/indicators`](crates/indicators) | The indicator host: runs WebAssembly indicators in a sandbox (no files, network, env or real clock) under memory and work limits, and checks what they declare and return. The built-in indicators are compiled in. |
 | [`crates/indicator-cli`](crates/indicator-cli) | The `sandchart-indicator` command for authors: `new`, `build` and `test`, using the same host as the app. |
@@ -254,6 +256,10 @@ The modules:
 - `data-api.binance.vision` (REST: instruments, candles, 24 h change)
 - `data-stream.binance.vision` (WebSocket: live candles)
 - only when those do not work from your network: Binance's other public hosts for the same data, `api.binance.com`, `api-gcp.binance.com`, `api1.binance.com`, `api2.binance.com`, `api3.binance.com` and `api4.binance.com` (REST) and `stream.binance.com` on port 9443 or 443 (WebSocket). A host that cannot connect, sends nothing for 10 seconds, or answers with something other than the data is left for the next one, and the one that works is used from then on until the app closes. Some networks freeze connections to the first two hosts after the first few kilobytes; this is what keeps charts loading there.
+
+**Lighter** (off by default): enable it under **Settings → Modules → Lighter** and confirm the network hosts. Find spot pairs such as `UNI-USDC` and perpetuals such as `BTC-PERP` in the symbol search.
+
+- `mainnet.zklighter.elliot.ai` (HTTPS REST: instruments, candles and 24 h quotes; WSS: live candles)
 
 **Updates** (always on):
 

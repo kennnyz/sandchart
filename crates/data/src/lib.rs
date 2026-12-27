@@ -4,6 +4,7 @@
 //! holds providers as `Arc<dyn Provider>`.
 
 pub mod binance;
+pub mod lighter;
 pub mod modules;
 pub mod net;
 
@@ -13,6 +14,7 @@ use sandchart_core::{Candle, Instrument, InstrumentId, Timeframe};
 use thiserror::Error;
 
 pub use binance::Binance;
+pub use lighter::Lighter;
 pub use net::{Endpoint, HostGate, Net};
 
 /// A candle from a live stream; `closed` is true once the bar is final.

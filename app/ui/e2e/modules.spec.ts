@@ -39,7 +39,7 @@ const storedModules = (page: Page) => page.evaluate(() => JSON.parse(localStorag
 test("lists_the_modules_with_their_hosts_and_data", async ({ page }) => {
   await openApp(page);
   await openModules(page);
-  await expect(page.locator(".module")).toHaveCount(2);
+  await expect(page.locator(".module")).toHaveCount(3);
   await expect(row(page, "binance")).toContainText("Binance spot");
   await expect(page.getByTestId("module-meta-binance")).toHaveText("Hosts: 10 · Candles: 200 000");
   await expect(toggle(page, "binance")).toHaveAttribute("aria-checked", "true");
@@ -194,27 +194,35 @@ test("clears_the_data_of_a_module_that_is_off_after_a_confirmation", async ({ pa
   await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
 });
 
-test("an_optional_module_is_off_until_it_is_turned_on", async ({ page }) => {
-  await openApp(page, "?mockModules=example");
+test("lighter_requires_consent_to_its_network_hosts", async ({ page }) => {
+  await openApp(page);
   await openModules(page);
-  await expect(page.locator(".module")).toHaveCount(3);
-  await expect(toggle(page, "example")).toHaveAttribute("aria-checked", "false");
-  await page.keyboard.press("Escape");
-  // Its being off does not touch the pairs of another module.
+  const lighter = toggle(page, "lighter");
+  await expect(lighter).toHaveAttribute("aria-checked", "false");
   await expect(page.getByTestId("module-off")).toHaveCount(0);
 
-  await page.getByTestId("settings-button").click();
   await page.getByTestId("settings-tab-data").click();
   await expect(page.getByTestId("settings-allowed-hosts")).toHaveText("12");
   await page.getByTestId("settings-tab-modules").click();
-  await toggle(page, "example").click();
-  await expect(toggle(page, "example")).toHaveAttribute("aria-checked", "true");
+  await lighter.click();
+  const consent = page.getByTestId("module-consent-lighter");
+  await expect(consent).toContainText("Enable Lighter?");
+  await expect(row(page, "lighter").locator("tbody tr")).toHaveCount(2);
+  await expect(row(page, "lighter").locator("tbody")).toContainText("mainnet.zklighter.elliot.ai");
+  await expect(lighter).toHaveAttribute("aria-checked", "false");
+  await page.keyboard.press("Escape");
+  await expect(consent).toHaveCount(0);
+  expect(await storedModules(page)).toEqual({});
+
+  await lighter.click();
+  await page.getByTestId("module-consent-ok-lighter").click();
+  await expect(lighter).toHaveAttribute("aria-checked", "true");
   await page.getByTestId("settings-tab-data").click();
   await expect(page.getByTestId("settings-allowed-hosts")).toHaveText("14");
   await page.reload();
   await expect(page.getByTestId("legend")).toHaveAttribute("data-time", /^\d+$/);
   await openModules(page);
-  await expect(toggle(page, "example")).toHaveAttribute("aria-checked", "true");
+  await expect(lighter).toHaveAttribute("aria-checked", "true");
 });
 
 test("a_switch_that_fails_says_why_and_keeps_the_state", async ({ page }) => {

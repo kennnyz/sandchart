@@ -10,7 +10,7 @@ use std::sync::Arc;
 use sandchart_core::module::{Host, ModuleDef, Role, Scheme, Switch};
 
 use crate::net::{Endpoint, HostGate};
-use crate::{Binance, Provider, binance};
+use crate::{Binance, Lighter, Provider, binance, lighter};
 
 /// The update check and download. The updater plugin has its own HTTP client; the app
 /// gives it a redirect policy backed by the gate and checks its URLs before use. GitHub
@@ -41,7 +41,7 @@ pub const UPDATES: ModuleDef = ModuleDef {
 };
 
 /// Every module of the app.
-pub const REGISTRY: &[&ModuleDef] = &[&binance::MODULE, &UPDATES];
+pub const REGISTRY: &[&ModuleDef] = &[&binance::MODULE, &lighter::MODULE, &UPDATES];
 
 /// The module with this id.
 pub fn module(id: &str) -> Option<&'static ModuleDef> {
@@ -70,6 +70,7 @@ pub fn endpoints<'a>(
 pub fn providers(id: &str, gate: &Arc<HostGate>) -> Vec<Arc<dyn Provider>> {
     match id {
         "binance" => vec![Arc::new(Binance::behind(Arc::clone(gate)))],
+        "lighter" => vec![Arc::new(Lighter::behind(Arc::clone(gate)))],
         _ => vec![],
     }
 }

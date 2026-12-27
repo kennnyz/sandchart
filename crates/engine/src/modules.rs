@@ -9,7 +9,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use sandchart_core::module::{ModuleDef, Switch};
-use sandchart_core::settings::module_enabled_key;
+use sandchart_core::settings::{module_consent_key, module_enabled_key};
 use sandchart_data::Provider;
 use sandchart_data::net::{Endpoint, HostGate};
 use sandchart_store::{Store, StoreError};
@@ -128,9 +128,10 @@ impl Modules {
             .registry
             .iter()
             .filter(|m| {
-                let key = module_enabled_key(m.id);
-                let value = stored.iter().find(|(k, _)| *k == key);
-                m.enabled(value.and_then(|(_, v)| v.parse().ok()))
+                let value = |key| stored.iter().find(|(k, _)| *k == key).map(|(_, v)| v);
+                let enabled = value(module_enabled_key(m.id)).and_then(|v| v.parse().ok());
+                let consent = value(module_consent_key(m.id)).and_then(|v| v.parse().ok());
+                m.enabled(enabled) && (m.switch != Switch::OptIn || consent == Some(m.rev))
             })
             .map(|m| m.id)
             .collect())
@@ -251,6 +252,16 @@ impl Engine {
     /// or leave the gate, its live streams end and the alerts of its pairs wait. The
     /// choice is stored. A module with a fixed switch is refused.
     pub async fn set_module_enabled(&self, id: &str, on: bool) -> Result<(), EngineError> {
+        self.set_module_enabled_with_consent(id, on, None).await
+    }
+
+    /// Включает opt-in модуль после подтверждения списка адресов текущей ревизии.
+    pub async fn set_module_enabled_with_consent(
+        &self,
+        id: &str,
+        on: bool,
+        consent_rev: Option<u16>,
+    ) -> Result<(), EngineError> {
         let modules = &self.shared.modules;
         let def = modules
             .def(id)
@@ -265,6 +276,13 @@ impl Engine {
         if before.contains(&def.id) == on {
             return Ok(());
         }
+        let needs_consent = on && def.switch == Switch::OptIn;
+        if needs_consent && consent_rev != Some(def.rev) {
+            return Err(EngineError::Module(format!(
+                "confirm the network hosts of module {id:?} revision {}",
+                def.rev
+            )));
+        }
         let mut after = before.clone();
         after.retain(|m| *m != def.id);
         if on {
@@ -277,7 +295,13 @@ impl Engine {
         let (key, now) = (module_enabled_key(def.id), self.now_ms());
         let value = if on { "true" } else { "false" };
         let written = blocking(&self.shared.store, move |s| {
-            s.set_settings(&[(&key, value)], now, false)
+            let consent_key = module_consent_key(def.id);
+            let revision = def.rev.to_string();
+            let mut rows = vec![(key.as_str(), value)];
+            if needs_consent {
+                rows.push((consent_key.as_str(), revision.as_str()));
+            }
+            s.set_settings(&rows, now, false)
         })
         .await;
         match written {

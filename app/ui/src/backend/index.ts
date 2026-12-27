@@ -1,6 +1,7 @@
 import { enableChartDebug } from "../chart/debug";
 import { fixClock } from "../clock";
 import { createMockBackend } from "./mock";
+import type { StoredModuleState } from "./mockModules";
 import { resetSubscriptions, tauriBackend } from "./tauri";
 import type { SettingValue } from "../settings";
 import type { Alert, Backend, ConnectionState, Drawing, InstrumentId, LiveEvent, Problem, ProblemCode, UpdateInfo } from "./types";
@@ -119,7 +120,7 @@ function browserMock(): Backend {
     alertStore: localStore<Alert[]>(MOCK_ALERTS_KEY),
     settings: { store: localStore<Record<string, SettingValue>>(MOCK_SETTINGS_KEY), error: q.get("mockSettingsError") === "1" },
     modules: {
-      store: localStore<Record<string, boolean>>(MOCK_MODULES_KEY),
+      store: localStore<StoredModuleState>(MOCK_MODULES_KEY),
       optIn: q.get("mockModules") === "example",
       error: q.get("mockModuleError") === "1",
     },

@@ -3,7 +3,7 @@ import fixture from "../../../../crates/data/tests/fixtures/modules.json";
 import en from "../i18n/en.json";
 import ru from "../i18n/ru.json";
 import { createMockBackend } from "./mock";
-import { MOCK_OPT_IN, MOCK_REGISTRY, createMockModules } from "./mockModules";
+import { MOCK_OPT_IN, MOCK_REGISTRY, createMockModules, type StoredModuleState } from "./mockModules";
 
 const BTC = { source: "mock", symbol: "BTCUSDT" };
 const problem = (p: Promise<unknown>) => p.then(() => null, (e: { code: string; message: string }) => e);
@@ -28,9 +28,9 @@ describe("mock registry (TEST-ONLY copy of sandchart_data::modules::REGISTRY)", 
 });
 
 describe("mock modules", () => {
-  function memory(initial: Record<string, boolean> | null = null) {
+  function memory(initial: StoredModuleState | null = null) {
     let saved = initial;
-    return { load: () => saved, save: (all: Record<string, boolean>) => (saved = { ...all }), saved: () => saved };
+    return { load: () => saved, save: (all: StoredModuleState) => (saved = { ...all }), saved: () => saved };
   }
   const states = async (m: ReturnType<typeof createMockModules>) => (await m.api.getModules()).map((x) => [x.id, x.enabled, x.candles]);
 
@@ -39,6 +39,7 @@ describe("mock modules", () => {
     expect(await states(m)).toEqual([
       ["binance", true, 500],
       [MOCK_OPT_IN.id, false, 0],
+      ["lighter", false, 0],
       ["updates", true, 0],
     ]);
     expect((await m.api.getModules())[0]!.sources).toEqual(["mock"]);

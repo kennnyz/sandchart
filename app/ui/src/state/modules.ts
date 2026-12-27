@@ -79,8 +79,8 @@ export class ModuleController {
     return this.list.filter((m) => m.enabled).reduce((n, m) => n + m.hosts.length, 0);
   }
 
-  setEnabled(id: string, enabled: boolean): Promise<void> {
-    return this.change(id, enabled ? "on" : "off", () => this.backend.setModuleEnabled(id, enabled));
+  setEnabled(id: string, enabled: boolean, consentRev?: number): Promise<void> {
+    return this.change(id, enabled ? "on" : "off", () => this.backend.setModuleEnabled(id, enabled, consentRev));
   }
 
   /** Deletes the cached candles of a module that is off. */

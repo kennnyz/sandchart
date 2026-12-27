@@ -17,7 +17,7 @@ describe("ModuleController", () => {
     await c.load();
     expect(c.loaded).toBe(true);
     expect(onChange).toHaveBeenCalledTimes(1);
-    expect(c.list.map((m) => m.id)).toEqual(["binance", "example", "updates"]);
+    expect(c.list.map((m) => m.id)).toEqual(["binance", "example", "lighter", "updates"]);
     expect(c.offModule("mock")).toBeNull();
     expect(c.offModule("example")?.id).toBe("example");
     expect(c.offModule("csv")).toBeNull();
@@ -33,7 +33,7 @@ describe("ModuleController", () => {
     expect(c.failed).toBeNull();
     expect(c.busy.size).toBe(0);
     expect(c.allowedHosts()).toBe(2);
-    await c.setEnabled("example", true);
+    await c.setEnabled("example", true, 1);
     expect(c.allowedHosts()).toBe(4);
   });
 
@@ -69,7 +69,7 @@ describe("ModuleController", () => {
     expect(c.idleModule()).toBeNull();
     await c.setEnabled("binance", false);
     expect(c.idleModule()?.id).toBe("binance");
-    await c.setEnabled("example", true);
+    await c.setEnabled("example", true, 1);
     expect(c.idleModule()).toBeNull();
   });
 

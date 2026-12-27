@@ -722,7 +722,7 @@ export interface Backend {
   /** Every module with its hosts, whether it is on and how many candles it has cached. */
   getModules(): Promise<ModuleInfo[]>;
   /** Turns a module on or off at once; rejects a module that is always on and an unknown id. */
-  setModuleEnabled(id: string, enabled: boolean): Promise<void>;
+  setModuleEnabled(id: string, enabled: boolean, consentRev?: number): Promise<void>;
   /** Deletes the cached candles of a module that is off; resolves to how many went. */
   clearModuleData(id: string): Promise<number>;
   /** Where the data is kept and how large the database is. */

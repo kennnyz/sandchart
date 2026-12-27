@@ -156,7 +156,7 @@ export const tauriBackend: Backend = {
   importLegacySettings: (old) => invoke("import_legacy_settings", { old }),
   onSettingsChanged: (cb) => listen<Record<string, SettingValue>>("settings-changed", (e) => cb(e.payload)),
   getModules: () => invoke("get_modules"),
-  setModuleEnabled: (id, enabled) => invoke("set_module_enabled", { id, enabled }),
+  setModuleEnabled: (id, enabled, consentRev) => invoke("set_module_enabled", { id, enabled, consentRev }),
   clearModuleData: (id) => invoke("clear_module_data", { id }),
   getDataInfo: () => invoke("get_data_info"),
   onModulesChanged: (cb) => listen("modules-changed", () => cb()),

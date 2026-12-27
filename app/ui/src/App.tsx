@@ -205,7 +205,9 @@ export function App() {
     let alive = true;
     let stop: (() => void) | null = null;
     const pickDefault = async () => {
-      const found = (await backend.searchInstruments(DEFAULT_SYMBOL)).find((i) => i.id.symbol === DEFAULT_SYMBOL);
+      const found =
+        (await backend.searchInstruments(DEFAULT_SYMBOL)).find((i) => i.id.symbol === DEFAULT_SYMBOL) ??
+        (await backend.searchInstruments("BTC-PERP")).find((i) => i.id.source === "lighter" && i.id.symbol === "BTC-PERP");
       if (!alive) return false;
       if (found) setCurrent((c) => c ?? found.id);
       return found !== undefined;

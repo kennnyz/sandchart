@@ -27,6 +27,19 @@ pub fn aggregate(
     if tf == base {
         return Ok(candles.to_vec());
     }
+    let mut out = aggregate_buckets(candles, tf)?;
+    if let (Some(b), Some(c)) = (out.first(), candles.first())
+        && c.open_time > b.open_time
+    {
+        out.remove(0);
+    }
+    Ok(out)
+}
+
+/// Агрегирует свечи по UTC-границам `tf`, сохраняя первый интервал.
+/// Вызывающий код гарантирует, что базовые свечи не пересекают границы `tf`
+/// и что начало истории или текущей свечи уже загружено.
+pub fn aggregate_buckets(candles: &[Candle], tf: Timeframe) -> Result<Vec<Candle>, String> {
     let mut out: Vec<Candle> = Vec::new();
     for c in candles {
         let start = tf.bucket_start(c.open_time);
@@ -51,11 +64,6 @@ pub fn aggregate(
                 ..*c
             }),
         }
-    }
-    if let (Some(b), Some(c)) = (out.first(), candles.first())
-        && c.open_time > b.open_time
-    {
-        out.remove(0);
     }
     Ok(out)
 }
